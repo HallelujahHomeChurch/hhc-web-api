@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/HallelujahHomeChurch/hhc-web-api/internal/auditclient"
+	"github.com/HallelujahHomeChurch/hhc-web-api/internal/bulletinwatermark"
 	"github.com/HallelujahHomeChurch/hhc-web-api/internal/platform"
 	"github.com/HallelujahHomeChurch/hhc-web-api/internal/recordings"
 )
@@ -112,9 +113,9 @@ func (r *RecordingRepository) ReadChat(ctx context.Context, room, user string, a
 			return nil, recordings.ErrConflict
 		}
 	}
-	query := `SELECT stream_seq,id,body,created_at,account_id,author_kind FROM hhc_web.recording_chat_message WHERE recording_id=$1 AND stream_seq>$2 ORDER BY stream_seq LIMIT 100`
+	query := `SELECT stream_seq,id,body,created_at,CASE WHEN author_kind='member' THEN account_id::text ELSE '' END,author_kind FROM hhc_web.recording_chat_message WHERE recording_id=$1 AND stream_seq>$2 ORDER BY stream_seq LIMIT 100`
 	if after < 0 {
-		query = `SELECT * FROM (SELECT stream_seq,id,body,created_at,account_id,author_kind FROM hhc_web.recording_chat_message WHERE recording_id=$1 AND stream_seq>$2 ORDER BY stream_seq DESC LIMIT 100) recent ORDER BY stream_seq`
+		query = `SELECT * FROM (SELECT stream_seq,id,body,created_at,CASE WHEN author_kind='member' THEN account_id::text ELSE '' END,author_kind FROM hhc_web.recording_chat_message WHERE recording_id=$1 AND stream_seq>$2 ORDER BY stream_seq DESC LIMIT 100) recent ORDER BY stream_seq`
 	}
 	rows, err := tx.QueryContext(ctx, query, room, after)
 	if err != nil {
@@ -172,6 +173,16 @@ func (r *RecordingRepository) SetChatEnabled(ctx context.Context, room, user str
 		return err
 	}
 	defer finish()
+	if err = shareWatermarkSubject(ctx, tx, user); err != nil {
+		return err
+	}
+	restricted, err := watermarkRestricted(ctx, tx, user)
+	if err != nil {
+		return err
+	}
+	if restricted {
+		return bulletinwatermark.ErrRestricted
+	}
 	resource, id := "recording", room
 	if room == "" {
 		resource, id = "recording_chat_defaults", chatDefaultsAuditID

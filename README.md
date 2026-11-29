@@ -1483,4 +1483,6 @@ and members receive the same room-scoped live stream. The server assigns the
 church identity to official posts and keeps the actual staff account and request
 ID in its private CMS audit. Official account identifiers are never emitted in
 the stream. Messages are accepted while the announced broadcast is live or
-ending and chat is enabled.
+ending and chat is enabled. Account cleanup removes member messages, mutes and
+operator-linked local chat audit entries. Official church posts retain their content
+and stream positions with both operator and request idempotency identifiers cleared.

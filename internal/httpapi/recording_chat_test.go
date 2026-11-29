@@ -204,6 +204,7 @@ func TestRecordingChatCommittedRetry(t *testing.T) {
 		t.Fatalf("rows=%d err=%v", n, err)
 	}
 	// Exercise the staff routes through the same private router as the live console.
+	operator := platform.NewID()
 	adminURL := "/api/admin/broadcasts/" + id + "/chat"
 	read, write := "cms:recordings:read", "cms:recordings:write cms:recordings:publish"
 	admin := func(method, path, scopes, raw string, status int) string {
@@ -213,6 +214,7 @@ func TestRecordingChatCommittedRetry(t *testing.T) {
 			t.Fatal(e)
 		}
 		trustedBulletinAudit(req, scopes)
+		req.Header.Set("X-HHC-User-ID", operator)
 		req.Header.Del("Dapr-Caller-App-Id")
 		req.Header.Set(privateServiceCallerHeader, "api-gateway")
 		req.Header.Set(privateServiceTokenHeader, "fixture-live")
@@ -237,7 +239,12 @@ func TestRecordingChatCommittedRetry(t *testing.T) {
 		admin("PUT", path, write, `{}`, 400)
 	}
 	admin("PUT", "/api/admin/broadcast-defaults/chat", write, `{"enabled":false}`, 200)
-	defer repo.SetChatEnabled(ctx, "", user, true, now)
+	defer func() {
+		reset := platform.NewID()
+		if err := repo.SetChatEnabled(auditclient.WithProvenance(ctx, reset, "reset-chat-default"), "", reset, true, now); err != nil {
+			t.Error(err)
+		}
+	}()
 	nextBroadcast, e := repo.CreateBroadcast(ctx, recordings.BroadcastCreateInput{Title: "Other room", OperationKey: platform.NewID()}, user, now)
 	if e != nil {
 		t.Fatal(e)
@@ -260,7 +267,7 @@ func TestRecordingChatCommittedRetry(t *testing.T) {
 	admin("POST", adminURL+"/messages", write, official, 201)
 	admin("POST", adminURL+"/messages", write, official, 200)
 	var auditCount int
-	if e = db.QueryRow(`SELECT count(*) FROM hhc_web.cms_audit_event WHERE resource_id=$1 AND actor=$2 AND action='recording.chat.official_message' AND payload_json->>'requestId'=$3`, id, bulletinAuditActor, bulletinAuditRequest).Scan(&auditCount); e != nil || auditCount != 1 {
+	if e = db.QueryRow(`SELECT count(*) FROM hhc_web.cms_audit_event WHERE resource_id=$1 AND actor=$2 AND action='recording.chat.official_message' AND payload_json->>'requestId'=$3`, id, operator, bulletinAuditRequest).Scan(&auditCount); e != nil || auditCount != 1 {
 		t.Fatalf("official audit %d: %v", auditCount, e)
 	}
 	// Read the actual SSE frames while the HTTP lease is active.
@@ -270,6 +277,7 @@ func TestRecordingChatCommittedRetry(t *testing.T) {
 			t.Fatal(e)
 		}
 		trustedBulletinAudit(req, read)
+		req.Header.Set("X-HHC-User-ID", operator)
 		req.Header.Del("Dapr-Caller-App-Id")
 		req.Header.Set(privateServiceCallerHeader, "api-gateway")
 		token := "fixture"
@@ -298,7 +306,7 @@ func TestRecordingChatCommittedRetry(t *testing.T) {
 			}
 		}
 		res.Body.Close()
-		if !strings.Contains(frames[0], `"authorKind":"member"`) || !strings.Contains(frames[2], `"authorKind":"official"`) || !strings.Contains(frames[2], "哈利路亞家教會") || !strings.Contains(frames[2], "/assets/brand/logo.png") || strings.Contains(strings.Join(frames, ""), bulletinAuditActor) {
+		if !strings.Contains(frames[0], `"authorKind":"member"`) || !strings.Contains(frames[2], `"authorKind":"official"`) || !strings.Contains(frames[2], "哈利路亞家教會") || !strings.Contains(frames[2], "/assets/brand/logo.png") || strings.Contains(strings.Join(frames, ""), operator) {
 			t.Fatal(frames)
 		}
 	}
@@ -308,6 +316,7 @@ func TestRecordingChatCommittedRetry(t *testing.T) {
 		t.Fatal(e)
 	}
 	trustedBulletinAudit(cursorReq, read)
+	cursorReq.Header.Set("X-HHC-User-ID", operator)
 	cursorReq.Header.Del("Dapr-Caller-App-Id")
 	cursorReq.Header.Set(privateServiceCallerHeader, "api-gateway")
 	cursorReq.Header.Set(privateServiceTokenHeader, "fixture-live")
@@ -329,6 +338,29 @@ func TestRecordingChatCommittedRetry(t *testing.T) {
 		t.Fatal("legacy broadcast must be off")
 	}
 	admin("PUT", otherURL, write, `{"enabled":true}`, 200)
+	// Normal account cleanup preserves church authorship while erasing member data.
+	if _, e = db.Exec("INSERT INTO hhc_web.recording_chat_mute VALUES($1,$2)", id, user); e != nil {
+		t.Fatal(e)
+	}
+	for account, minCount := range map[string]int64{user: 3, operator: 4} {
+		count, remaining, e := postgres.New(db).CleanupWatermarkAccount(ctx, account, platform.NewID())
+		if e != nil || remaining != 0 || count < minCount {
+			t.Fatalf("cleanup count=%d remaining=%d err=%v", count, remaining, e)
+		}
+	}
+	var remaining int
+	if e = db.QueryRow(`SELECT count(*) FROM hhc_web.recording_chat_message WHERE recording_id=$1`, id).Scan(&remaining); e != nil || remaining != 1 {
+		t.Fatalf("messages after cleanup %d %v", remaining, e)
+	}
+	var detached bool
+	if e = db.QueryRow(`SELECT account_id IS NULL AND client_message_id IS NULL AND body='公告' AND author_kind='official' FROM hhc_web.recording_chat_message WHERE recording_id=$1`, id).Scan(&detached); e != nil || !detached {
+		t.Fatalf("official message after cleanup: %v %v", detached, e)
+	}
+	events, e := repo.ReadChat(ctx, id, platform.NewID(), -1, false, now)
+	if e != nil || len(events) != 1 || events[0].AuthorKind != recordings.ChatOfficial || events[0].AuthorID != "" {
+		t.Fatalf("anonymous official read %v %v", events, e)
+	}
+	admin("PUT", adminURL, write, `{"enabled":false}`, 403)
 	denied := httptest.NewTLSServer(handler("deny"))
 	defer denied.Close()
 	server = denied
