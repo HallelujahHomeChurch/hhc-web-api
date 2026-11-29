@@ -1687,8 +1687,11 @@ func validateCatalogContract(document string) error {
 				expectedSecurity = "[{ daprApiToken: [], daprCallerAppId: [], broadcastIngestSession: [] }]"
 			}
 		}
-		if operation.path == "/member/bulletins/online" {
+		if operation.path == "/member/bulletins/online" || strings.HasPrefix(operation.path, "/member/recordings/{id}/chat/") {
 			expectedSecurity = strings.TrimSuffix(adminSecurity, "]") + ", { cmsServiceCaller: [], cmsServiceToken: [], trustedUserId: [], trustedAuthProvider: [] }]"
+		}
+		if operation.path == "/admin/broadcast-defaults/chat" || operation.path == "/admin/broadcasts/{recordingId}/chat" || strings.HasPrefix(operation.path, "/admin/broadcasts/{recordingId}/chat/") {
+			expectedSecurity = strings.TrimSuffix(adminSecurity, "]") + ", { cmsServiceCaller: [], cmsServiceToken: [], trustedUserId: [], trustedAuthProvider: [], trustedScopes: [] }]"
 		}
 		if (visibility == "admin" || visibility == "authenticated") && (count != 1 || security != expectedSecurity) {
 			return fmt.Errorf("%s must document trusted gateway security", name)
@@ -1844,6 +1847,8 @@ func expectedCatalogRoutes() []string {
         GET /member/videos/{}/watch
         GET /recording-previews/{}
         GET /recording-previews/{}/cover
+        GET /member/recordings/{}/chat/events
+        POST /member/recordings/{}/chat/messages
         GET /member/recordings/{}/interactions
         PUT /member/recordings/{}/like
         GET /member/recordings/{}/comments
@@ -1898,6 +1903,12 @@ func expectedCatalogRoutes() []string {
         PATCH /admin/broadcasts/{}
         POST /admin/broadcasts/{}/announce
         POST /admin/broadcasts/{}/cancel
+        GET /admin/broadcast-defaults/chat
+        PUT /admin/broadcast-defaults/chat
+        GET /admin/broadcasts/{}/chat
+        PUT /admin/broadcasts/{}/chat
+        GET /admin/broadcasts/{}/chat/events
+        POST /admin/broadcasts/{}/chat/messages
         GET /admin/broadcasts/{}/stream-key
         PUT /admin/broadcasts/{}/stream-key
         POST /admin/broadcasts/{}/stream-key-bindings

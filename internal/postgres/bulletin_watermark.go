@@ -482,6 +482,9 @@ func eraseWatermarkAccount(ctx context.Context, tx *sql.Tx, userID, subjectRef s
 		return err
 	}
 	for _, query := range []string{
+		`DELETE FROM hhc_web.recording_chat_message WHERE account_id=$1 AND author_kind='member'`,
+		`UPDATE hhc_web.recording_chat_message SET account_id=NULL,client_message_id=NULL WHERE account_id=$1 AND author_kind='official'`,
+		`DELETE FROM hhc_web.recording_chat_mute WHERE account_id=$1`,
 		`DELETE FROM hhc_web.member_recording_comment_reaction WHERE account_id=$1`,
 		`DELETE FROM hhc_web.member_recording_comment_rank WHERE account_id=$1`,
 		`DELETE FROM hhc_web.member_recording_like WHERE account_id=$1`,
@@ -489,7 +492,7 @@ func eraseWatermarkAccount(ctx context.Context, tx *sql.Tx, userID, subjectRef s
 		`DELETE FROM hhc_web.member_recording_progress WHERE account_id=$1`,
 		`DELETE FROM hhc_web.member_recording_playback_visit WHERE account_id=$1`,
 		`DELETE FROM hhc_web.member_recording_viewer WHERE account_id=$1`,
-		`DELETE FROM hhc_web.cms_audit_event WHERE actor=$1 AND action LIKE 'recording.comment.%'`,
+		`DELETE FROM hhc_web.cms_audit_event WHERE actor=$1 AND (action LIKE 'recording.comment.%' OR action LIKE 'recording.chat.%')`,
 		`DELETE FROM hhc_web.member_recording_comment_report WHERE account_id=$1`,
 		`UPDATE hhc_web.member_recording_comment SET account_id=NULL,mutation_id=NULL,request_hash=NULL,body='',deleted=true,revision=revision+1,edited_at=now() WHERE account_id=$1`,
 		`DELETE FROM hhc_web.statement_dismissal WHERE account_id=$1`,

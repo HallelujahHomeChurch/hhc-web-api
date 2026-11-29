@@ -18,6 +18,7 @@ import (
 )
 
 type RecordingRepository struct {
+	chatSignals          chatSignals
 	vodRepublishEnabled  bool
 	directHandoffEnabled bool
 	db                   *sql.DB

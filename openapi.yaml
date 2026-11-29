@@ -238,6 +238,258 @@ paths:
           application/json:
             schema:
               $ref: "#/components/schemas/RecordingLikeInput"
+  /member/recordings/{id}/chat/events:
+    get:
+      operationId: streamRecordingChat
+      summary: Stream messages for an opted-in live recording
+      description: Starts with the latest 100 messages. Reconnect with the last processed room-scoped event ID to receive subsequent committed messages in order.
+      tags: [Authenticated]
+      x-hhc-visibility: authenticated
+      x-hhc-callers: [api-gateway]
+      x-hhc-cache: private, no-store
+      security: [{ daprApiToken: [], daprCallerAppId: [], trustedUserId: [], trustedAuthProvider: [], trustedScopes: [] }, { cmsServiceCaller: [], cmsServiceToken: [], trustedUserId: [], trustedAuthProvider: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: Last-Event-ID, in: header, schema: { type: string } }
+      responses:
+        '200':
+          description: Each data frame contains the message ID, text, creation time, authorKind (member or official), displayName and avatarUrl. Official posts use the server-owned church name and logo.
+          content:
+            text/event-stream:
+              schema: { type: string }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/AdminUnauthorized' }
+        '403': { $ref: '#/components/responses/AdminForbidden' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '428': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /member/recordings/{id}/chat/messages:
+    post:
+      operationId: postRecordingChatMessage
+      summary: Send a text message to an opted-in live broadcast
+      description: A member with current viewing rights may retry the same clientMessageId and normalized text for its original receipt. Applies the current room policy to new writes. Rate limit is one new message per member per room every two seconds.
+      tags: [Authenticated]
+      x-hhc-visibility: authenticated
+      x-hhc-callers: [api-gateway]
+      x-hhc-cache: private, no-store
+      security: [{ daprApiToken: [], daprCallerAppId: [], trustedUserId: [], trustedAuthProvider: [], trustedScopes: [] }, { cmsServiceCaller: [], cmsServiceToken: [], trustedUserId: [], trustedAuthProvider: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [clientMessageId, text]
+              properties:
+                clientMessageId: { type: string, format: uuid }
+                text: { type: string, minLength: 1, maxLength: 200 }
+      responses:
+        '201':
+          description: Message committed
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RecordingChatReceiptEnvelope' }
+        '200':
+          description: Previously committed message
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RecordingChatReceiptEnvelope' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/AdminUnauthorized' }
+        '403': { $ref: '#/components/responses/AdminForbidden' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '428': { $ref: '#/components/responses/Error' }
+        '429':
+          description: Member send limit reached
+          headers:
+            Retry-After: { schema: { type: integer, minimum: 1 } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+        '503': { $ref: '#/components/responses/Error' }
+  /admin/broadcast-defaults/chat:
+    get:
+      operationId: getBroadcastChatDefaults
+      summary: Read the default for newly created broadcasts
+      tags: [Admin]
+      x-hhc-visibility: admin
+      x-hhc-callers: [api-gateway]
+      x-hhc-cache: private, no-store
+      servers: [{ url: https://admin.alive.org.tw/api }]
+      security: [{ daprApiToken: [], daprCallerAppId: [], trustedUserId: [], trustedAuthProvider: [], trustedScopes: [] }, { cmsServiceCaller: [], cmsServiceToken: [], trustedUserId: [], trustedAuthProvider: [], trustedScopes: [] }]
+      x-required-scopes: [cms:recordings:read]
+      responses:
+        '200':
+          description: Current chat setting
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BroadcastChatSettingsEnvelope' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/AdminUnauthorized' }
+        '403': { $ref: '#/components/responses/AdminForbidden' }
+        '404': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+    put:
+      operationId: setBroadcastChatDefaults
+      summary: Configure the default for newly created broadcasts
+      tags: [Admin]
+      x-hhc-visibility: admin
+      x-hhc-callers: [api-gateway]
+      x-hhc-cache: private, no-store
+      servers: [{ url: https://admin.alive.org.tw/api }]
+      security: [{ daprApiToken: [], daprCallerAppId: [], trustedUserId: [], trustedAuthProvider: [], trustedScopes: [] }, { cmsServiceCaller: [], cmsServiceToken: [], trustedUserId: [], trustedAuthProvider: [], trustedScopes: [] }]
+      x-required-scopes: [cms:recordings:write, cms:recordings:publish]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/BroadcastChatSettings' }
+      responses:
+        '200':
+          description: Current chat setting
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BroadcastChatSettingsEnvelope' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/AdminUnauthorized' }
+        '403': { $ref: '#/components/responses/AdminForbidden' }
+        '404': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /admin/broadcasts/{recordingId}/chat:
+    get:
+      operationId: getBroadcastChatSettings
+      summary: Read chat for this broadcast
+      tags: [Admin]
+      x-hhc-visibility: admin
+      x-hhc-callers: [api-gateway]
+      x-hhc-cache: private, no-store
+      servers: [{ url: https://admin.alive.org.tw/api }]
+      security: [{ daprApiToken: [], daprCallerAppId: [], trustedUserId: [], trustedAuthProvider: [], trustedScopes: [] }, { cmsServiceCaller: [], cmsServiceToken: [], trustedUserId: [], trustedAuthProvider: [], trustedScopes: [] }]
+      x-required-scopes: [cms:recordings:read]
+      parameters:
+        - { name: recordingId, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Current chat setting
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BroadcastChatSettingsEnvelope' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/AdminUnauthorized' }
+        '403': { $ref: '#/components/responses/AdminForbidden' }
+        '404': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+    put:
+      operationId: setBroadcastChatSettings
+      summary: Configure chat for this broadcast
+      tags: [Admin]
+      x-hhc-visibility: admin
+      x-hhc-callers: [api-gateway]
+      x-hhc-cache: private, no-store
+      servers: [{ url: https://admin.alive.org.tw/api }]
+      security: [{ daprApiToken: [], daprCallerAppId: [], trustedUserId: [], trustedAuthProvider: [], trustedScopes: [] }, { cmsServiceCaller: [], cmsServiceToken: [], trustedUserId: [], trustedAuthProvider: [], trustedScopes: [] }]
+      x-required-scopes: [cms:recordings:write, cms:recordings:publish]
+      parameters:
+        - { name: recordingId, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/BroadcastChatSettings' }
+      responses:
+        '200':
+          description: Current chat setting
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BroadcastChatSettingsEnvelope' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/AdminUnauthorized' }
+        '403': { $ref: '#/components/responses/AdminForbidden' }
+        '404': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /admin/broadcasts/{recordingId}/chat/events:
+    get:
+      operationId: streamAdminBroadcastChat
+      summary: Stream messages for an opted-in live recording
+      description: Starts with the latest 100 messages. Reconnect with the last processed room-scoped event ID to receive subsequent committed messages in order.
+      tags: [Admin]
+      x-hhc-visibility: admin
+      x-hhc-callers: [api-gateway]
+      x-hhc-cache: private, no-store
+      servers: [{ url: https://admin.alive.org.tw/api }]
+      security: [{ daprApiToken: [], daprCallerAppId: [], trustedUserId: [], trustedAuthProvider: [], trustedScopes: [] }, { cmsServiceCaller: [], cmsServiceToken: [], trustedUserId: [], trustedAuthProvider: [], trustedScopes: [] }]
+      x-required-scopes: [cms:recordings:read]
+      parameters:
+        - { name: recordingId, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: Last-Event-ID, in: header, schema: { type: string } }
+      responses:
+        '200':
+          description: Each data frame contains the message ID, text, creation time, authorKind (member or official), displayName and avatarUrl. Official posts use the server-owned church name and logo.
+          content:
+            text/event-stream:
+              schema: { type: string }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/AdminUnauthorized' }
+        '403': { $ref: '#/components/responses/AdminForbidden' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '428': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /admin/broadcasts/{recordingId}/chat/messages:
+    post:
+      operationId: postOfficialBroadcastChatMessage
+      summary: Send a text message to an opted-in live broadcast
+      description: An authorized human operator posts as the official church account and may retry the same clientMessageId and normalized text for its original receipt. Applies the current room policy to new writes. Rate limit is one new message per member per room every two seconds.
+      tags: [Admin]
+      x-hhc-visibility: admin
+      x-hhc-callers: [api-gateway]
+      x-hhc-cache: private, no-store
+      servers: [{ url: https://admin.alive.org.tw/api }]
+      security: [{ daprApiToken: [], daprCallerAppId: [], trustedUserId: [], trustedAuthProvider: [], trustedScopes: [] }, { cmsServiceCaller: [], cmsServiceToken: [], trustedUserId: [], trustedAuthProvider: [], trustedScopes: [] }]
+      x-required-scopes: [cms:recordings:write, cms:recordings:publish]
+      parameters:
+        - { name: recordingId, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [clientMessageId, text]
+              properties:
+                clientMessageId: { type: string, format: uuid }
+                text: { type: string, minLength: 1, maxLength: 200 }
+      responses:
+        '201':
+          description: Message committed
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RecordingChatReceiptEnvelope' }
+        '200':
+          description: Previously committed message
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RecordingChatReceiptEnvelope' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/AdminUnauthorized' }
+        '403': { $ref: '#/components/responses/AdminForbidden' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '428': { $ref: '#/components/responses/Error' }
+        '429':
+          description: Member send limit reached
+          headers:
+            Retry-After: { schema: { type: integer, minimum: 1 } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+        '503': { $ref: '#/components/responses/Error' }
   /member/recordings/{id}/comments:
     get:
       operationId: listRecordingComments
@@ -10391,6 +10643,32 @@ components:
           additionalProperties: true
         error:
           type: "null"
+    BroadcastChatSettings:
+      type: object
+      additionalProperties: false
+      required: [enabled]
+      properties:
+        enabled: { type: boolean }
+    BroadcastChatSettingsEnvelope:
+      type: object
+      required: [data, error, meta]
+      properties:
+        data: { $ref: '#/components/schemas/BroadcastChatSettings' }
+        meta: { type: object }
+        error: { type: "null" }
+    RecordingChatReceiptEnvelope:
+      type: object
+      required: [data, error, meta]
+      properties:
+        data:
+          type: object
+          required: [id, clientMessageId, createdAt]
+          properties:
+            id: { type: string, format: uuid }
+            clientMessageId: { type: string, format: uuid }
+            createdAt: { type: string, format: date-time }
+        meta: { type: object }
+        error: { type: "null" }
     RecordingCommentEnvelope:
       type: object
       additionalProperties: false

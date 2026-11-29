@@ -1469,3 +1469,20 @@ availability. A same-key Traditional publication replay leaves an existing deriv
 grant unchanged. See [proof requirements, retry distinctions and compatible-writer
 rollout/rollback](docs/operations/bulletin-simplified-publication.md). No runtime
 manifest activation follows from this source change.
+
+## Broadcast live chat
+
+New broadcasts snapshot the administrator's chat default at creation. The initial
+default is enabled. Changing the default leaves existing broadcasts alone.
+Staff can enable or disable an individual broadcast, including older broadcasts
+that have no room. Disabling closes the room and preserves its message history.
+
+Staff read settings and events with `cms:recordings:read`. Changing settings
+and posting official messages require both write and publish scopes. Both staff
+and members receive the same room-scoped live stream. The server assigns the
+church identity to official posts and keeps the actual staff account and request
+ID in its private CMS audit. Official account identifiers are never emitted in
+the stream. Messages are accepted while the announced broadcast is live or
+ending and chat is enabled. Account cleanup removes member messages, mutes and
+operator-linked local chat audit entries. Official church posts retain their content
+and stream positions with both operator and request idempotency identifiers cleared.
