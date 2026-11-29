@@ -445,6 +445,12 @@ func (h *Handler) registerBroadcastRoutes(admin, member *http.ServeMux) {
 	control := func(next http.HandlerFunc) http.HandlerFunc {
 		return requireScope("cms:recordings:write", requireScope("cms:recordings:publish", h.adminAuditProvenance(next)))
 	}
+	for _, path := range []string{"/api/admin/broadcast-defaults/chat", "/api/admin/broadcasts/{id}/chat"} {
+		admin.HandleFunc("GET "+path, requireScope("cms:recordings:read", h.adminAuditProvenance(h.adminChatSettings)))
+		admin.HandleFunc("PUT "+path, control(h.adminChatSettings))
+	}
+	admin.HandleFunc("GET /api/admin/broadcasts/{id}/chat/events", requireScope("cms:recordings:read", h.adminAuditProvenance(h.chatEvents)))
+	admin.HandleFunc("POST /api/admin/broadcasts/{id}/chat/messages", control(h.adminPostChatMessage))
 	for _, op := range []string{"announce", "cancel", "start", "end", "emergency-close"} {
 		admin.HandleFunc("POST /api/admin/broadcasts/{id}/"+op, control(func(w http.ResponseWriter, r *http.Request) {
 			r.SetPathValue("operation", op)

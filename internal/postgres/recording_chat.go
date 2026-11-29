@@ -3,14 +3,16 @@ package postgres
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"time"
 
+	"github.com/HallelujahHomeChurch/hhc-web-api/internal/auditclient"
 	"github.com/HallelujahHomeChurch/hhc-web-api/internal/platform"
 	"github.com/HallelujahHomeChurch/hhc-web-api/internal/recordings"
 )
 
-func (r *RecordingRepository) PostChatMessage(ctx context.Context, id, user string, in recordings.ChatInput, now time.Time) (recordings.ChatReceipt, bool, error) {
+func (r *RecordingRepository) PostChatMessage(ctx context.Context, id, user string, kind recordings.ChatAuthorKind, in recordings.ChatInput, now time.Time) (recordings.ChatReceipt, bool, error) {
 	var receipt recordings.ChatReceipt
 	tx, finish, record, err := r.recordingMemberWrite(ctx, id, user)
 	if err != nil {
@@ -40,7 +42,7 @@ FOR SHARE OF b FOR UPDATE OF room`, id).Scan(&paused, &ended, &phase)
 	}
 	receipt.ClientMessageID = in.ClientMessageID
 	var sameBody bool
-	err = tx.QueryRowContext(ctx, `SELECT id,created_at,body=$4 FROM hhc_web.recording_chat_message WHERE recording_id=$1 AND account_id=$2 AND client_message_id=$3`, id, user, in.ClientMessageID, in.Text).Scan(&receipt.ID, &receipt.CreatedAt, &sameBody)
+	err = tx.QueryRowContext(ctx, `SELECT id,created_at,body=$4 AND author_kind=$5 FROM hhc_web.recording_chat_message WHERE recording_id=$1 AND account_id=$2 AND client_message_id=$3`, id, user, in.ClientMessageID, in.Text, kind).Scan(&receipt.ID, &receipt.CreatedAt, &sameBody)
 	if err == nil {
 		if !sameBody {
 			return receipt, false, recordings.ErrConflict
@@ -66,9 +68,14 @@ FOR SHARE OF b FOR UPDATE OF room`, id).Scan(&paused, &ended, &phase)
 		return receipt, false, recordings.ErrChatRate
 	}
 	receipt.ID = platform.NewID()
-	err = tx.QueryRowContext(ctx, `INSERT INTO hhc_web.recording_chat_message(id,recording_id,account_id,client_message_id,body,created_at) VALUES($1,$2,$3,$4,$5,$6) RETURNING created_at`, receipt.ID, id, user, in.ClientMessageID, in.Text, now).Scan(&receipt.CreatedAt)
+	err = tx.QueryRowContext(ctx, `INSERT INTO hhc_web.recording_chat_message(id,recording_id,account_id,client_message_id,body,created_at,author_kind) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING created_at`, receipt.ID, id, user, in.ClientMessageID, in.Text, now, kind).Scan(&receipt.CreatedAt)
 	if err != nil {
 		return receipt, false, err
+	}
+	if kind == recordings.ChatOfficial {
+		if err = chatAudit(ctx, tx, "recording.chat.official_message", "recording", id, user, map[string]any{"messageId": receipt.ID}, now); err != nil {
+			return receipt, false, err
+		}
 	}
 	if _, err = tx.ExecContext(ctx, "SELECT pg_notify('recording_live_chat',$1)", id); err != nil {
 		return receipt, false, err
@@ -87,8 +94,8 @@ func (r *RecordingRepository) ReadChat(ctx context.Context, room, user string, a
 	}
 	var visible bool
 	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM hhc_web.recording_chat_room JOIN hhc_web.member_recording_broadcast b USING(recording_id)
- WHERE recording_id=$1 AND b.payload_json->'View'->>'announced'='true' AND b.payload_json->>'Revoked'='false'
- AND b.payload_json->'View'->>'phase' IN ('live','end_pending'))`, room).Scan(&visible)
+ WHERE recording_id=$1 AND NOT paused AND b.payload_json->'View'->>'announced'='true' AND b.payload_json->>'Revoked'='false'
+ AND b.payload_json->>'EndedAt' IS NULL AND b.payload_json->'View'->>'phase' IN ('live','end_pending'))`, room).Scan(&visible)
 	if err != nil {
 		return nil, err
 	}
@@ -105,9 +112,9 @@ func (r *RecordingRepository) ReadChat(ctx context.Context, room, user string, a
 			return nil, recordings.ErrConflict
 		}
 	}
-	query := `SELECT stream_seq,id,body,created_at,account_id FROM hhc_web.recording_chat_message WHERE recording_id=$1 AND stream_seq>$2 ORDER BY stream_seq LIMIT 100`
+	query := `SELECT stream_seq,id,body,created_at,account_id,author_kind FROM hhc_web.recording_chat_message WHERE recording_id=$1 AND stream_seq>$2 ORDER BY stream_seq LIMIT 100`
 	if after < 0 {
-		query = `SELECT * FROM (SELECT stream_seq,id,body,created_at,account_id FROM hhc_web.recording_chat_message WHERE recording_id=$1 AND stream_seq>$2 ORDER BY stream_seq DESC LIMIT 100) recent ORDER BY stream_seq`
+		query = `SELECT * FROM (SELECT stream_seq,id,body,created_at,account_id,author_kind FROM hhc_web.recording_chat_message WHERE recording_id=$1 AND stream_seq>$2 ORDER BY stream_seq DESC LIMIT 100) recent ORDER BY stream_seq`
 	}
 	rows, err := tx.QueryContext(ctx, query, room, after)
 	if err != nil {
@@ -117,10 +124,78 @@ func (r *RecordingRepository) ReadChat(ctx context.Context, room, user string, a
 	var events []recordings.ChatEvent
 	for rows.Next() {
 		var e recordings.ChatEvent
-		if err := rows.Scan(&e.Sequence, &e.ID, &e.Text, &e.CreatedAt, &e.AuthorID); err != nil {
+		if err := rows.Scan(&e.Sequence, &e.ID, &e.Text, &e.CreatedAt, &e.AuthorID, &e.AuthorKind); err != nil {
 			return nil, err
 		}
 		events = append(events, e)
 	}
 	return events, rows.Err()
+}
+
+// The singleton has a stable resource ID in the CMS audit ledger.
+const chatDefaultsAuditID = "c96a0fc9-8b20-498d-8699-bafd6ddb271b"
+
+func chatAudit(ctx context.Context, tx *sql.Tx, action, resource, id, user string, details map[string]any, now time.Time) error {
+	p, ok := auditclient.ProvenanceFromContext(ctx)
+	if !ok || p.ActorType != "user" || p.ActorID != user || !auditclient.ValidActorRequest(user, p.RequestID) {
+		return recordings.ErrAuditUnavailable
+	}
+	details["requestId"] = p.RequestID
+	payload, err := json.Marshal(details)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO hhc_web.cms_audit_event(id,action,resource_type,resource_id,actor,payload_json,created_at)
+ VALUES($1,$2,$3,$4,$5,$6,$7)`, platform.NewID(), action, resource, id, user, payload, now)
+	return err
+}
+
+func (r *RecordingRepository) ChatEnabled(ctx context.Context, room string) (bool, error) {
+	var enabled bool
+	var err error
+	if room == "" {
+		err = r.db.QueryRowContext(ctx, `SELECT enabled FROM hhc_web.recording_chat_defaults WHERE singleton`).Scan(&enabled)
+	} else {
+		err = r.db.QueryRowContext(ctx, `SELECT COALESCE(NOT room.paused,false)
+ FROM hhc_web.member_recording_broadcast b JOIN hhc_web.member_recording r ON r.id=b.recording_id
+ LEFT JOIN hhc_web.recording_chat_room room ON room.recording_id=b.recording_id
+ WHERE b.recording_id=$1 AND r.deleted_at IS NULL`, room).Scan(&enabled)
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, recordings.ErrNotFound
+	}
+	return enabled, err
+}
+func (r *RecordingRepository) SetChatEnabled(ctx context.Context, room, user string, enabled bool, now time.Time) error {
+	tx, finish, err := r.beginRecordingTransaction(ctx)
+	if err != nil {
+		return err
+	}
+	defer finish()
+	resource, id := "recording", room
+	if room == "" {
+		resource, id = "recording_chat_defaults", chatDefaultsAuditID
+		_, err = tx.ExecContext(ctx, `UPDATE hhc_web.recording_chat_defaults SET enabled=$1 WHERE singleton`, enabled)
+	} else {
+		var exists bool
+		err = tx.QueryRowContext(ctx, `SELECT true FROM hhc_web.member_recording r JOIN hhc_web.member_recording_broadcast b ON r.id=b.recording_id WHERE r.id=$1 AND r.deleted_at IS NULL FOR SHARE OF r,b`, room).Scan(&exists)
+		if errors.Is(err, sql.ErrNoRows) {
+			return recordings.ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `INSERT INTO hhc_web.recording_chat_room(recording_id,paused) VALUES($1,NOT $2::boolean)
+  ON CONFLICT(recording_id) DO UPDATE SET paused=EXCLUDED.paused`, room, enabled)
+		if err == nil {
+			_, err = tx.ExecContext(ctx, "SELECT pg_notify('recording_live_chat',$1)", room)
+		}
+	}
+	if err != nil {
+		return err
+	}
+	if err = chatAudit(ctx, tx, "recording.chat.configure", resource, id, user, map[string]any{"enabled": enabled}, now); err != nil {
+		return err
+	}
+	return tx.Commit()
 }

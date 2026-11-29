@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"bufio"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -62,7 +63,7 @@ func TestRecordingChatCommittedRetry(t *testing.T) {
 	b.View.Phase = "live"
 	setState()
 	handler := func(decision string) http.Handler {
-		return NewWithContent(nil, nil, nil, nil, "api-gateway", "", false).WithoutDapr(true).WithGatewayPrivateTokens("fixture", "").WithBulletinEntitlements(entitlementCheckerStub{decision: decision}).WithRecordings(recordings.NewService(repo, "", nil, func() time.Time { return now })).Routes()
+		return NewWithContent(nil, nil, nil, nil, "api-gateway", "", false).WithoutDapr(true).WithGatewayPrivateTokens("fixture", "fixture-live").WithBulletinEntitlements(entitlementCheckerStub{decision: decision}).WithRecordings(recordings.NewService(repo, "", nil, func() time.Time { return now })).Routes()
 	}
 	body := func(key, text string) string { return fmt.Sprintf(`{"clientMessageId":"%s","text":"%s"}`, key, text) }
 	key := platform.NewID()
@@ -100,9 +101,9 @@ func TestRecordingChatCommittedRetry(t *testing.T) {
 		}
 		return v.Data
 	}
-	check(original, 404)
-	if _, err = db.Exec("INSERT INTO hhc_web.recording_chat_room(recording_id) VALUES($1)", id); err != nil {
-		t.Fatal(err)
+	// A newly created broadcast snapshots the on-by-default policy.
+	if enabled, e := repo.ChatEnabled(ctx, id); e != nil || !enabled {
+		t.Fatalf("chat enabled=%v err=%v", enabled, e)
 	}
 	check(body(platform.NewID(), "   "), 400)
 	check(body(platform.NewID(), strings.Repeat("字", 201)), 400)
@@ -202,6 +203,132 @@ func TestRecordingChatCommittedRetry(t *testing.T) {
 	if err = db.QueryRow("SELECT count(*) FROM hhc_web.recording_chat_message WHERE recording_id=$1", id).Scan(&n); err != nil || n != 2 {
 		t.Fatalf("rows=%d err=%v", n, err)
 	}
+	// Exercise the staff routes through the same private router as the live console.
+	adminURL := "/api/admin/broadcasts/" + id + "/chat"
+	read, write := "cms:recordings:read", "cms:recordings:write cms:recordings:publish"
+	admin := func(method, path, scopes, raw string, status int) string {
+		t.Helper()
+		req, e := http.NewRequest(method, server.URL+path, strings.NewReader(raw))
+		if e != nil {
+			t.Fatal(e)
+		}
+		trustedBulletinAudit(req, scopes)
+		req.Header.Del("Dapr-Caller-App-Id")
+		req.Header.Set(privateServiceCallerHeader, "api-gateway")
+		req.Header.Set(privateServiceTokenHeader, "fixture-live")
+		res, e := server.Client().Do(req)
+		if e != nil {
+			t.Fatal(e)
+		}
+		defer res.Body.Close()
+		result, e := io.ReadAll(res.Body)
+		if e != nil || res.StatusCode != status {
+			t.Fatalf("%s %s: %s %s %v", method, path, res.Status, result, e)
+		}
+		return string(result)
+	}
+	for _, path := range []string{adminURL, "/api/admin/broadcast-defaults/chat"} {
+		if !strings.Contains(admin("GET", path, read, "", 200), `"enabled":true`) {
+			t.Fatal("missing enabled")
+		}
+		admin("GET", path, write, "", 403)
+		admin("PUT", path, "cms:recordings:write", `{"enabled":false}`, 403)
+		admin("PUT", path, "cms:recordings:publish", `{"enabled":false}`, 403)
+		admin("PUT", path, write, `{}`, 400)
+	}
+	admin("PUT", "/api/admin/broadcast-defaults/chat", write, `{"enabled":false}`, 200)
+	defer repo.SetChatEnabled(ctx, "", user, true, now)
+	nextBroadcast, e := repo.CreateBroadcast(ctx, recordings.BroadcastCreateInput{Title: "Other room", OperationKey: platform.NewID()}, user, now)
+	if e != nil {
+		t.Fatal(e)
+	}
+	otherID := nextBroadcast.View.RecordingID
+	defer db.Exec("DELETE FROM hhc_web.member_recording WHERE id=$1", otherID)
+	for room, want := range map[string]bool{id: true, otherID: false} {
+		flag, e := repo.ChatEnabled(ctx, room)
+		if e != nil || flag != want {
+			t.Fatalf("snapshot %s = %v, %v", room, flag, e)
+		}
+	}
+	admin("PUT", adminURL, write, `{"enabled":false}`, 200)
+	admin("GET", adminURL+"/events", read, "", 404)
+	admin("POST", adminURL+"/messages", write, body(platform.NewID(), "Closed"), 409)
+	admin("PUT", adminURL, write, `{"enabled":true}`, 200)
+	official := body(platform.NewID(), "公告")
+	admin("POST", adminURL+"/messages", "cms:recordings:write", official, 403)
+	admin("POST", adminURL+"/messages", write, strings.TrimSuffix(official, "}")+`,"authorKind":"official"}`, 400)
+	admin("POST", adminURL+"/messages", write, official, 201)
+	admin("POST", adminURL+"/messages", write, official, 200)
+	var auditCount int
+	if e = db.QueryRow(`SELECT count(*) FROM hhc_web.cms_audit_event WHERE resource_id=$1 AND actor=$2 AND action='recording.chat.official_message' AND payload_json->>'requestId'=$3`, id, bulletinAuditActor, bulletinAuditRequest).Scan(&auditCount); e != nil || auditCount != 1 {
+		t.Fatalf("official audit %d: %v", auditCount, e)
+	}
+	// Read the actual SSE frames while the HTTP lease is active.
+	for _, path := range []string{adminURL + "/events", "/api/member/recordings/" + id + "/chat/events"} {
+		req, e := http.NewRequest("GET", server.URL+path, nil)
+		if e != nil {
+			t.Fatal(e)
+		}
+		trustedBulletinAudit(req, read)
+		req.Header.Del("Dapr-Caller-App-Id")
+		req.Header.Set(privateServiceCallerHeader, "api-gateway")
+		token := "fixture"
+		if strings.HasPrefix(path, "/api/admin/") {
+			token = "fixture-live"
+		}
+		req.Header.Set(privateServiceTokenHeader, token)
+		res, e := server.Client().Do(req)
+		if e != nil {
+			t.Fatal(e)
+		}
+		if res.StatusCode != 200 {
+			res.Body.Close()
+			t.Fatal(res.Status)
+		}
+		reader := bufio.NewReader(res.Body)
+		var frames []string
+		for len(frames) < 3 {
+			line, e := reader.ReadString('\n')
+			if e != nil {
+				res.Body.Close()
+				t.Fatal(e)
+			}
+			if strings.HasPrefix(line, "data: ") {
+				frames = append(frames, line)
+			}
+		}
+		res.Body.Close()
+		if !strings.Contains(frames[0], `"authorKind":"member"`) || !strings.Contains(frames[2], `"authorKind":"official"`) || !strings.Contains(frames[2], "哈利路亞家教會") || !strings.Contains(frames[2], "/assets/brand/logo.png") || strings.Contains(strings.Join(frames, ""), bulletinAuditActor) {
+			t.Fatal(frames)
+		}
+	}
+	// A different room's SSE cursor cannot resume this broadcast.
+	cursorReq, e := http.NewRequest("GET", server.URL+adminURL+"/events", nil)
+	if e != nil {
+		t.Fatal(e)
+	}
+	trustedBulletinAudit(cursorReq, read)
+	cursorReq.Header.Del("Dapr-Caller-App-Id")
+	cursorReq.Header.Set(privateServiceCallerHeader, "api-gateway")
+	cursorReq.Header.Set(privateServiceTokenHeader, "fixture-live")
+	cursorReq.Header.Set("Last-Event-ID", otherID+":1")
+	cursorRes, e := server.Client().Do(cursorReq)
+	if e != nil {
+		t.Fatal(e)
+	}
+	cursorRes.Body.Close()
+	if cursorRes.StatusCode != 409 {
+		t.Fatalf("cross-room SSE cursor status %d", cursorRes.StatusCode)
+	}
+	// Old broadcasts without a room remain off until explicitly enabled.
+	if _, e = db.Exec("DELETE FROM hhc_web.recording_chat_room WHERE recording_id=$1", otherID); e != nil {
+		t.Fatal(e)
+	}
+	otherURL := "/api/admin/broadcasts/" + otherID + "/chat"
+	if !strings.Contains(admin("GET", otherURL, read, "", 200), `"enabled":false`) {
+		t.Fatal("legacy broadcast must be off")
+	}
+	admin("PUT", otherURL, write, `{"enabled":true}`, 200)
 	denied := httptest.NewTLSServer(handler("deny"))
 	defer denied.Close()
 	server = denied
