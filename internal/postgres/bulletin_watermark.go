@@ -482,6 +482,8 @@ func eraseWatermarkAccount(ctx context.Context, tx *sql.Tx, userID, subjectRef s
 		return err
 	}
 	for _, query := range []string{
+		`DELETE FROM hhc_web.recording_chat_message WHERE account_id=$1`,
+		`DELETE FROM hhc_web.recording_chat_mute WHERE account_id=$1`,
 		`DELETE FROM hhc_web.member_recording_comment_reaction WHERE account_id=$1`,
 		`DELETE FROM hhc_web.member_recording_comment_rank WHERE account_id=$1`,
 		`DELETE FROM hhc_web.member_recording_like WHERE account_id=$1`,

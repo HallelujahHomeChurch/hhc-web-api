@@ -1687,7 +1687,7 @@ func validateCatalogContract(document string) error {
 				expectedSecurity = "[{ daprApiToken: [], daprCallerAppId: [], broadcastIngestSession: [] }]"
 			}
 		}
-		if operation.path == "/member/bulletins/online" {
+		if operation.path == "/member/bulletins/online" || strings.HasPrefix(operation.path, "/member/recordings/{id}/chat/") {
 			expectedSecurity = strings.TrimSuffix(adminSecurity, "]") + ", { cmsServiceCaller: [], cmsServiceToken: [], trustedUserId: [], trustedAuthProvider: [] }]"
 		}
 		if (visibility == "admin" || visibility == "authenticated") && (count != 1 || security != expectedSecurity) {
@@ -1844,6 +1844,8 @@ func expectedCatalogRoutes() []string {
         GET /member/videos/{}/watch
         GET /recording-previews/{}
         GET /recording-previews/{}/cover
+        GET /member/recordings/{}/chat/events
+        POST /member/recordings/{}/chat/messages
         GET /member/recordings/{}/interactions
         PUT /member/recordings/{}/like
         GET /member/recordings/{}/comments

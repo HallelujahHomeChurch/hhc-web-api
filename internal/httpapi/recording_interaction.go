@@ -268,6 +268,8 @@ func (h *Handler) registerRecordingInteractionRoutes(admin, member *http.ServeMu
 	admin.HandleFunc("GET /api/admin/recordings/{id}/metrics", requireScope("cms:recordings:read", h.adminAuditProvenance(h.recordingMetrics(true))))
 	member.HandleFunc("GET /api/member/recordings/{id}/interactions", h.requireRecordingEntitlement(h.memberRecordingInteractions))
 	member.HandleFunc("PUT /api/member/recordings/{id}/like", h.requireRecordingEntitlement(h.memberRecordingLike))
+	member.HandleFunc("POST /api/member/recordings/{id}/chat/messages", h.requireRecordingEntitlement(h.memberPostChatMessage))
+	member.HandleFunc("GET /api/member/recordings/{id}/chat/events", h.requireRecordingEntitlement(h.memberChatEvents))
 	member.HandleFunc("GET /api/member/recordings/{id}/comments", h.requireRecordingEntitlement(h.memberRecordingComments))
 	member.HandleFunc("POST /api/member/recordings/{id}/comments", h.requireRecordingEntitlement(h.memberCreateRecordingComment))
 	member.HandleFunc("PATCH /api/member/recordings/{id}/comments/{commentId}", h.requireRecordingEntitlement(h.memberUpdateRecordingComment))
