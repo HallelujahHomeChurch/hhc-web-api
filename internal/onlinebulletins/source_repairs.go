@@ -152,7 +152,9 @@ func ApplySourceRepair(current Document, repair PreparedSourceRepair) (Document,
 			draft.Components[i].Illustrations = kept
 		}
 		selected.Illustrations = append(selected.Illustrations, picture)
-		draft.LayoutManifest.RendererVersion, draft.LayoutManifest.RendererArtifactSha256 = "v11", repair.RendererSHA256
+		if draft.LayoutManifest.RendererVersion != "v12" {
+			draft.LayoutManifest.RendererVersion, draft.LayoutManifest.RendererArtifactSha256 = "v11", repair.RendererSHA256
+		}
 	case "text":
 		if repair.Input.Remove || selected.BodySection == nil || !boundedText(repair.Part.Text, true) {
 			return Document{}, ErrSourceRepair
@@ -258,7 +260,7 @@ func ValidateIllustrations(document Document) error {
 	if len(images) == 0 {
 		return nil
 	}
-	if document.LayoutManifest.RendererVersion != "v11" || len(images) > MaxIllustrations {
+	if !supportsSourceIllustrations(document.LayoutManifest.RendererVersion) || len(images) > MaxIllustrations {
 		return ErrSourceRepair
 	}
 	seen, total := map[string]bool{}, 0

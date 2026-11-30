@@ -280,6 +280,10 @@ func paragraphSourceTracking(lines []geometryLine, size float64) (float64, bool)
 // paragraphBlock joins semantic text, not rendered lines. A page continuation
 // refers to the same Unicode sentence; only its fragment offsets change.
 func paragraphBlock(componentID string, ordinal int, lines []geometryLine) (Block, []Slot, []ReviewIssue, error) {
+	return buildParagraphBlock(componentID, ordinal, lines, false)
+}
+
+func buildParagraphBlock(componentID string, ordinal int, lines []geometryLine, preserveSourceLines bool) (Block, []Slot, []ReviewIssue, error) {
 	block := Block{ID: templateID("b-", fmt.Sprintf("%s:%d", componentID, ordinal)), Sentences: []Sentence{}}
 	if len(lines) == 0 || len(lines) > 4096 {
 		return Block{}, nil, nil, ErrGeometryLimits
@@ -347,7 +351,7 @@ func paragraphBlock(componentID string, ordinal int, lines []geometryLine) (Bloc
 		return Block{}, nil, nil, fmt.Errorf("%w: paragraph_style", ErrInvalidGeometry)
 	}
 	slots := []Slot{}
-	type placement struct{ page, column int }
+	type placement struct{ page, column, line int }
 	pageIndex := map[placement]int{}
 	sentence := Sentence{Spans: []Span{}}
 	sentenceIndex, sentenceLength := 0, 0
@@ -393,8 +397,11 @@ func paragraphBlock(componentID string, ordinal int, lines []geometryLine) (Bloc
 		pendingEnd = false
 		return nil
 	}
-	for _, line := range lines {
-		key := placement{line.page, line.column}
+	for lineIndex, line := range lines {
+		key := placement{page: line.page, column: line.column}
+		if preserveSourceLines {
+			key.line = lineIndex
+		}
 		index, exists := pageIndex[key]
 		if !exists {
 			index = len(slots)
@@ -402,6 +409,10 @@ func paragraphBlock(componentID string, ordinal int, lines []geometryLine) (Bloc
 			slot := Slot{sourcePage: line.page, ID: fmt.Sprintf("%s-p%d", block.ID, line.page), ComponentID: componentID, BlockID: block.ID, Fragments: []Fragment{}}
 			if line.column > 0 {
 				slot.ID += "-c2"
+			}
+			if preserveSourceLines {
+				slot.ID += fmt.Sprintf("-l%d", lineIndex+1)
+				slot.SourceLine = true
 			}
 			if index > 0 {
 				slot.ContinuationOf = slots[index-1].ID
@@ -418,9 +429,11 @@ func paragraphBlock(componentID string, ordinal int, lines []geometryLine) (Bloc
 			return Block{}, nil, nil, fmt.Errorf("%w: paragraph_column", ErrInvalidGeometry)
 		}
 		box.Width = math.Max(box.Width, right-box.X)
-		leading := (block.Style.LineHeight - fontSize) / 2 / line.height
-		box.Y = math.Max(0, box.Y-leading)
-		box.Height += leading
+		if !preserveSourceLines {
+			leading := (block.Style.LineHeight - fontSize) / 2 / line.height
+			box.Y = math.Max(0, box.Y-leading)
+			box.Height += leading
+		}
 		if exists {
 			old := slots[index].Box
 			right, bottom := math.Max(old.X+old.Width, box.X+box.Width), math.Max(old.Y+old.Height, box.Y+box.Height)

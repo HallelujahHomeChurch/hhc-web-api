@@ -174,7 +174,7 @@ func MergeDocuments(base, local, incoming Document, choices []ComparisonChoice) 
 	pictures := map[string][]Illustration{}
 	for _, component := range selected {
 		pictures[component.ID] = component.Illustrations
-		if len(component.Illustrations) > 0 {
+		if len(component.Illustrations) > 0 && !supportsSourceIllustrations(seed.LayoutManifest.RendererVersion) {
 			seed.LayoutManifest.RendererVersion, seed.LayoutManifest.RendererArtifactSha256 = "v11", RendererV11SHA256
 		}
 	}

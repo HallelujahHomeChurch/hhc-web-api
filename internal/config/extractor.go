@@ -13,7 +13,7 @@ import (
 
 type ExtractorConfig struct {
 	AssetWorkload                                               AssetWorkloadConfig
-	LLMEnabled                                                  bool
+	LLMEnabled, PaperSourceLayout                               bool
 	Enabled                                                     bool
 	QueueURL, PoisonQueueURL                                    string
 	DatabaseURL, AssetAPIBaseURL, AzureClientID                 string
@@ -37,6 +37,10 @@ func LoadExtractor() (ExtractorConfig, error) {
 	cfg.LLMEnabled, err = strconv.ParseBool(value("BULLETIN_LLM_EXTRACTION_ENABLED", "false"))
 	if err != nil {
 		return cfg, fmt.Errorf("invalid BULLETIN_LLM_EXTRACTION_ENABLED")
+	}
+	cfg.PaperSourceLayout, err = strconv.ParseBool(value("BULLETIN_SOURCE_PAPER_LAYOUT_ENABLED", "false"))
+	if err != nil || (cfg.PaperSourceLayout && !cfg.LLMEnabled) {
+		return cfg, fmt.Errorf("invalid BULLETIN_SOURCE_PAPER_LAYOUT_ENABLED")
 	}
 	read := func(name string) string { return strings.TrimSpace(os.Getenv(name)) }
 	cfg.DatabaseURL = read("DATABASE_URL")

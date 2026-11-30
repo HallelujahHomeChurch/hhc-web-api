@@ -248,7 +248,7 @@ func TestProductionProgressVerifiedSnapshotReuse(t *testing.T) {
 	if err != nil || job == nil {
 		t.Fatal(job, err)
 	}
-	if reused, _, err := repo.LoadReusableRecognition(t.Context(), *job, now); err != nil || reused == nil {
+	if reused, _, err := repo.LoadReusableRecognition(t.Context(), *job, "v11", now); err != nil || reused == nil {
 		t.Fatal("reuse", reused, err)
 	}
 	p, err := (productionReader{repo}).LoadOnlineBulletinProduction(t.Context(), source.Canonical.IssueID, "general", "zh-Hant")

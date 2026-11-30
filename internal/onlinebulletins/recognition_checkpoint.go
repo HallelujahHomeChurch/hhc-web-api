@@ -43,7 +43,10 @@ type RecognitionEvidence struct {
 }
 
 func ValidRecognitionEvidence(evidence *RecognitionEvidence, document Document) bool {
-	if evidence == nil || evidence.ProtocolSHA256 != RecognitionProtocolSHA256() || evidence.Deployment != RecognitionDeployment || evidence.ModelVersion != RecognitionModelVersion || evidence.SourceSHA256 != document.SourceAssetChecksum || document.LayoutManifest.RendererVersion != "v11" || document.LayoutManifest.RendererArtifactSha256 != RendererV11SHA256 || len(evidence.Pages) != document.SourcePageCount {
+	manifest := document.LayoutManifest
+	matchesRenderer := (manifest.RendererVersion == "v11" && manifest.RendererArtifactSha256 == RendererV11SHA256) ||
+		(manifest.RendererVersion == "v12" && manifest.RendererArtifactSha256 == RendererV12SHA256)
+	if evidence == nil || evidence.ProtocolSHA256 != RecognitionProtocolSHA256() || evidence.Deployment != RecognitionDeployment || evidence.ModelVersion != RecognitionModelVersion || evidence.SourceSHA256 != document.SourceAssetChecksum || !matchesRenderer || len(evidence.Pages) != document.SourcePageCount {
 		return false
 	}
 	for i, page := range evidence.Pages {

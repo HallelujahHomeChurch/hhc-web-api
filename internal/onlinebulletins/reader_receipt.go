@@ -146,7 +146,7 @@ type DiscoveryPage struct {
 // Only the known source mapping can turn article-level attribution into a
 // section start. Publish the semantic ID, never the private PDF coordinates.
 func headerSpeakerStart(source Document) string {
-	if source.LayoutManifest.RendererVersion != "v9" && source.LayoutManifest.RendererVersion != "v10" && source.LayoutManifest.RendererVersion != "v11" {
+	if !UsesTemplateSnapshot(source.LayoutManifest.RendererVersion) {
 		return ""
 	}
 	onOpeningPage := func(block Block) bool {

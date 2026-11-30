@@ -113,11 +113,12 @@ type LayoutPage struct {
 // FixedSlot references code-owned labels or canonical metadata, never copied
 // editable text. Its geometry is produced by the template, not a canvas editor.
 type FixedSlot struct {
-	sourcePage int            // Extraction-only placement provenance; never editable or serialized.
-	ID         string         `json:"id"`
-	Element    string         `json:"element"`
-	Box        Box            `json:"box"`
-	Style      ParagraphStyle `json:"style"`
+	sourcePage     int            // Extraction-only placement provenance; never editable or serialized.
+	ID             string         `json:"id"`
+	Element        string         `json:"element"`
+	Box            Box            `json:"box"`
+	Style          ParagraphStyle `json:"style"`
+	SourcePosition bool           `json:"sourcePosition,omitempty"`
 }
 
 // CanonicalMetadata is a publication/measurement snapshot of existing CMS fields.
@@ -136,6 +137,7 @@ type Slot struct {
 	BlockID        string     `json:"blockId"`
 	Box            Box        `json:"box"`
 	ContinuationOf string     `json:"continuationOf,omitempty"`
+	SourceLine     bool       `json:"sourceLine,omitempty"`
 	Fragments      []Fragment `json:"fragments"`
 }
 
