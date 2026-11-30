@@ -1,7 +1,7 @@
 package onlinebulletins
 
 // RendererV12SHA256 binds source-line measurement and the shared paper renderer.
-const RendererV12SHA256 = "415cb3ce4a0d2ad5f106d205d44e3da5c4977c906f602b0872a2f63374a7d060"
+const RendererV12SHA256 = "38224a98e081c222e88af0f7c203db23f4fdd18b321a6200f7542f762cd2dce5"
 
 func UsesTemplateSnapshot(version string) bool {
 	switch version {
