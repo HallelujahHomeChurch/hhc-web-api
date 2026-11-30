@@ -405,6 +405,25 @@ func TestFullRecognitionProducerSwitchIsExplicit(t *testing.T) {
 	}
 }
 
+func TestSourcePaperLayoutRequiresFullRecognition(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://example")
+	t.Setenv("BULLETIN_LLM_EXTRACTION_ENABLED", "false")
+	t.Setenv("BULLETIN_SOURCE_PAPER_LAYOUT_ENABLED", "true")
+	if _, err := Load(); err == nil {
+		t.Fatal("source paper layout accepted without recognition")
+	}
+	t.Setenv("BULLETIN_LLM_EXTRACTION_ENABLED", "true")
+	cfg, err := Load()
+	if err != nil || !cfg.BulletinSourcePaperLayoutEnabled {
+		t.Fatal("explicit source paper layout rejected", err)
+	}
+	t.Setenv("BULLETIN_SOURCE_PAPER_LAYOUT_ENABLED", "")
+	cfg, err = Load()
+	if err != nil || cfg.BulletinSourcePaperLayoutEnabled {
+		t.Fatal("source paper layout did not default to disabled", err)
+	}
+}
+
 func TestVODRepublishRequiresExplicitRolloutEnablement(t *testing.T) {
 	t.Setenv("DATABASE_URL", "postgres://example")
 	for _, value := range []string{"", "false", "invalid", "true"} {

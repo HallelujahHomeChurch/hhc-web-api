@@ -191,6 +191,13 @@ The extractor Job polls every 10 seconds, admits at most one execution and runs
 one database batch. Extraction failures stay failed until staff retries; layout
 and conversion retain their existing retry rules. Nothing is published by a wake.
 
+Enable `BULLETIN_SOURCE_PAPER_LAYOUT_ENABLED` on both the API and extractor in
+the same environment to generate V12 source-line layouts. This requires
+`BULLETIN_LLM_EXTRACTION_ENABLED=true`. The existing manual extraction action
+can then queue a new review candidate for the same verified PDF when its
+completed snapshot uses V11. The published revision remains available while the
+new candidate is prepared and reviewed.
+
 The database owns work state. The message stays invisible for 180 seconds while
 an execution runs (120-second work budget, 150-second replica timeout). Remaining
 work, delayed retries or live leases defer the same wake; no remaining work

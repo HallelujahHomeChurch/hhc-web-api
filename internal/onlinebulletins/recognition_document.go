@@ -206,9 +206,9 @@ func assembleRecognition(source GeometryDocument, pages []RecognitionPage, resul
 					case "body_title":
 						lines[i].right = min(1, bounds.X+bounds.Width+1/page.Width)
 					case "body_paragraph", "body_quote":
-						// Let the substitute face use a quarter em of the page margin.
+						// Reserve half an em for the substitute face's wider advances.
 						// The rendered ink still has to pass box and overlap checks.
-						lines[i].right = min(1, lines[i].right+lines[i].parts[0].FontSize/4/page.Width)
+						lines[i].right = min(1, lines[i].right+lines[i].parts[0].FontSize/2/page.Width)
 					}
 				}
 			}
