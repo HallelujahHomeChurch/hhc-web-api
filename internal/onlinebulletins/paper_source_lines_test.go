@@ -2,6 +2,7 @@ package onlinebulletins
 
 import (
 	"encoding/json"
+	"math"
 	"reflect"
 	"testing"
 )
@@ -142,8 +143,9 @@ func TestRecognitionPaperSourceBodyRetainsExactLeftAndParagraphGap(t *testing.T)
 						if !slot.SourceLine {
 							t.Fatal("verified native prose was assigned a flowing paragraph box")
 						}
-						if slot.Box.X+slot.Box.Width <= before.Box.X+before.Box.Width {
-							t.Fatal("native prose has no room for substitute font overhang")
+						wantRight := min(1, before.Box.X+before.Box.Width+block.Style.FontSize/2/source.Pages[i].Width)
+						if math.Abs(slot.Box.X+slot.Box.Width-wantRight) > 1e-6 {
+							t.Fatal("native prose needs half an em for substitute font overhang")
 						}
 					}
 				}
