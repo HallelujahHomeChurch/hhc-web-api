@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -205,6 +206,24 @@ func TestRecordingAnalyticsCumulativeTaipeiReport(t *testing.T) {
 	}
 	if !found[unknownStarted] || !found[unknownReplay] || found[pending] || found[legacy] {
 		t.Fatalf("wrong unknown members: %+v", unknown.Items)
+	}
+
+	unknownQuery := recordings.RecordingAnalyticsRequest{Origin: "live", Date: "unknown", Limit: 1}
+	firstPage, err := service.ListAdminRecordingAnalytics(ctx, unknownQuery)
+	if err != nil || len(firstPage.Items) != 1 || firstPage.NextCursor == nil {
+		t.Fatalf("first unknown page: %+v err=%v", firstPage, err)
+	}
+	unknownQuery.Cursor = *firstPage.NextCursor
+	secondPage, err := service.ListAdminRecordingAnalytics(ctx, unknownQuery)
+	if err != nil || len(secondPage.Items) != 1 || (secondPage.NextCursor == nil) != (len(unknown.Items) == 2) {
+		t.Fatalf("second unknown page: %+v err=%v", secondPage, err)
+	}
+	for i, page := range []recordings.RecordingAnalyticsReport{firstPage, secondPage} {
+		item := page.Items[0]
+		if item.RecordingID != unknown.Items[i].RecordingID || item.ReportAt != nil ||
+			item.DateBasis != "unknown" || !reflect.DeepEqual(page.Summary, unknown.Summary) {
+			t.Fatalf("unknown page %d changed ordering, basis, or summary: %+v", i+1, page)
+		}
 	}
 
 	unknownUpload := upload("Published before an exact timestamp was recorded")

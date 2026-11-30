@@ -187,5 +187,10 @@ func parseRecordingAnalyticsCursor(value, filter string, query RecordingAnalytic
 	if cursor.At != nil && (cursor.At.Before(*query.From) || !cursor.At.Before(*query.Until)) {
 		return cursor, ErrInvalid
 	}
+	// Require the exact encoding issued by this service, including the known JSON fields.
+	canonical, err := json.Marshal(cursor)
+	if err != nil || base64.RawURLEncoding.EncodeToString(canonical) != value {
+		return cursor, ErrInvalid
+	}
 	return cursor, nil
 }

@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -110,6 +111,25 @@ func TestAdminRecordingAnalyticsQueryValidationAndCursorBinding(t *testing.T) {
 	validContinuation := route + "?from=2024-01-01&origin=live&to=2024-12-31&limit=1&cursor=" + *dated.NextCursor
 	if got := read(validContinuation); len(got.Items) != 1 {
 		t.Fatalf("same filter, changed page size: %+v", got)
+	}
+	rawCursor, err := base64.RawURLEncoding.DecodeString(*dated.NextCursor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	queryPrefix := strings.TrimSuffix(validContinuation, *dated.NextCursor)
+	cursorWithField := func(field string) string {
+		body := strings.TrimSuffix(string(rawCursor), "}") + field + "}"
+		return queryPrefix + base64.RawURLEncoding.EncodeToString([]byte(body))
+	}
+	for _, invalid := range []string{
+		queryPrefix + "%0A" + *dated.NextCursor,
+		cursorWithField(`,"unknown":true`),
+		cursorWithField(`,"v":1`),
+	} {
+		response := get(invalid)
+		if response.Code != 400 {
+			t.Errorf("noncanonical cursor accepted: %d %s", response.Code, response.Body)
+		}
 	}
 	for _, query := range []string{
 		"", "from=2024-01-01", "to=2024-01-01", "date=range", "date=unknown&from=2024-01-01",
