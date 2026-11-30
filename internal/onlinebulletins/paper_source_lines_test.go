@@ -128,7 +128,7 @@ func TestRecognitionPaperSourceBodyRetainsExactLeftAndParagraphGap(t *testing.T)
 				continue
 			}
 			for _, before := range old.Document.LayoutManifest.Pages[i].Slots {
-				if before.BlockID != slot.BlockID || slot.SourceLine {
+				if before.BlockID != slot.BlockID {
 					continue
 				}
 				for _, component := range old.Document.Components {
@@ -136,8 +136,14 @@ func TestRecognitionPaperSourceBodyRetainsExactLeftAndParagraphGap(t *testing.T)
 						continue
 					}
 					for _, block := range component.BodySection.Blocks {
-						if block.ID == slot.BlockID {
+						if block.ID != slot.BlockID {
+							continue
+						}
+						if !slot.SourceLine {
 							t.Fatal("verified native prose was assigned a flowing paragraph box")
+						}
+						if slot.Box.X+slot.Box.Width <= before.Box.X+before.Box.Width {
+							t.Fatal("native prose has no room for substitute font overhang")
 						}
 					}
 				}
@@ -162,6 +168,9 @@ func TestPaperSourceFixedCoverTitleAndSubtitleShareNativeRow(t *testing.T) {
 	main, sub := layout.FixedSlots[0], layout.FixedSlots[1]
 	if !main.SourcePosition || !sub.SourcePosition || main.Box.Y != sub.Box.Y || main.Box.X >= sub.Box.X {
 		t.Fatalf("canonical cover texts left the same source row: %+v %+v", main, sub)
+	}
+	if main.Box.X+main.Box.Width > sub.Box.X || sub.Box.X+sub.Box.Width < .86 {
+		t.Fatalf("inline cover fields did not reserve separate fit widths: %+v %+v", main, sub)
 	}
 	page.Native = append(page.Native, line)
 	if _, ok := exactNativeFixedBox(page, "附題"); ok {

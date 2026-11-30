@@ -197,15 +197,22 @@ func assembleRecognition(source GeometryDocument, pages []RecognitionPage, resul
 			if err != nil {
 				return DocumentCandidate{}, nil, err
 			}
+			preserveSourceLines := paperSourceLayout && recognized.Mode == "native" && (strings.HasPrefix(role, "hymn_") || strings.HasPrefix(role, "body_"))
 			for i := range lines {
 				bounds := textBounds(lines[i].parts)
 				lines[i].right = max(lines[i].right, bounds.X+bounds.Width)
-				if paperSourceLayout && recognized.Mode == "native" && role == "body_title" {
-					lines[i].right = min(1, bounds.X+bounds.Width+1/page.Width)
+				if preserveSourceLines {
+					switch role {
+					case "body_title":
+						lines[i].right = min(1, bounds.X+bounds.Width+1/page.Width)
+					case "body_paragraph", "body_quote":
+						// Let the substitute face use a quarter em of the page margin.
+						// The rendered ink still has to pass box and overlap checks.
+						lines[i].right = min(1, lines[i].right+lines[i].parts[0].FontSize/4/page.Width)
+					}
 				}
 			}
 			ordinal++
-			preserveSourceLines := paperSourceLayout && recognized.Mode == "native" && (strings.HasPrefix(role, "hymn_") || strings.HasPrefix(role, "body_"))
 			block, slots, blockIssues, err := buildParagraphBlock(componentID, ordinal, lines, preserveSourceLines)
 			if err != nil {
 				return DocumentCandidate{}, nil, err

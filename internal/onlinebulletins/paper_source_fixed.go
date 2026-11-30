@@ -73,6 +73,11 @@ func alignFixedText(layout *LayoutPage, source RecognitionPage, values map[strin
 			continue
 		}
 		if box, ok := exactNativeFixedBox(source, text); ok {
+			if slot.Element == "subtitle" {
+				// The legal substitute may be wider than the printed glyphs.
+				// Keep the native origin and use the rest of the template row.
+				box.Width = math.Max(box.Width, slot.Box.X+slot.Box.Width-box.X)
+			}
 			box.Height = math.Max(box.Height, slot.Style.LineHeight/source.Height)
 			if validBox(box) {
 				slot.Box, slot.SourcePosition = box, true
