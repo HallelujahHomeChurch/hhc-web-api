@@ -66,7 +66,12 @@ func (r *RecordingRepository) enqueueAudit(ctx context.Context, tx *sql.Tx, acti
 	return nil
 }
 
-const recordingColumns = `id::text,title_override,uploaded_at,expires_at,draft_expires_at,featured,hidden,status,COALESCE(primary_asset_version_id,''),version,COALESCE(package_id,''),COALESCE(ready_at,CASE WHEN package_id IS NOT NULL THEN uploaded_at END),COALESCE(source_id,''),COALESCE(selected_cover_id,''),media_terminal,description,is_broadcast,CASE WHEN is_broadcast THEN COALESCE((SELECT (b.payload_json->>'StartedAt')::timestamptz FROM hhc_web.member_recording_broadcast b WHERE b.recording_id=member_recording.id),(SELECT min(s.observed_at) FROM hhc_web.member_recording_broadcast_signal s WHERE s.recording_id=member_recording.id AND s.phase='live' AND EXISTS(SELECT 1 FROM hhc_web.member_recording_broadcast_signal earlier WHERE earlier.recording_id=s.recording_id AND earlier.id<s.id AND earlier.phase IN ('draft','scheduled','preview','start_pending')))) END,COALESCE((SELECT public_id FROM hhc_web.member_recording_public_id p WHERE p.recording_id=member_recording.id),'')`
+// Prefer the recorded start. The retained signal history is evidence only when
+// a pre-live observation precedes the live observation.
+const recordedBroadcastStart = `(b.payload_json->>'StartedAt')::timestamptz`
+const retainedBroadcastStart = `(SELECT min(s.observed_at) FROM hhc_web.member_recording_broadcast_signal s WHERE s.recording_id=member_recording.id AND s.phase='live' AND EXISTS(SELECT 1 FROM hhc_web.member_recording_broadcast_signal earlier WHERE earlier.recording_id=s.recording_id AND earlier.id<s.id AND earlier.phase IN ('draft','scheduled','preview','start_pending')))`
+
+const recordingColumns = `id::text,title_override,uploaded_at,expires_at,draft_expires_at,featured,hidden,status,COALESCE(primary_asset_version_id,''),version,COALESCE(package_id,''),COALESCE(ready_at,CASE WHEN package_id IS NOT NULL THEN uploaded_at END),COALESCE(source_id,''),COALESCE(selected_cover_id,''),media_terminal,description,is_broadcast,CASE WHEN is_broadcast THEN COALESCE((SELECT ` + recordedBroadcastStart + ` FROM hhc_web.member_recording_broadcast b WHERE b.recording_id=member_recording.id),` + retainedBroadcastStart + `) END,COALESCE((SELECT public_id FROM hhc_web.member_recording_public_id p WHERE p.recording_id=member_recording.id),'')`
 
 func scanRecording(row *sql.Row) (recordings.Recording, error) {
 	var v recordings.Recording
