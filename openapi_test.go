@@ -1690,7 +1690,7 @@ func validateCatalogContract(document string) error {
 		if operation.path == "/member/bulletins/online" || strings.HasPrefix(operation.path, "/member/recordings/{id}/chat/") {
 			expectedSecurity = strings.TrimSuffix(adminSecurity, "]") + ", { cmsServiceCaller: [], cmsServiceToken: [], trustedUserId: [], trustedAuthProvider: [] }]"
 		}
-		if operation.path == "/admin/broadcast-defaults/chat" || operation.path == "/admin/broadcasts/{recordingId}/chat" || strings.HasPrefix(operation.path, "/admin/broadcasts/{recordingId}/chat/") {
+		if operation.path == "/admin/recordings/analytics" || operation.path == "/admin/broadcast-defaults/chat" || operation.path == "/admin/broadcasts/{recordingId}/chat" || strings.HasPrefix(operation.path, "/admin/broadcasts/{recordingId}/chat/") {
 			expectedSecurity = strings.TrimSuffix(adminSecurity, "]") + ", { cmsServiceCaller: [], cmsServiceToken: [], trustedUserId: [], trustedAuthProvider: [], trustedScopes: [] }]"
 		}
 		if (visibility == "admin" || visibility == "authenticated") && (count != 1 || security != expectedSecurity) {
@@ -1863,6 +1863,7 @@ func expectedCatalogRoutes() []string {
         POST /member/recordings/{}/progress/claim
         POST /member/recordings/{}/heartbeat
         GET /member/recordings/{}/metrics
+        GET /admin/recordings/analytics
         GET /admin/recordings/{}/metrics
         GET /admin/recordings/{}/comments
         PUT /admin/recordings/{}/comments/moderation

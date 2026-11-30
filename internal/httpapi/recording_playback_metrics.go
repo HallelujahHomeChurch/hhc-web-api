@@ -1,8 +1,9 @@
 package httpapi
 
 import (
-	"github.com/HallelujahHomeChurch/hhc-web-api/internal/recordings"
 	"net/http"
+
+	"github.com/HallelujahHomeChurch/hhc-web-api/internal/recordings"
 )
 
 func (h *Handler) memberPlaybackHeartbeat(w http.ResponseWriter, r *http.Request) {
@@ -44,12 +45,17 @@ func (h *Handler) recordingMetrics(admin bool) http.HandlerFunc {
 }
 
 func (h *Handler) analyticsRequest(w http.ResponseWriter, r *http.Request) bool {
-	if !h.broadcastRequest(w, r, false) {
-		return false
-	}
+	return h.broadcastRequest(w, r, false) && h.analyticsEnabled(w)
+}
+
+func (h *Handler) analyticsEnabled(w http.ResponseWriter) bool {
 	if !h.recordings.VideoAnalyticsEnabled() {
-		writeError(w, 503, "recording_analytics_unavailable", "Analytics are unavailable.")
+		recordingAnalyticsUnavailable(w)
 		return false
 	}
 	return true
+}
+
+func recordingAnalyticsUnavailable(w http.ResponseWriter) {
+	writeError(w, http.StatusServiceUnavailable, "recording_analytics_unavailable", "Analytics are unavailable.")
 }

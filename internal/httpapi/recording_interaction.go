@@ -265,6 +265,7 @@ func (h *Handler) adminModerateRecording(w http.ResponseWriter, r *http.Request)
 func (h *Handler) registerRecordingInteractionRoutes(admin, member *http.ServeMux) {
 	member.HandleFunc("POST /api/member/recordings/{id}/heartbeat", h.requireRecordingEntitlement(h.memberPlaybackHeartbeat))
 	member.HandleFunc("GET /api/member/recordings/{id}/metrics", h.requireRecordingEntitlement(h.recordingMetrics(false)))
+	admin.HandleFunc("GET /api/admin/recordings/analytics", requireScope("cms:recordings:read", h.adminAuditProvenance(h.adminRecordingAnalytics)))
 	admin.HandleFunc("GET /api/admin/recordings/{id}/metrics", requireScope("cms:recordings:read", h.adminAuditProvenance(h.recordingMetrics(true))))
 	member.HandleFunc("GET /api/member/recordings/{id}/interactions", h.requireRecordingEntitlement(h.memberRecordingInteractions))
 	member.HandleFunc("PUT /api/member/recordings/{id}/like", h.requireRecordingEntitlement(h.memberRecordingLike))
