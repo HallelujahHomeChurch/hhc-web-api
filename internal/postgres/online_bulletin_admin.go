@@ -345,8 +345,18 @@ func (r *Repository) queueOnlineBulletinExtractionTx(ctx context.Context, tx *sq
 		}
 	}
 	var snapshot, noResult, metadataChanged bool
+	var completedRenderer string
 	var templateSnapshot, learningRules []byte
-	err = tx.QueryRowContext(ctx, `SELECT id::text,status,attempts,last_error_code,snapshot_json IS NOT NULL,result_revision IS NULL,result_revision,COALESCE(snapshot_json->'canonicalMetadata',requested_metadata) IS DISTINCT FROM $5::jsonb FROM hhc_web.online_bulletin_extraction_job WHERE document_id=$1 AND source_asset_checksum=$2 AND template_version='v1' AND extractor_version=$3 AND source_asset_id=$4 AND NOT superseded FOR UPDATE`, result.DocumentID, input.SourceChecksum, r.bulletinExtractorVersion(), input.SourceAssetID, mustJSON(canonical)).Scan(&result.Job.ID, &result.Job.Status, &result.Job.Attempts, &result.Job.ErrorCode, &snapshot, &noResult, &result.Job.ResultRevision, &metadataChanged)
+	err = tx.QueryRowContext(ctx, `
+		SELECT id::text,status,attempts,last_error_code,snapshot_json IS NOT NULL,result_revision IS NULL,result_revision,
+		       COALESCE(snapshot_json->'canonicalMetadata',requested_metadata) IS DISTINCT FROM $5::jsonb,
+		       COALESCE(snapshot_json#>>'{candidate,document,layoutManifest,rendererVersion}','')
+		FROM hhc_web.online_bulletin_extraction_job
+		WHERE document_id=$1 AND source_asset_checksum=$2 AND template_version='v1' AND extractor_version=$3
+		  AND source_asset_id=$4 AND NOT superseded
+		FOR UPDATE`, result.DocumentID, input.SourceChecksum, r.bulletinExtractorVersion(), input.SourceAssetID, mustJSON(canonical)).Scan(
+		&result.Job.ID, &result.Job.Status, &result.Job.Attempts, &result.Job.ErrorCode,
+		&snapshot, &noResult, &result.Job.ResultRevision, &metadataChanged, &completedRenderer)
 	if err == nil {
 		var epochChanged bool
 		if err = tx.QueryRowContext(ctx, `SELECT v.online_intent_epoch>0 AND (e.publication_intent_id IS DISTINCT FROM v.online_intent_id OR e.publication_intent_epoch IS DISTINCT FROM v.online_intent_epoch) FROM hhc_web.bulletin_version v JOIN hhc_web.online_bulletin_extraction_job e ON e.id=$1 WHERE v.issue_id=e.issue_id AND v.series=e.series AND v.locale=e.content_locale`, result.Job.ID).Scan(&epochChanged); err != nil {
@@ -369,6 +379,11 @@ func (r *Repository) queueOnlineBulletinExtractionTx(ctx context.Context, tx *sq
 			}
 		} else if input.AutoPublish && result.Job.Status == "review_ready" && snapshot {
 			// A fresh job reuses immutable source proof under the new request.
+			result.Job, input.Retry = onlinebulletins.AdminJob{}, false
+		} else if r.llmBulletinExtraction && r.bulletinSourcePaperLayout && !fromUpload && !input.AutoPublish &&
+			!input.NotifySubscribers && result.Job.Status == "review_ready" && snapshot && !noResult && completedRenderer == "v11" {
+			// A manual request may generate the new layout for review. The old
+			// snapshot and published revision stay available during extraction.
 			result.Job, input.Retry = onlinebulletins.AdminJob{}, false
 		} else if !input.Retry {
 			if input.AutoPublish {

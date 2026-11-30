@@ -77,6 +77,7 @@ type Config struct {
 	OutboxMaxAttempts                                      int
 	BulletinAutoExtractionEnabled                          bool
 	BulletinLLMExtractionEnabled                           bool
+	BulletinSourcePaperLayoutEnabled                       bool
 	BulletinExtractionQueueURL                             string
 	BulletinExtractionPoisonQueueURL                       string
 	BulletinWatermarkQueueURL                              string
@@ -271,6 +272,13 @@ func load(worker bool) (Config, error) {
 			return Config{}, fmt.Errorf("invalid BULLETIN_LLM_EXTRACTION_ENABLED")
 		}
 		cfg.BulletinLLMExtractionEnabled = enabled
+	}
+	if raw := strings.TrimSpace(os.Getenv("BULLETIN_SOURCE_PAPER_LAYOUT_ENABLED")); raw != "" {
+		enabled, err := strconv.ParseBool(raw)
+		if err != nil || enabled && !cfg.BulletinLLMExtractionEnabled {
+			return Config{}, fmt.Errorf("invalid BULLETIN_SOURCE_PAPER_LAYOUT_ENABLED")
+		}
+		cfg.BulletinSourcePaperLayoutEnabled = enabled
 	}
 	if cfg.DatabaseURL == "" {
 		return Config{}, fmt.Errorf("DATABASE_URL is required")
