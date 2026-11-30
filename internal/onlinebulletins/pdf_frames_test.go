@@ -101,6 +101,12 @@ func TestBackFrameGeometryUsesNativePathsNotRasterDimensions(t *testing.T) {
 	if frames[0].Element != "summaryFrame" || frames[1].Element != "announcementsFrame" || frames[2].Element != "prayersFrame" {
 		t.Fatal("native frame roles changed")
 	}
+	shifted := strings.NewReplacer("75.75", "81", "80.985", "82", "562.15", "554", "12.75", "11.5").Replace(source)
+	frames, err = parseBackFrameSVG(strings.NewReader(shifted), templateV1Width, templateV1Height)
+	if err != nil || len(frames) != 3 || math.Abs(frames[0].Box.X*templateV1Width-81) > .01 ||
+		math.Abs(frames[1].Box.X*templateV1Width-11.5) > .01 {
+		t.Fatalf("shifted native panels did not keep their origins: %+v %v", frames, err)
+	}
 	for _, invalid := range []string{
 		strings.Replace(source, "462.35", "600", 1),
 		strings.Replace(source, "matrix(1, 0, 0, -1", "matrix(1, 1, 0, -1", 1),

@@ -116,7 +116,7 @@ func parseFrameSVG(input io.Reader, width, height float64, body bool) ([]Geometr
 				}
 				box = Box{X: box.X*.75 + transform[4], Y: box.Y*.75 + transform[5], Width: box.Width * .75, Height: box.Height * .75}
 				element := ""
-				if commands == "MCLLCCLCLLCCZM" && box.X/width >= .12 && box.X/width <= .20 && box.Width/width >= .70 && box.Width/width <= .85 && box.Y >= 0 && box.Y < height*.1 && box.Height >= 100 && box.Height <= 240 {
+				if commands == "MCLLCCLCLLCCZM" && backSummaryFrameBounds(box, width, height) {
 					element = "summaryFrame"
 				} else if _, rectangle := svgRectangleBounds(attributes["d"]); rectangle && box.X/width >= .04 && box.X/width <= .09 && box.Width/width >= .80 && box.Width/width <= .93 && box.Y > height*.38 && box.Height >= 16 && box.Height <= 180 {
 					element = "prayersFrame"
@@ -145,9 +145,12 @@ func parseFrameSVG(input io.Reader, width, height float64, body bool) ([]Geometr
 			}
 			box.Y = height - box.Y - box.Height
 			element := ""
-			if commands == "MCLLCCLCLLCCZM" && math.Abs(box.X-75.75) < .02 && math.Abs(box.Width-486.4) < .02 && math.Abs(box.Y-11.25) < .02 && box.Height >= 100 && box.Height <= 240 && stroke == "0.75" {
+			if commands == "MCLLCCLCLLCCZM" && backSummaryFrameBounds(box, width, height) && stroke == "0.75" {
 				element = "summaryFrame"
-			} else if commands == "MLLLZM" && math.Abs(box.X-12.75) < .02 && math.Abs(box.Width-560.8) < .02 && box.Y > 175 && box.Height > 50 && attributes["stroke-dasharray"] == "4 3" && stroke == "1" {
+			} else if _, rectangle := svgRectangleBounds(attributes["d"]); rectangle && commands == "MLLLZM" &&
+				box.X/width >= .01 && box.X/width <= .05 && box.Width/width >= .85 && box.Width/width <= .97 &&
+				box.Y > height*.20 && box.Y < height*.40 && box.Height > 50 && box.Height <= 200 &&
+				attributes["stroke-dasharray"] == "4 3" && stroke == "1" {
 				element = "announcementsFrame"
 			}
 			if element == "" || box.Y+box.Height > templateV1BackAnchorMax {
@@ -198,6 +201,11 @@ func parseFrameSVG(input io.Reader, width, height float64, body bool) ([]Geometr
 		}
 	}
 	return result, nil
+}
+
+func backSummaryFrameBounds(box Box, width, height float64) bool {
+	return box.X/width >= .12 && box.X/width <= .20 && box.Width/width >= .70 && box.Width/width <= .85 &&
+		box.Y >= 0 && box.Y < height*.1 && box.Height >= 100 && box.Height <= 240
 }
 
 func svgRectangleBounds(path string) (Box, bool) {
