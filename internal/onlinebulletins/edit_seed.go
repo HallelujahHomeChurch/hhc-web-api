@@ -1,6 +1,9 @@
 package onlinebulletins
 
-import "slices"
+import (
+	"reflect"
+	"slices"
+)
 
 // Seeds are provisional, server-owned geometry. Only the isolated compositor
 // can make them publishable; text is never clipped to fit a borrowed box.
@@ -13,10 +16,12 @@ func seedAddedContent(current Document, draft *Document, lengths map[string]int)
 	componentPositions := map[string]placement{}
 	bodyBoxes := map[string]Box{}
 	oldSentences := map[string][]string{}
+	oldBlocks := map[string]*Block{}
 	oldOrder := map[string][]string{}
 	for _, component := range current.Components {
 		for _, block := range componentBlocks(&component) {
 			oldOrder[component.ID] = append(oldOrder[component.ID], block.ID)
+			oldBlocks[block.ID] = block
 			for _, sentence := range block.Sentences {
 				oldSentences[block.ID] = append(oldSentences[block.ID], sentence.ID)
 			}
@@ -24,8 +29,16 @@ func seedAddedContent(current Document, draft *Document, lengths map[string]int)
 	}
 	for i, page := range current.LayoutManifest.Pages {
 		for _, slot := range page.Slots {
-			if _, found := positions[slot.BlockID]; !found {
+			position, found := positions[slot.BlockID]
+			if !found {
 				positions[slot.BlockID] = placement{i, slot}
+			} else if slot.SourceLine && position.slot.SourceLine && position.page == i {
+				box := position.slot.Box
+				left, top := min(box.X, slot.Box.X), min(box.Y, slot.Box.Y)
+				right := max(box.X+box.Width, slot.Box.X+slot.Box.Width)
+				bottom := max(box.Y+box.Height, slot.Box.Y+slot.Box.Height)
+				position.slot.Box = Box{X: left, Y: top, Width: right - left, Height: bottom - top}
+				positions[slot.BlockID] = position
 			}
 			if _, found := componentPositions[slot.ComponentID]; !found {
 				componentPositions[slot.ComponentID] = placement{i, slot}
@@ -113,7 +126,8 @@ func seedAddedContent(current Document, draft *Document, lengths map[string]int)
 			if exists && position.slot.ComponentID != component.ID {
 				exists = false
 			}
-			if exists && !moved[block.ID] && slices.Equal(ids, oldSentences[block.ID]) {
+			if exists && !moved[block.ID] && slices.Equal(ids, oldSentences[block.ID]) &&
+				(!position.slot.SourceLine || reflect.DeepEqual(oldBlocks[block.ID], block)) {
 				continue
 			}
 			if !exists {
@@ -153,6 +167,7 @@ func seedAddedContent(current Document, draft *Document, lengths map[string]int)
 			}
 			position.slot.ComponentID, position.slot.BlockID = component.ID, block.ID
 			position.slot.ContinuationOf = ""
+			position.slot.SourceLine = false
 			position.slot.Fragments = []Fragment{}
 			for _, sentence := range block.Sentences {
 				position.slot.Fragments = append(position.slot.Fragments, Fragment{SentenceID: sentence.ID, End: lengths[sentence.ID]})

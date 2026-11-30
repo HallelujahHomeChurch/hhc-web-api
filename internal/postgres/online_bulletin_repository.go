@@ -130,7 +130,7 @@ func (r *Repository) CompleteOnlineBulletinExtraction(ctx context.Context, job o
 	var contentHash string
 	if candidate.Document != nil {
 		document := *candidate.Document
-		if (document.LayoutManifest.RendererVersion == "v9" || document.LayoutManifest.RendererVersion == "v10" || document.LayoutManifest.RendererVersion == "v11") && (document.TemplateSnapshot == nil || job.TemplateSnapshot == nil || *document.TemplateSnapshot != *job.TemplateSnapshot) {
+		if onlinebulletins.UsesTemplateSnapshot(document.LayoutManifest.RendererVersion) && (document.TemplateSnapshot == nil || job.TemplateSnapshot == nil || *document.TemplateSnapshot != *job.TemplateSnapshot) {
 			return onlinebulletins.ErrExtractionJob
 		}
 		if document.IssueID != job.Canonical.IssueID || document.Series != job.Canonical.Series || document.ContentLocale != job.Canonical.ContentLocale || document.SourceAssetChecksum != job.SourceAssetChecksum || document.TemplateVersion != job.TemplateVersion {
@@ -204,7 +204,7 @@ func (r *Repository) CompleteOnlineBulletinExtraction(ctx context.Context, job o
 	if decodeErr != nil || !reflect.DeepEqual(frozenRules, job.LearningRules) || !onlinebulletins.ValidLearningApplications(candidate, frozenRules) {
 		return onlinebulletins.ErrExtractionJob
 	}
-	if candidate.Document != nil && (candidate.Document.LayoutManifest.RendererVersion == "v9" || candidate.Document.LayoutManifest.RendererVersion == "v10" || candidate.Document.LayoutManifest.RendererVersion == "v11") {
+	if candidate.Document != nil && onlinebulletins.UsesTemplateSnapshot(candidate.Document.LayoutManifest.RendererVersion) {
 		var frozen onlinebulletins.TemplateSettings
 		if json.Unmarshal(templateSnapshot, &frozen) != nil || frozen != *candidate.Document.TemplateSnapshot {
 			return onlinebulletins.ErrExtractionJob

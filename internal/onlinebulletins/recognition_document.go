@@ -13,6 +13,10 @@ import (
 // AssembleRecognition consumes validated source-linked semantics, never the
 // legacy cover/body/hymn parsers or provider-owned assets/layout proof.
 func AssembleRecognition(source GeometryDocument, pages []RecognitionPage, results []RecognitionResult, canonical CanonicalIssue, snapshot TemplateSettings, assets []Asset) (DocumentCandidate, []ReviewIssue, error) {
+	return assembleRecognition(source, pages, results, canonical, snapshot, assets, false)
+}
+
+func assembleRecognition(source GeometryDocument, pages []RecognitionPage, results []RecognitionResult, canonical CanonicalIssue, snapshot TemplateSettings, assets []Asset, paperSourceLayout bool) (DocumentCandidate, []ReviewIssue, error) {
 	if uuid.Validate(canonical.IssueID) != nil || canonical.Series != "general" || canonical.ContentLocale != "zh-Hant" || !validManifestAssets(assets) || snapshot.Version < 1 {
 		return DocumentCandidate{}, nil, fmt.Errorf("%w: identity", ErrRecognition)
 	}
@@ -24,6 +28,10 @@ func AssembleRecognition(source GeometryDocument, pages []RecognitionPage, resul
 		return DocumentCandidate{}, nil, fmt.Errorf("%w: privacy", ErrRecognition)
 	}
 	document := Document{IssueID: canonical.IssueID, Series: canonical.Series, ContentLocale: canonical.ContentLocale, SchemaVersion: "1", TemplateVersion: "v1", TemplateSnapshot: &snapshot, SourceAssetChecksum: source.SourceSHA256, SourcePageCount: len(pages), LayoutManifest: LayoutManifest{TemplateVersion: "v1", RendererVersion: "v11", RendererArtifactSha256: RendererV11SHA256, Assets: append([]Asset(nil), assets...)}}
+	if paperSourceLayout {
+		document.LayoutManifest.RendererVersion = "v12"
+		document.LayoutManifest.RendererArtifactSha256 = RendererV12SHA256
+	}
 	for _, page := range allowed.Pages {
 		id := fmt.Sprintf("page-%d", page.Number)
 		document.Pages = append(document.Pages, Page{ID: id, Width: page.Width, Height: page.Height})
@@ -189,12 +197,23 @@ func AssembleRecognition(source GeometryDocument, pages []RecognitionPage, resul
 			if err != nil {
 				return DocumentCandidate{}, nil, err
 			}
+			preserveSourceLines := paperSourceLayout && recognized.Mode == "native" && (strings.HasPrefix(role, "hymn_") || strings.HasPrefix(role, "body_"))
 			for i := range lines {
 				bounds := textBounds(lines[i].parts)
 				lines[i].right = max(lines[i].right, bounds.X+bounds.Width)
+				if preserveSourceLines {
+					switch role {
+					case "body_title":
+						lines[i].right = min(1, bounds.X+bounds.Width+1/page.Width)
+					case "body_paragraph", "body_quote":
+						// Let the substitute face use a quarter em of the page margin.
+						// The rendered ink still has to pass box and overlap checks.
+						lines[i].right = min(1, lines[i].right+lines[i].parts[0].FontSize/4/page.Width)
+					}
+				}
 			}
 			ordinal++
-			block, slots, blockIssues, err := paragraphBlock(componentID, ordinal, lines)
+			block, slots, blockIssues, err := buildParagraphBlock(componentID, ordinal, lines, preserveSourceLines)
 			if err != nil {
 				return DocumentCandidate{}, nil, err
 			}
@@ -289,6 +308,9 @@ func AssembleRecognition(source GeometryDocument, pages []RecognitionPage, resul
 		}
 	}
 	recognitionFixedSlots(&document, canonical.Metadata, allowed.Pages[len(allowed.Pages)-2])
+	if paperSourceLayout {
+		alignPaperSourceFixed(&document, allowed.Pages, pages, canonical.Metadata, snapshot)
+	}
 	validation, err := ValidateDocument(document)
 	if err != nil {
 		return DocumentCandidate{}, nil, fmt.Errorf("%w: document: %v", ErrRecognition, err)

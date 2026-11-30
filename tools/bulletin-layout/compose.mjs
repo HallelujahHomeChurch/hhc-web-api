@@ -10,7 +10,8 @@ export async function composeWithDiagnostics(input, renderer) {
     const pageId = error.cause?.pageId ?? (error.message === 'cover_requires_edit' ? JSON.parse(input.submissionJSON).document.layoutManifest.pages[0]?.pageId : undefined);
     if (pageId !== undefined && !validID(pageId) || error.cause?.slotId !== undefined && !validID(error.cause.slotId)) throw error;
     let evidence;
-    if (error.cause?.slotId && pageId) evidence = [error.cause];
+    if (Array.isArray(error.cause?.findings)) evidence = error.cause.findings;
+    else if (error.cause?.slotId && pageId) evidence = [error.cause];
     else {
       evidence = (await renderer.measureBulletinLayout(input)).overflow;
       if (!Array.isArray(evidence)) throw error;
@@ -37,7 +38,7 @@ export async function composeWithDiagnostics(input, renderer) {
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
     const [modulePath, inputPath, assetsDirectory, ...extra] = process.argv.slice(2);
-    if (extra.length || !inputPath || !assetsDirectory || !/^\/opt\/bulletin-renderer\/scripts\/measure-bulletin-layout(?:-v(?:[2-9]|10|11))?\.mjs$/.test(modulePath)) throw new Error('invalid_arguments');
+    if (extra.length || !inputPath || !assetsDirectory || !/^\/opt\/bulletin-renderer\/scripts\/measure-bulletin-layout(?:-v(?:[2-9]|10|11|12))?\.mjs$/.test(modulePath)) throw new Error('invalid_arguments');
     const file = await open(inputPath, 'r');
     let input;
     try {

@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"regexp"
 	"time"
@@ -27,6 +28,14 @@ func runBatch(ctx context.Context) error {
 	}
 	if !regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString(rendererArtifactSHA256) {
 		return errInvalidJob
+	}
+	recognitionRenderer := "v11"
+	if cfg.PaperSourceLayout {
+		recognitionRenderer = "v12"
+		runner, _ := layoutRunner(recognitionRenderer)
+		if _, err := os.Stat(runner.ScriptPath); err != nil {
+			return errInvalidJob
+		}
 	}
 	assetClient, err := assetclient.NewInternal(cfg.AssetAPIBaseURL)
 	if err != nil {
@@ -90,7 +99,9 @@ func runBatch(ctx context.Context) error {
 			}
 			document.TemplateVersion = "v2"
 			document.LayoutManifest.TemplateVersion = "v2"
-			if document.LayoutManifest.RendererVersion == "v11" {
+			if document.LayoutManifest.RendererVersion == "v12" {
+				document.LayoutManifest.RendererArtifactSha256 = onlinebulletins.RendererV12SHA256
+			} else if document.LayoutManifest.RendererVersion == "v11" {
 				document.LayoutManifest.RendererArtifactSha256 = onlinebulletins.RendererV11SHA256
 			} else if document.LayoutManifest.RendererVersion == "v10" {
 				document.LayoutManifest.RendererArtifactSha256 = rendererArtifactSHA256
@@ -136,7 +147,7 @@ func runBatch(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		runner := onlinebulletins.RecognitionRunner{Client: client, Store: repository, Assets: assets, FontCoverage: coverage}
+		runner := onlinebulletins.RecognitionRunner{Client: client, Store: repository, Assets: assets, FontCoverage: coverage, PaperSourceLayout: cfg.PaperSourceLayout}
 		worker.AutoPublish = repository.AutoPublishNextRecognition
 		worker.AssessDerived = func(ctx context.Context, job onlinebulletins.ConversionJob, document onlinebulletins.Document, metadata onlinebulletins.CanonicalMetadata) error {
 			input, err := onlinebulletins.SimplifiedAssessmentInput(job.Source, job.SourceMetadata, document, metadata)
@@ -206,7 +217,7 @@ func runBatch(ctx context.Context) error {
 		}
 		worker.Recognize = func(ctx context.Context, job onlinebulletins.ExtractionJob) (onlinebulletins.DocumentCandidate, []onlinebulletins.ReviewIssue, error) {
 			source := assetclient.Asset{ID: job.SourceAssetID, OwnerID: job.Canonical.IssueID, Locale: job.Canonical.ContentLocale, ChecksumSHA256: job.SourceAssetChecksum}
-			cached, issues, err := repository.LoadReusableRecognition(ctx, job, time.Now().UTC())
+			cached, issues, err := repository.LoadReusableRecognition(ctx, job, recognitionRenderer, time.Now().UTC())
 			if err != nil {
 				return onlinebulletins.DocumentCandidate{}, nil, err
 			}
@@ -296,6 +307,8 @@ func layoutRunner(version string) (onlinebulletins.LayoutRunner, error) {
 		runner.ScriptPath, runner.RendererArtifactSHA256 = "measure-bulletin-layout-v8.mjs", rendererV8ArtifactSHA256
 	case "v9":
 		runner.ScriptPath, runner.RendererArtifactSHA256 = "measure-bulletin-layout-v9.mjs", rendererV9ArtifactSHA256
+	case "v12":
+		runner.ScriptPath, runner.RendererArtifactSHA256 = "measure-bulletin-layout-v12.mjs", onlinebulletins.RendererV12SHA256
 	case "v11":
 		runner.ScriptPath, runner.RendererArtifactSHA256 = "measure-bulletin-layout-v11.mjs", onlinebulletins.RendererV11SHA256
 	case "v10":

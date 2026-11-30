@@ -84,7 +84,7 @@ func ValidateDocument(d Document) ([]ReviewIssue, error) {
 		return invalid("provenance or collection limits")
 	}
 	m := d.LayoutManifest
-	if m.RendererVersion == "v9" || m.RendererVersion == "v10" || m.RendererVersion == "v11" {
+	if UsesTemplateSnapshot(m.RendererVersion) {
 		if d.TemplateSnapshot == nil || d.TemplateSnapshot.Version < 1 || d.TemplateSnapshot.Version > 9007199254740991 {
 			return invalid("missing or invalid template snapshot")
 		}
@@ -95,7 +95,7 @@ func ValidateDocument(d Document) ([]ReviewIssue, error) {
 	} else if d.TemplateSnapshot != nil {
 		return invalid("template snapshot requires V9 or later")
 	}
-	if m.TemplateVersion != d.TemplateVersion || (m.RendererVersion != d.TemplateVersion && m.RendererVersion != "v3" && m.RendererVersion != "v4" && m.RendererVersion != "v5" && m.RendererVersion != "v6" && m.RendererVersion != "v7" && m.RendererVersion != "v8" && m.RendererVersion != "v9" && m.RendererVersion != "v10" && m.RendererVersion != "v11") || !hashPattern.MatchString(m.RendererArtifactSha256) || (m.ContentHash != "" && !hashPattern.MatchString(m.ContentHash)) || (m.LayoutValidationHash != "" && !hashPattern.MatchString(m.LayoutValidationHash)) || len(m.Pages) != len(d.Pages) || len(m.Assets) == 0 || len(m.Assets) > 64 {
+	if m.TemplateVersion != d.TemplateVersion || (m.RendererVersion != d.TemplateVersion && m.RendererVersion != "v3" && m.RendererVersion != "v4" && m.RendererVersion != "v5" && m.RendererVersion != "v6" && m.RendererVersion != "v7" && m.RendererVersion != "v8" && !UsesTemplateSnapshot(m.RendererVersion)) || !hashPattern.MatchString(m.RendererArtifactSha256) || (m.ContentHash != "" && !hashPattern.MatchString(m.ContentHash)) || (m.LayoutValidationHash != "" && !hashPattern.MatchString(m.LayoutValidationHash)) || len(m.Pages) != len(d.Pages) || len(m.Assets) == 0 || len(m.Assets) > 64 {
 		return invalid("layout identity or limits")
 	}
 	if !validManifestAssets(m.Assets) {
@@ -335,7 +335,10 @@ func ValidateDocument(d Document) ([]ReviewIssue, error) {
 			return invalid("fixed slot limit")
 		}
 		for _, slot := range page.FixedSlots {
-			if historicalFixedElement(slot.Element) && m.RendererVersion != "v6" && m.RendererVersion != "v7" && m.RendererVersion != "v8" && m.RendererVersion != "v9" && m.RendererVersion != "v10" && m.RendererVersion != "v11" {
+			if slot.SourcePosition && m.RendererVersion != "v12" {
+				return invalid("source position requires V12")
+			}
+			if historicalFixedElement(slot.Element) && m.RendererVersion != "v6" && m.RendererVersion != "v7" && m.RendererVersion != "v8" && !UsesTemplateSnapshot(m.RendererVersion) {
 				return invalid("historical fixed element requires V6")
 			}
 			if !addID(slot.ID) || !fixedElement(slot.Element) || !validBox(slot.Box) || !validParagraphStyle(slot.Style) {
@@ -344,6 +347,9 @@ func ValidateDocument(d Document) ([]ReviewIssue, error) {
 		}
 		for _, slot := range page.Slots {
 			slotCount++
+			if slot.SourceLine && m.RendererVersion != "v12" {
+				return invalid("source line requires V12")
+			}
 			if slotCount > 50000 || !addID(slot.ID) || !components[slot.ComponentID] || blocks[slot.BlockID] != slot.ComponentID || !validBox(slot.Box) || len(slot.Fragments) == 0 || len(slot.Fragments) > 1024 {
 				return invalid("slot definition/references")
 			}

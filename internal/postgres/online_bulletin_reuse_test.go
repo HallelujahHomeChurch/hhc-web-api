@@ -9,7 +9,7 @@ import (
 )
 
 func TestAutomaticReprocessReusesVerifiedSourceUnderFreshAuthority(t *testing.T) {
-	for _, scenario := range []string{"same-asset", "same-bytes-new-asset", "metadata-change", "template-change"} {
+	for _, scenario := range []string{"same-asset", "same-bytes-new-asset", "metadata-change", "template-change", "renderer-change"} {
 		t.Run(scenario, func(t *testing.T) {
 			db := accessDB(t)
 			ctx, now := context.Background(), time.Now().UTC()
@@ -49,11 +49,15 @@ func TestAutomaticReprocessReusesVerifiedSourceUnderFreshAuthority(t *testing.T)
 					t.Fatal(err)
 				}
 			}
-			candidate, issues, err := repo.LoadReusableRecognition(ctx, *job, now)
+			renderer := "v11"
+			if scenario == "renderer-change" {
+				renderer = "v12"
+			}
+			candidate, issues, err := repo.LoadReusableRecognition(ctx, *job, renderer, now)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if scenario == "metadata-change" || scenario == "template-change" {
+			if scenario == "metadata-change" || scenario == "template-change" || scenario == "renderer-change" {
 				if candidate != nil {
 					t.Fatal("reused incompatible/unverified evidence")
 				}

@@ -15,8 +15,8 @@ import (
 
 // Reuse immutable source proof, never the previous asset's authority or lease.
 // Authored state and annotations are reassessed by the new update job.
-func (r *Repository) LoadReusableRecognition(ctx context.Context, job onlinebulletins.ExtractionJob, now time.Time) (*onlinebulletins.DocumentCandidate, []onlinebulletins.ReviewIssue, error) {
-	if !r.llmBulletinExtraction || job.ExtractorVersion != onlinebulletins.RecognitionExtractorVersion() || job.TemplateSnapshot == nil || now.IsZero() {
+func (r *Repository) LoadReusableRecognition(ctx context.Context, job onlinebulletins.ExtractionJob, rendererVersion string, now time.Time) (*onlinebulletins.DocumentCandidate, []onlinebulletins.ReviewIssue, error) {
+	if !r.llmBulletinExtraction || job.ExtractorVersion != onlinebulletins.RecognitionExtractorVersion() || job.TemplateSnapshot == nil || now.IsZero() || (rendererVersion != "v11" && rendererVersion != "v12") {
 		return nil, nil, onlinebulletins.ErrExtractionJob
 	}
 	tx, err := r.db.BeginTx(ctx, nil)
@@ -29,7 +29,7 @@ func (r *Repository) LoadReusableRecognition(ctx context.Context, job onlinebull
 	}
 	var id, hash string
 	var raw []byte
-	err = tx.QueryRowContext(ctx, `SELECT id::text,snapshot_json,snapshot_sha256 FROM hhc_web.online_bulletin_extraction_job WHERE id<>$1 AND issue_id=$2 AND series=$3 AND content_locale=$4 AND source_asset_checksum=$5 AND extractor_version=$6 AND template_snapshot_json=$7::jsonb AND status='review_ready' AND snapshot_json->'canonicalMetadata'=$8::jsonb ORDER BY created_at DESC,id DESC LIMIT 1`, job.ID, job.Canonical.IssueID, job.Canonical.Series, job.Canonical.ContentLocale, job.SourceAssetChecksum, job.ExtractorVersion, mustJSON(job.TemplateSnapshot), mustJSON(job.Canonical.Metadata)).Scan(&id, &raw, &hash)
+	err = tx.QueryRowContext(ctx, `SELECT id::text,snapshot_json,snapshot_sha256 FROM hhc_web.online_bulletin_extraction_job WHERE id<>$1 AND issue_id=$2 AND series=$3 AND content_locale=$4 AND source_asset_checksum=$5 AND extractor_version=$6 AND template_snapshot_json=$7::jsonb AND status='review_ready' AND snapshot_json->'canonicalMetadata'=$8::jsonb AND snapshot_json#>>'{candidate,document,layoutManifest,rendererVersion}'=$9 ORDER BY created_at DESC,id DESC LIMIT 1`, job.ID, job.Canonical.IssueID, job.Canonical.Series, job.Canonical.ContentLocale, job.SourceAssetChecksum, job.ExtractorVersion, mustJSON(job.TemplateSnapshot), mustJSON(job.Canonical.Metadata), rendererVersion).Scan(&id, &raw, &hash)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil, tx.Commit()
 	}
