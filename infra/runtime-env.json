@@ -7,6 +7,9 @@
       "BULLETIN_LLM_EXTRACTION_ENABLED": {
         "value": "true"
       },
+      "BULLETIN_SOURCE_PAPER_LAYOUT_ENABLED": {
+        "value": "true"
+      },
       "AZURE_OPENAI_DEPLOYMENT": {
         "value": "hhc-content-ai"
       },
@@ -23,6 +26,9 @@
     "hhc-web-content-import": {},
     "hhc-web-bulletin-extractor": {
       "BULLETIN_LLM_EXTRACTION_ENABLED": {
+        "value": "true"
+      },
+      "BULLETIN_SOURCE_PAPER_LAYOUT_ENABLED": {
         "value": "true"
       },
       "AZURE_OPENAI_DEPLOYMENT": {
