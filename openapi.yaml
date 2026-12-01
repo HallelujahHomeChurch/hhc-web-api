@@ -3642,7 +3642,7 @@ paths:
     put:
       operationId: saveOnlineBulletinDraft
       summary: Save typed Local component corrections and enqueue layout validation
-      description: Traditional Chinese only; Simplified manual mutations return 409 and must use conversions. Creates an immutable Local revision, retaining sentence IDs and server-owned provenance. Source coordinates must be omitted from every submitted sentence; layout manifests, assets, canonical metadata copies, and validation flags cannot be submitted. Existing geometry is only a seed for isolated re-composition. Published, Base, and Incoming pointers are unchanged; no notification or publication mapping is created. All sentences must retain valid server-assigned slot coverage; unsupported structural changes are rejected, never silently clipped.
+      description: Traditional Chinese only; Simplified manual mutations return 409 and must use conversions. Creates an immutable Local revision, retaining sentence IDs and server-owned provenance. Component edits must omit source coordinates, layout manifests, assets, canonical metadata copies and validation flags. The separately hashed approvedPaperLayout request is limited to the exact approved issue 1749 candidate and its source publication baseline. Existing geometry is only a seed for isolated re-composition. Published, Base, and Incoming pointers are unchanged; no notification or publication mapping is created. All sentences must retain valid server-assigned slot coverage; unsupported structural changes are rejected, never silently clipped.
       tags: [Admin]
       x-hhc-visibility: admin
       x-hhc-callers: [api-gateway]
@@ -14453,9 +14453,20 @@ components:
     OnlineBulletinDraftInput:
       type: object
       additionalProperties: false
-      required: [canonicalVersion, components]
+      required: [canonicalVersion]
+      oneOf:
+        - required: [components]
+        - required: [approvedPaperLayout]
       properties:
         canonicalVersion: { type: integer, format: int64, minimum: 1 }
+        approvedPaperLayout:
+          description: Exact reviewed Traditional issue 1749 submission. The server matches the frozen content hash and independently measures the layout before confirmation.
+          type: object
+          additionalProperties: false
+          required: [document, canonicalMetadata]
+          properties:
+            document: { $ref: '#/components/schemas/OnlineBulletinDocument' }
+            canonicalMetadata: { $ref: '#/components/schemas/OnlineBulletinCanonicalMetadata' }
         components:
           description: Typed editable content only. Omit every read-only sentence source field; the server preserves source provenance by stable sentence ID.
           type: array

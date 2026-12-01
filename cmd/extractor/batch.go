@@ -77,6 +77,15 @@ func runBatch(ctx context.Context) error {
 		if err != nil {
 			return onlinebulletins.LayoutResult{}, err
 		}
+		if metadata.IssueNumber == 1749 && document.LayoutManifest.RendererVersion == "v12" {
+			_, hash, err := onlinebulletins.MarshalLayoutSubmission(document, metadata)
+			if err != nil {
+				return onlinebulletins.LayoutResult{}, err
+			}
+			if onlinebulletins.IsApprovedPaperLayout(metadata.IssueNumber, hash) {
+				return renderer.Validate(ctx, document, metadata)
+			}
+		}
 		return renderer.Compose(ctx, document, metadata)
 	}
 	converter := onlinebulletins.SimplifiedRunner{NodePath: "/usr/local/bin/node", ScriptPath: "/opt/bulletin-conversion/convert.mjs"}

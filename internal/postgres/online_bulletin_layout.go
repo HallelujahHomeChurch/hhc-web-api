@@ -207,7 +207,8 @@ func (r *Repository) CompleteOnlineBulletinLayout(ctx context.Context, job onlin
 	original.LayoutManifest.ContentHash, original.LayoutManifest.LayoutValidationHash = "", ""
 	_, inputHash, _ := onlinebulletins.MarshalLayoutSubmission(original, metadata)
 	checked, err := onlinebulletins.VerifyComposedLayout(result, original, metadata)
-	if err != nil || inputHash != hash || checked.Document.LayoutManifest.RendererArtifactSha256 != renderer {
+	if err != nil || inputHash != hash || checked.Document.LayoutManifest.RendererArtifactSha256 != renderer ||
+		onlinebulletins.IsApprovedPaperLayout(metadata.IssueNumber, hash) && checked.ContentHash != hash {
 		return onlinebulletins.ErrLayoutJob
 	}
 	if status == "ready" && completed.Valid {
