@@ -16,6 +16,9 @@ import (
 )
 
 func (r *Repository) SaveOnlineBulletinDraft(ctx context.Context, issueID, series, locale string, input onlinebulletins.SaveDraftInput, actor string, now time.Time) (onlinebulletins.SavedDraft, error) {
+	if len(input.ApprovedPaperLayout) != 0 {
+		return r.importApprovedPaperLayout(ctx, issueID, series, locale, input, actor, now)
+	}
 	if len(input.Components) < 6 || len(input.Components) > 256 {
 		return onlinebulletins.SavedDraft{}, bulletins.ErrInvalid
 	}

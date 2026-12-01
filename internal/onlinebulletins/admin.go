@@ -1,6 +1,9 @@
 package onlinebulletins
 
-import "time"
+import (
+	"encoding/json"
+	"time"
+)
 
 // Bump the parser/template rule revision when extraction semantics change.
 const ExtractorVersion = "poppler-" + PopplerVersion + "-weekly-v1.23"
@@ -29,9 +32,10 @@ type QueuedExtraction struct {
 }
 
 type SaveDraftInput struct {
-	CanonicalVersion int64       `json:"canonicalVersion"`
-	OnlineVersion    int64       `json:"-"`
-	Components       []Component `json:"components"`
+	CanonicalVersion    int64           `json:"canonicalVersion"`
+	OnlineVersion       int64           `json:"-"`
+	Components          []Component     `json:"components,omitempty"`
+	ApprovedPaperLayout json.RawMessage `json:"approvedPaperLayout,omitempty"`
 }
 
 type SavedDraft struct {

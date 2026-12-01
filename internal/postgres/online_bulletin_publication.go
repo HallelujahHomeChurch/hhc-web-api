@@ -52,13 +52,13 @@ func (r *Repository) publishOnlineBulletinTx(ctx context.Context, tx *sql.Tx, is
 	var canonical onlinebulletins.CanonicalMetadata
 	var documentJSON, issuesJSON []byte
 	var proof, contentHash, renderer string
-	var publishableSource bool
+	var publishableSource, automaticRelease bool
 	err := tx.QueryRowContext(ctx, `SELECT d.id::text,d.version,d.local_revision,d.published_revision,i.version,v.title,v.subtitle,i.issue_number,i.issue_date::text,r.document_json,r.review_issues,COALESCE(r.layout_validation_hash,''),r.content_hash,r.renderer_artifact_sha256,
-	 (v.verified_pdf_asset_id=v.pdf_asset_id AND length(v.pdf_sha256)=64 AND v.pdf_sha256=r.source_asset_checksum AND v.status IN ('draft','publishing','published')) IS TRUE OR v.status='published' AND (length(v.pdf_sha256)=64 AND v.pdf_sha256=r.source_asset_checksum) AND EXISTS(SELECT 1 FROM hhc_web.bulletin_published_version p WHERE p.issue_id=v.issue_id AND p.series=v.series AND p.locale=v.locale AND p.asset_id=v.pdf_asset_id AND p.title=v.title AND p.subtitle=v.subtitle)
+	 (v.verified_pdf_asset_id=v.pdf_asset_id AND length(v.pdf_sha256)=64 AND v.pdf_sha256=r.source_asset_checksum AND v.status IN ('draft','publishing','published')) IS TRUE OR v.status='published' AND (length(v.pdf_sha256)=64 AND v.pdf_sha256=r.source_asset_checksum) AND EXISTS(SELECT 1 FROM hhc_web.bulletin_published_version p WHERE p.issue_id=v.issue_id AND p.series=v.series AND p.locale=v.locale AND p.asset_id=v.pdf_asset_id AND p.title=v.title AND p.subtitle=v.subtitle), v.auto_publish OR v.auto_notify
 	 FROM hhc_web.online_bulletin_document d JOIN hhc_web.bulletin_issue i ON i.id=d.issue_id
 	 JOIN hhc_web.bulletin_version v ON v.issue_id=i.id AND v.series=d.series AND v.locale=d.content_locale
 	 JOIN hhc_web.online_bulletin_revision r ON r.document_id=d.id AND r.revision=d.local_revision
-	 WHERE d.issue_id=$1 AND d.series=$2 AND d.content_locale=$3 AND i.issue_number>=1739 FOR UPDATE OF i,v,d`, issueID, series, locale).Scan(&result.DocumentID, &result.Version, &result.Revision, &published, &canonicalVersion, &canonical.Title, &canonical.Subtitle, &canonical.IssueNumber, &canonical.Date, &documentJSON, &issuesJSON, &proof, &contentHash, &renderer, &publishableSource)
+	 WHERE d.issue_id=$1 AND d.series=$2 AND d.content_locale=$3 AND i.issue_number>=1739 FOR UPDATE OF i,v,d`, issueID, series, locale).Scan(&result.DocumentID, &result.Version, &result.Revision, &published, &canonicalVersion, &canonical.Title, &canonical.Subtitle, &canonical.IssueNumber, &canonical.Date, &documentJSON, &issuesJSON, &proof, &contentHash, &renderer, &publishableSource, &automaticRelease)
 	if errors.Is(err, sql.ErrNoRows) {
 		return result, bulletins.ErrNotFound
 	}
@@ -111,6 +111,13 @@ func (r *Repository) publishOnlineBulletinTx(ctx context.Context, tx *sql.Tx, is
 	}
 	if _, err = onlinebulletins.VerifyComposedLayout(onlinebulletins.LayoutResult{Document: document, SubmissionJSON: submission, MeasurementJSON: measurement, ContentHash: contentHash, LayoutValidationHash: proof}, document, canonical); err != nil {
 		return result, bulletins.ErrConflict
+	}
+	// The approved import is a Traditional-only publication.
+	if onlinebulletins.IsApprovedPaperLayout(canonical.IssueNumber, contentHash) {
+		if automaticRelease {
+			return result, bulletins.ErrConflict
+		}
+		deriveSimplified = false
 	}
 	if published.Valid && published.Int64 == result.Revision {
 		if len(input.Mappings) != 0 {

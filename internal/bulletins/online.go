@@ -142,7 +142,11 @@ func (s *Service) ApplyOnlineComparison(ctx context.Context, issueID, series, lo
 }
 
 func (s *Service) SaveOnlineDraft(ctx context.Context, issueID, series, locale string, input onlinebulletins.SaveDraftInput, actor string) (onlinebulletins.SavedDraft, error) {
-	if uuid.Validate(issueID) != nil || input.CanonicalVersion < 1 || input.OnlineVersion < 1 || len(input.Components) < 6 || len(input.Components) > 256 || actor == "" {
+	if uuid.Validate(issueID) != nil || input.CanonicalVersion < 1 || input.OnlineVersion < 1 || actor == "" {
+		return onlinebulletins.SavedDraft{}, ErrInvalid
+	}
+	if len(input.ApprovedPaperLayout) == 0 && (len(input.Components) < 6 || len(input.Components) > 256) ||
+		len(input.ApprovedPaperLayout) > 0 && input.Components != nil {
 		return onlinebulletins.SavedDraft{}, ErrInvalid
 	}
 	if series != "general" || (locale != "zh-Hant" && locale != "zh-Hans") {
