@@ -224,6 +224,28 @@ jq '.changes[0].after.properties.configuration.replicaTimeout=720 | .changes[0].
 jq '.changes[0].after.properties.template.containers[0].env += [{name:"BULLETIN_SOURCE_PAPER_LAYOUT_ENABLED",value:"true"}]' "$tmp/extractor-llm.json" > "$tmp/extractor-v12.json"
 ./scripts/check-what-if.sh "$tmp/extractor-v12.json" preview
 ./scripts/check-what-if.sh "$tmp/extractor-v12.json"
+jq '.changes[0] |= (
+  .changeType="Modify"
+  | .after.properties.template.containers[0].env |= map(if has("secretRef") and .value==null then del(.value) else . end)
+  | .before=.after
+  | .after.properties.template.containers[0].env |= ([.[1], .[0]] + .[2:])
+  | .delta=[
+      {path:"properties.template.containers.0.env.0.secretRef",propertyChangeType:"Delete",before:"database-url"},
+      {path:"properties.template.containers.0.env.1.value",propertyChangeType:"Delete",before:"true"}])' \
+  "$tmp/extractor-v12.json" > "$tmp/extractor-env-reorder.json"
+./scripts/check-what-if.sh "$tmp/extractor-env-reorder.json" preview
+for mutation in \
+  'del(.changes[0].after.properties.template.containers[0].env[1])' \
+  '.changes[0].before.properties.template.containers[0].env[0].secretRef="changed"' \
+  '.changes[0].delta[1].path="properties.template.containers.0.env.1"' \
+  '.changes[0].resourceId |= sub("hhc-web-bulletin-extractor$"; "hhc-web-migrate")'
+do
+  jq "$mutation" "$tmp/extractor-env-reorder.json" > "$tmp/unsafe-extractor-env-reorder.json"
+  if ./scripts/check-what-if.sh "$tmp/unsafe-extractor-env-reorder.json" preview 2>/dev/null; then
+    echo "unsafe extractor env deletion accepted: $mutation" >&2
+    exit 1
+  fi
+done
 for mutation in \
   '(.changes[0].after.properties.template.containers[0].env[] | select(.name=="BULLETIN_SOURCE_PAPER_LAYOUT_ENABLED")).value="unexpected"' \
   '(.changes[0].after.properties.template.containers[0].env[] | select(.name=="BULLETIN_SOURCE_PAPER_LAYOUT_ENABLED")).secretRef="other"' \
