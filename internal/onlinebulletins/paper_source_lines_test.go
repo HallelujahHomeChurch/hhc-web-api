@@ -179,3 +179,57 @@ func TestPaperSourceFixedCoverTitleAndSubtitleShareNativeRow(t *testing.T) {
 		t.Fatal("ambiguous source region was accepted")
 	}
 }
+
+func TestPaperSourceFixedVisionMatchesContiguousNativeRuns(t *testing.T) {
+	first := RecognitionText{Text: "堅持理想：團隊事奉、", Box: Box{X: .51, Y: .19, Width: .18, Height: .012}}
+	second := RecognitionText{Text: "門", Box: Box{X: .691, Y: .19, Width: .017, Height: .012}}
+	third := RecognitionText{Text: "徒訓練", Box: Box{X: .708, Y: .19, Width: .05, Height: .012}}
+	page := RecognitionPage{Height: 842, Width: 595, Native: []RecognitionText{first, second, third}}
+	const title = "堅持理想：團隊事奉、門徒訓練"
+	box, ok := exactNativeFixedBox(page, title)
+	if !ok || box.X != first.Box.X || box.Y != first.Box.Y || math.Abs(box.X+box.Width-.758) > 1e-6 {
+		t.Fatalf("complete printed line did not retain its bounds: %v %+v", ok, box)
+	}
+	page.Native[2].Box.Y += .02
+	if _, ok := exactNativeFixedBox(page, title); ok {
+		t.Fatal("matched a line across two rows")
+	}
+	page.Native[2].Box.Y = first.Box.Y
+	page.Native[2].Box.X += .1
+	if _, ok := exactNativeFixedBox(page, title); ok {
+		t.Fatal("joined distant text on the same row")
+	}
+}
+
+func TestPaperSourceBackFramesKeepMarginsAndAllowReflow(t *testing.T) {
+	const width, height = 595, 842
+	last := GeometryPage{Width: width, Height: height, Number: 3, Frames: []GeometryFrame{
+		{Element: "summaryFrame", Box: Box{X: .14, Y: .03, Width: .78, Height: .18}},
+		{Element: "announcementsFrame", Box: Box{X: .02, Y: .24, Width: .94, Height: .17}},
+		{Element: "prayersFrame", Box: Box{X: .03, Y: .42, Width: .94, Height: .12}},
+	}}
+	if _, issues := backFrameSlots(last); len(issues) != 0 {
+		t.Fatalf("invalid fixture frames: %v", issues)
+	}
+	var layout LayoutPage
+	for _, frame := range last.Frames {
+		layout.FixedSlots = append(layout.FixedSlots, FixedSlot{Element: frame.Element, Box: Box{X: .1, Y: .05, Width: .8, Height: .2}})
+	}
+	document := Document{LayoutManifest: LayoutManifest{Pages: []LayoutPage{{}, {}, layout}}}
+	alignPaperSourceFixed(&document, []GeometryPage{{}, {}, last}, make([]RecognitionPage, 3), CanonicalMetadata{}, TemplateSettings{})
+	for i, slot := range document.LayoutManifest.Pages[2].FixedSlots {
+		want := last.Frames[i].Box
+		if slot.SourcePosition || slot.Box.X != want.X || slot.Box.Width != want.Width || slot.Box.Y != .05 || slot.Box.Height != .2 {
+			t.Errorf("%s needs the printed margins and a reflowable height: %+v", slot.Element, slot)
+		}
+	}
+	document.LayoutManifest.Pages[2].Slots = []Slot{
+		{ComponentID: "back-summary", Box: Box{X: .18, Y: .08, Width: .77, Height: .10}},
+		{ComponentID: "prayers", Box: Box{X: .034, Y: .45, Width: .90, Height: .07}},
+	}
+	alignPaperSourceFixed(&document, []GeometryPage{{}, {}, last}, make([]RecognitionPage, 3), CanonicalMetadata{}, TemplateSettings{})
+	frames := document.LayoutManifest.Pages[2].FixedSlots
+	if frames[0].Box.X+frames[0].Box.Width < .95+6/float64(width)-1e-9 || frames[2].Box.X > .034-6/float64(width)+1e-9 {
+		t.Fatalf("flowed content must clear the fixed borders: %+v", frames)
+	}
+}
