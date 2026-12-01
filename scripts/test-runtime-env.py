@@ -132,7 +132,7 @@ class RuntimeEnvironment(unittest.TestCase):
                    'properties': {'configuration': {'activeRevisionsMode': 'Single'}, 'latestReadyRevisionName': 'ready',
                                   'template': {'containers': [{'name': 'hhc-web-api', 'image': 'wrong-latest'}]}}}
         job = {'id': '/subscriptions/test/resourceGroups/example-group/providers/Microsoft.App/jobs/hhc-web-migrate',
-               'properties': {'configuration': {}, 'template': {'containers': [{'name': 'hhc-web-migrate', 'image': IMAGE, 'env': []}]}}}
+               'properties': {'configuration': {}, 'template': {'containers': [{'name': 'hhc-web-migrate', 'image': IMAGE, 'imageType': 'ContainerImage', 'env': []}]}}}
         env = {'GITHUB_REF': 'refs/heads/main', 'GITHUB_SHA': 'a'*40, 'GITHUB_RUN_ID': '123', 'GITHUB_RUN_ATTEMPT': '1', 'RUNTIME_ENV_BASE_SHA': 'b'*40}
         # Previous manifest already contains the values: a missed older deployment must converge too.
         with patch.dict(os.environ, env), patch.object(runtime, 'load', return_value=desired), \
@@ -147,7 +147,11 @@ class RuntimeEnvironment(unittest.TestCase):
         expected['revisionSuffix'] = 'env-123-1'
         self.assertEqual(app_patch.kwargs['body'], {'properties': {'template': expected}})
         self.assertIn('@/dev/stdin', app_patch.args)
-        self.assertNotIn('revisionSuffix', azure.call_args_list[4].kwargs['body']['properties']['template'])
+        patched_job = azure.call_args_list[4].kwargs['body']['properties']['template']
+        self.assertNotIn('revisionSuffix', patched_job)
+        self.assertEqual(patched_job['containers'][0], {'name': 'hhc-web-migrate', 'image': IMAGE,
+                                                       'env': [{'name': 'POOL', 'value': '1'}]})
+        self.assertEqual(job['properties']['template']['containers'][0]['imageType'], 'ContainerImage')
         self.assertFalse(any('start' in c.args or 'copy' in c.args for c in azure.call_args_list))
 
     def test_superseded_commit_does_not_touch_azure(self):
@@ -245,8 +249,18 @@ class RuntimeEnvironment(unittest.TestCase):
         with patch.object(runtime, 'az', return_value={'properties': {'provisioningState': 'Failed'}}), patch.object(runtime.time, 'sleep'):
             with self.assertRaisesRegex(ValueError, 'provisioning failed'):
                 runtime.wait_for_template('hhc-web-api', 'app', {}, 'hhc-web-api--env-1-1')
-        with patch.object(runtime, 'az', return_value={'properties': {'provisioningState': 'Succeeded', 'template': {'containers': []}}}):
-            runtime.wait_for_template('hhc-web-migrate', 'job', {'containers': []}, None)
+        desired = {'containers': [{'name': 'hhc-web-migrate', 'image': IMAGE}]}
+        readback = {'containers': [{**desired['containers'][0], 'imageType': 'ContainerImage'}]}
+        with patch.object(runtime, 'az', return_value={'properties': {'provisioningState': 'Succeeded', 'template': readback}}), \
+             patch.object(runtime.time, 'sleep') as sleep:
+            runtime.wait_for_template('hhc-web-migrate', 'job', desired, None)
+            sleep.assert_not_called()
+        self.assertEqual(readback['containers'][0]['imageType'], 'ContainerImage')
+
+    def test_job_write_rejects_unexpected_image_type(self):
+        template = {'containers': [{'name': 'hhc-web-migrate', 'imageType': 'OtherImage'}]}
+        with self.assertRaisesRegex(ValueError, 'Unexpected container image type'):
+            runtime.writable_job_template(template)
 
     def test_refresh_records_exact_config_blob(self):
         import contextlib, io

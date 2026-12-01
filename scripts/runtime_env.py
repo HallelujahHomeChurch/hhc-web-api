@@ -125,6 +125,16 @@ def with_env(template, container_name, overrides):
     return desired
 
 
+def writable_job_template(template):
+    desired = copy.deepcopy(template)
+    for group in ('containers', 'initContainers'):
+        for container in desired.get(group) or []:
+            # ARM reports this discriminator on GET, but rejects it on PATCH.
+            if container.pop('imageType', None) not in (None, 'ContainerImage'):
+                raise ValueError('Unexpected container image type in runtime job')
+    return desired
+
+
 def wait_for_template(resource, kind, template, revision):
     command = ['containerapp'] + (['job'] if kind == 'job' else [])
     for _ in range(60):
@@ -132,7 +142,7 @@ def wait_for_template(resource, kind, template, revision):
         if props.get('provisioningState') in ('Failed', 'Canceled'):
             raise ValueError('Runtime template provisioning failed')
         if props.get('provisioningState') == 'Succeeded':
-            if (kind == 'job' and props['template'] == template) or (kind == 'app' and props.get('latestReadyRevisionName') == revision):
+            if (kind == 'job' and writable_job_template(props['template']) == template) or (kind == 'app' and props.get('latestReadyRevisionName') == revision):
                 return
         time.sleep(5)
     raise ValueError('Runtime template provisioning timed out')
@@ -174,6 +184,8 @@ def deploy():
         if any(value is not None and 'secretRef' in value and value['secretRef'] not in secrets for value in overrides.values()):
             raise ValueError('Runtime secret reference is not provisioned')
         template = props['template']
+        if kind == 'job':
+            template = writable_job_template(template)
         if kind == 'app':
             if props['configuration']['activeRevisionsMode'] != 'Single':
                 raise ValueError('CMS fast updates require the existing single revision mode')
