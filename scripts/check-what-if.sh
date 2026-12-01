@@ -201,8 +201,11 @@ jq -e --argjson targets "$(python3 scripts/deployment_config.py targets)" --arg 
         and (.value != "*******" and .secretRef != "*******"))
       and (map(.name) | length == (unique | length))
     end;
-  def is_cms_env_binding_reorder($change; $propertyPath; $property):
-    if ($change.resourceId | is_hhc_web_api_resource) and $change.changeType == "Modify"
+  def is_env_binding_reorder($change; $propertyPath; $property):
+    (if ($change.resourceId | is_hhc_web_api_resource) then "hhc-web-api"
+     elif ($change.resourceId | is_bulletin_extractor) then "bulletin-extractor"
+     else null end) as $container
+    | if $container != null and $change.changeType == "Modify"
       and $propertyPath[0] == "delta"
       and all($propertyPath[]; type == "number" or . == "delta" or . == "children")
       and $property.after == null and $property.children == null then
@@ -216,7 +219,7 @@ jq -e --argjson targets "$(python3 scripts/deployment_config.py targets)" --arg 
       | if $match == null or ($before | type) != "array" or ($after | type) != "array"
         or ($before | length) != 1 or ($after | length) != 1 then false else
         $before[0].env as $old | $after[0].env as $new
-        | if $before[0].name != "hhc-web-api" or $after[0].name != "hhc-web-api"
+        | if $before[0].name != $container or $after[0].name != $container
           or ($old | complete_env | not) or ($new | complete_env | not) then false else
           ($match.index | tonumber) as $index
           | $old[$index] as $entry
@@ -281,7 +284,7 @@ jq -e --argjson targets "$(python3 scripts/deployment_config.py targets)" --arg 
       or is_cms_http_scaler_retirement($change; $propertyPath; $property)
       or is_locations_alias_disable($change; $propertyPath; $property)
       or is_retired_operations_workload_env($change; $property)
-      or is_cms_env_binding_reorder($change; $propertyPath; $property)
+      or is_env_binding_reorder($change; $propertyPath; $property)
       or is_retired_operations_workload_auth_provider($change; $property)
       ) | not)
   ] | length == 0)
