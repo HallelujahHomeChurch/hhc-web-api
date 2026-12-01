@@ -16,7 +16,7 @@ func (r *Repository) importApprovedPaperLayout(ctx context.Context, issueID, ser
 		input.CanonicalVersion < 1 || input.OnlineVersion < 1 || actor == "" || now.IsZero() {
 		return result, bulletins.ErrInvalid
 	}
-	doc, approved, ok := onlinebulletins.DecodeApprovedPaperLayout(input.ApprovedPaperLayout)
+	doc, approved, baseRevision, ok := onlinebulletins.DecodeApprovedPaperLayout(input.ApprovedPaperLayout)
 	if !ok || doc.IssueID != issueID {
 		return result, bulletins.ErrInvalid
 	}
@@ -34,7 +34,7 @@ func (r *Repository) importApprovedPaperLayout(ctx context.Context, issueID, ser
 	var eligible bool
 	err = tx.QueryRowContext(ctx, `
 		SELECT d.id::text,d.version,i.version,i.issue_number,i.issue_date::text,v.title,v.subtitle,
-		       (d.published_revision=10 AND d.local_revision=d.published_revision AND d.incoming_revision IS NULL
+		       (d.published_revision=$3 AND d.local_revision=d.published_revision AND d.incoming_revision IS NULL
 		        AND v.status='published' AND NOT v.auto_publish AND NOT v.auto_notify
 		        AND v.verified_pdf_asset_id=v.pdf_asset_id AND v.pdf_sha256=$2
 		        AND p.asset_id=v.pdf_asset_id AND p.title=v.title AND p.subtitle=v.subtitle
@@ -45,7 +45,7 @@ func (r *Repository) importApprovedPaperLayout(ctx context.Context, issueID, ser
 		JOIN hhc_web.bulletin_version v ON v.issue_id=i.id AND v.series=d.series AND v.locale=d.content_locale
 		JOIN hhc_web.bulletin_published_version p ON p.issue_id=i.id AND p.series=d.series AND p.locale=d.content_locale
 		WHERE d.issue_id=$1 AND d.series='general' AND d.content_locale='zh-Hant'
-		FOR UPDATE OF i,v,d`, issueID, doc.SourceAssetChecksum).Scan(
+		FOR UPDATE OF i,v,d`, issueID, doc.SourceAssetChecksum, baseRevision).Scan(
 		&result.DocumentID, &result.Version, &canonicalVersion, &canonical.IssueNumber, &canonical.Date, &canonical.Title, &canonical.Subtitle, &eligible)
 	if errors.Is(err, sql.ErrNoRows) {
 		return result, bulletins.ErrNotFound

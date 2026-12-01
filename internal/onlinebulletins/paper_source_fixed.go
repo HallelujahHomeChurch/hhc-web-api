@@ -21,16 +21,7 @@ func alignPaperSourceFixed(document *Document, source []GeometryPage, recognized
 	alignPrintedTitleRegions(&document.LayoutManifest.Pages[1], source[1], canonical)
 	back := source[len(source)-1]
 	backLayout := &document.LayoutManifest.Pages[len(source)-1]
-	if frames, issues := backFrameSlots(back); len(issues) == 0 {
-		for _, frame := range frames {
-			for i := range backLayout.FixedSlots {
-				slot := &backLayout.FixedSlots[i]
-				if slot.Element == frame.Element {
-					slot.Box, slot.SourcePosition = frame.Box, true
-				}
-			}
-		}
-	}
+	fitPaperBackPanelFrames(backLayout, back)
 	if sidebar, issues := backSidebarSlots(back); len(issues) == 0 {
 		for _, field := range sidebar {
 			for i := range backLayout.FixedSlots {
@@ -65,6 +56,41 @@ func alignPaperSourceFixed(document *Document, source []GeometryPage, recognized
 	}
 }
 
+// Keep horizontal clearance for readable text. Composition measures the text
+// and owns vertical placement for all three panels, including their borders.
+func fitPaperBackPanelFrames(layout *LayoutPage, source GeometryPage) {
+	if !finitePositive(source.Width) {
+		return
+	}
+	printed, issues := backFrameSlots(source)
+	if len(issues) != 0 {
+		printed = nil
+	}
+	componentIDs := map[string]string{"summaryFrame": "back-summary", "announcementsFrame": "announcements", "prayersFrame": "prayers"}
+	padding := 6 / source.Width
+	for i := range layout.FixedSlots {
+		frame := &layout.FixedSlots[i]
+		componentID, ok := componentIDs[frame.Element]
+		if !ok {
+			continue
+		}
+		left, right := frame.Box.X, frame.Box.X+frame.Box.Width
+		for _, original := range printed {
+			if original.Element == frame.Element {
+				left, right = original.Box.X, original.Box.X+original.Box.Width
+			}
+		}
+		for _, slot := range layout.Slots {
+			if slot.ComponentID == componentID {
+				left, right = min(left, slot.Box.X-padding), max(right, slot.Box.X+slot.Box.Width+padding)
+			}
+		}
+		frame.Box.X = max(0, left)
+		frame.Box.Width = min(1, right) - frame.Box.X
+		frame.SourcePosition = false
+	}
+}
+
 func alignFixedText(layout *LayoutPage, source RecognitionPage, values map[string]string) {
 	for i := range layout.FixedSlots {
 		slot := &layout.FixedSlots[i]
@@ -86,12 +112,12 @@ func alignFixedText(layout *LayoutPage, source RecognitionPage, values map[strin
 	}
 }
 
-// Match only one exact text range. Partial native runs need measured characters,
-// including when the cover title and subtitle share a single PDF text object.
+// Match only one exact text range. Partial native runs need measured characters.
+// Several complete runs can describe a single line when their boxes are adjacent.
 func exactNativeFixedBox(source RecognitionPage, text string) (Box, bool) {
 	var match Box
 	count := 0
-	for _, part := range source.Native {
+	for index, part := range source.Native {
 		compact := recognitionSemanticText(part.Text)
 		if compact == text {
 			count++
@@ -100,6 +126,12 @@ func exactNativeFixedBox(source RecognitionPage, text string) (Box, bool) {
 		}
 		occurrences := strings.Count(compact, text)
 		if occurrences == 0 {
+			if compact != "" && strings.HasPrefix(text, compact) {
+				if box, ok := contiguousNativeFixedBox(source.Native[index:], text[len(compact):], source.Height/source.Width); ok {
+					count++
+					match = box
+				}
+			}
 			continue
 		}
 		if occurrences > 1 || len(part.Characters) != len([]rune(part.Text)) {
@@ -124,6 +156,35 @@ func exactNativeFixedBox(source RecognitionPage, text string) (Box, bool) {
 		}
 	}
 	return match, count == 1
+}
+
+func contiguousNativeFixedBox(parts []RecognitionText, remaining string, aspect float64) (Box, bool) {
+	first := parts[0].Box
+	if !validBox(first) || !finitePositive(aspect) {
+		return Box{}, false
+	}
+	boxes := []GeometryText{{Box: first}}
+	previous := first
+	for _, part := range parts[1:] {
+		box := part.Box
+		gap := box.X - previous.X - previous.Width
+		lineTolerance := math.Min(first.Height, box.Height) / 2
+		if !validBox(box) || math.Abs(box.Y+box.Height/2-first.Y-first.Height/2) > lineTolerance ||
+			box.X <= previous.X || math.Abs(gap) > lineTolerance*aspect {
+			break
+		}
+		text := recognitionSemanticText(part.Text)
+		if text == "" || !strings.HasPrefix(remaining, text) {
+			break
+		}
+		boxes = append(boxes, GeometryText{Box: box})
+		remaining = remaining[len(text):]
+		if remaining == "" {
+			return textBounds(boxes), true
+		}
+		previous = box
+	}
+	return Box{}, false
 }
 
 func alignPrintedTitleRegions(layout *LayoutPage, page GeometryPage, metadata CanonicalMetadata) {
