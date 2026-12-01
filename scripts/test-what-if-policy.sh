@@ -221,6 +221,20 @@ jq '.changes[0].changeType="Modify"
 ./scripts/check-what-if.sh "$tmp/extractor-ai.json"
 jq '.changes[0].after.properties.configuration.replicaTimeout=720 | .changes[0].after.properties.template.containers[0].env |= (map(if .name=="BULLETIN_EXTRACTION_ENABLED" then .value="true" else . end) + [{name:"BULLETIN_LLM_EXTRACTION_ENABLED",value:"true"}])' "$tmp/extractor-ai.json" > "$tmp/extractor-llm.json"
 ./scripts/check-what-if.sh "$tmp/extractor-llm.json"
+jq '.changes[0].after.properties.template.containers[0].env += [{name:"BULLETIN_SOURCE_PAPER_LAYOUT_ENABLED",value:"true"}]' "$tmp/extractor-llm.json" > "$tmp/extractor-v12.json"
+./scripts/check-what-if.sh "$tmp/extractor-v12.json" preview
+./scripts/check-what-if.sh "$tmp/extractor-v12.json"
+for mutation in \
+  '(.changes[0].after.properties.template.containers[0].env[] | select(.name=="BULLETIN_SOURCE_PAPER_LAYOUT_ENABLED")).value="unexpected"' \
+  '(.changes[0].after.properties.template.containers[0].env[] | select(.name=="BULLETIN_SOURCE_PAPER_LAYOUT_ENABLED")).secretRef="other"' \
+  '(.changes[0].after.properties.template.containers[0].env[] | select(.name=="BULLETIN_LLM_EXTRACTION_ENABLED")).value="false" | .changes[0].after.properties.configuration.replicaTimeout=150'
+do
+  jq "$mutation" "$tmp/extractor-v12.json" > "$tmp/unsafe-extractor-v12.json"
+  if ./scripts/check-what-if.sh "$tmp/unsafe-extractor-v12.json" preview 2>/dev/null; then
+    echo "unsafe extractor V12 configuration accepted: $mutation" >&2
+    exit 1
+  fi
+done
 jq '.changes[0].after.properties.configuration.replicaTimeout=150' "$tmp/extractor-llm.json" > "$tmp/extractor-llm-short.json"
 if ./scripts/check-what-if.sh "$tmp/extractor-llm-short.json" 2>/dev/null; then
  echo 'LLM worker accepted with an expired replica envelope' >&2
