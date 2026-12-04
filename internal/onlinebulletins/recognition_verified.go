@@ -3,7 +3,7 @@ package onlinebulletins
 import "context"
 
 // Every provider attempt is recorded before further spending. A verification
-// retry is bounded to one; source/lease/transport failures never trigger a cascade.
+// repair may need one final blind read if neither initial pass was valid.
 func (c *AzureExtractor) RecognizeVerifiedPage(ctx context.Context, input RecognitionPage, record func(string, RecognitionResult, RecognitionUsage, RecognitionUsage, string) error) (RecognitionResult, RecognitionUsage, error) {
 	var total RecognitionUsage
 	save := func(phase string, result RecognitionResult, usage RecognitionUsage, err error) error {
@@ -50,15 +50,19 @@ func (c *AzureExtractor) RecognizeVerifiedPage(ctx context.Context, input Recogn
 	result, usage, err := c.RecognizePage(ctx, input)
 	secondSHA, secondOK := recognitionSemanticSHA256(input, result)
 	secondOK = secondOK && err == nil && len(result.UnassignedIDs) == 0
-	agreed := firstOK && secondOK && firstSHA == secondSHA
-	phase := "verification"
-	if agreed {
-		result.SemanticSHA256 = secondSHA
-		phase = "verified"
-	} else if err == nil {
-		err = ErrRecognition
+	// Only two complete, independently sourced semantic inventories can verify a page.
+	checkAgreement := func(result *RecognitionResult, usage RecognitionUsage, err error, signature string, matches bool) error {
+		phase := "verification"
+		if matches {
+			result.SemanticSHA256 = signature
+			phase = "verified"
+		} else if err == nil {
+			err = ErrRecognition
+		}
+		return save(phase, *result, usage, err)
 	}
-	if saveErr := save(phase, result, usage, err); saveErr != nil {
+	agreed := firstOK && secondOK && firstSHA == secondSHA
+	if saveErr := checkAgreement(&result, usage, err, secondSHA, agreed); saveErr != nil {
 		return result, total, saveErr
 	}
 	if agreed {
@@ -67,26 +71,37 @@ func (c *AzureExtractor) RecognizeVerifiedPage(ctx context.Context, input Recogn
 	if usage.Model == "" {
 		return result, total, err
 	}
-	// One repair may resolve the disagreement; it must agree with a valid independent pass.
+	// A repair may corroborate a valid independent pass, but cannot corroborate itself.
 	reference, referenceSHA, referenceOK := result, secondSHA, secondOK
 	if !referenceOK {
 		reference, referenceSHA, referenceOK = first, firstSHA, firstOK
 	}
 	repaired, usage, err := c.VerifyPage(ctx, input, reference)
 	repairedSHA, repairedOK := recognitionSemanticSHA256(input, repaired)
-	agreed = referenceOK && repairedOK && err == nil && len(repaired.UnassignedIDs) == 0 && repairedSHA == referenceSHA
-	phase = "verification"
-	if agreed {
-		repaired.SemanticSHA256 = repairedSHA
-		phase = "verified"
-	} else if err == nil {
-		err = ErrRecognition
-	}
-	if saveErr := save(phase, repaired, usage, err); saveErr != nil {
+	repairedOK = repairedOK && err == nil && len(repaired.UnassignedIDs) == 0
+	agreed = referenceOK && repairedOK && repairedSHA == referenceSHA
+	if saveErr := checkAgreement(&repaired, usage, err, repairedSHA, agreed); saveErr != nil {
 		return repaired, total, saveErr
 	}
 	if agreed {
 		return repaired, total, nil
 	}
-	return repaired, total, ErrRecognition
+	if referenceOK || !repairedOK {
+		return repaired, total, ErrRecognition
+	}
+
+	// Neither initial read can attest this repair. Start a new source-only request.
+	review, usage, err := c.RecognizePage(ctx, input)
+	reviewSHA, reviewOK := recognitionSemanticSHA256(input, review)
+	agreed = err == nil && reviewOK && len(review.UnassignedIDs) == 0 && reviewSHA == repairedSHA
+	if saveErr := checkAgreement(&review, usage, err, reviewSHA, agreed); saveErr != nil {
+		return review, total, saveErr
+	}
+	if err != nil {
+		return review, total, err
+	}
+	if !agreed {
+		return review, total, ErrRecognition
+	}
+	return review, total, nil
 }
