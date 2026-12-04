@@ -1396,7 +1396,10 @@ against the original page. Every source image must be accounted for; retained
 illustrations use sanitized owned Asset bytes and trusted source bounds. Unknown,
 missing, duplicated or reordered source references fail closed. Each page uses
 one recognition call and a second independent source-only recognition, with at most
-one repair. Ordered article/title/speaker inventories and source scalar ownership
+one repair. If both initial reads are invalid and the repair is valid, one final
+source-only read must independently confirm it. Splittable native runs include
+the Unicode scalar positions of literal title/person separator characters.
+Ordered article/title/speaker inventories and source scalar ownership
 must agree before a code-owned semantic receipt is issued. Title/person separators
 are structural reader slots; names never include them. Numeric frame bounds aid
 the model without invoking the legacy semantic parser. Verified article context

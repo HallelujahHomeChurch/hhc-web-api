@@ -451,3 +451,75 @@ func TestCanceledResponseBodyKeepsTimeoutClassification(t *testing.T) {
 		t.Fatal("canceled body lost resumable classification", err, usage.Requests)
 	}
 }
+
+func TestRepairAfterTwoInvalidReadsRequiresBlindAgreement(t *testing.T) {
+	for _, scenario := range []string{"agreement", "disagreement", "invalid_read", "lost_lease"} {
+		t.Run(scenario, func(t *testing.T) {
+			input := rangeFixture(t)
+			input.Native[0].Text = "𠮷名～甲"
+			calls := 0
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				var body struct {
+					Input []struct{ Content []struct{ Text string } }
+				}
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Error(err)
+					return
+				}
+				source := body.Input[0].Content[0].Text
+				if strings.Contains(source, "previousProposal") != (calls == 3) {
+					t.Error("only the repair may see a previous proposal")
+				}
+				if calls == 4 && !strings.Contains(source, `"separatorOffsets":[2]`) {
+					t.Error("review lost the original Unicode separator position")
+				}
+				result := RecognitionResult{Page: 1, UnassignedIDs: []string{}}
+				for i, role := range []string{"body_title", "body_separator", "body_speaker"} {
+					bounds := []int{0, 2, 3, 4}
+					if calls <= 2 || calls == 4 && scenario == "invalid_read" {
+						bounds = []int{0, 1, 2, 3}
+					}
+					b := RecognitionBlock{Mode: "native", Role: role, Group: "article", SourceIDs: []string{}, SourceRanges: []RecognitionSourceRange{{ID: input.Native[0].ID, Start: bounds[i], End: bounds[i+1]}}}
+					if i == 0 {
+						b.SectionKind = "testimony"
+						if calls == 4 && scenario == "disagreement" {
+							b.SectionKind = "sermon"
+						}
+					}
+					result.Blocks = append(result.Blocks, b)
+				}
+				json.NewEncoder(w).Encode(recognitionResponse(result))
+			}))
+			defer server.Close()
+			client, err := NewAzureExtractor(server.URL, "candidate", "key", "", server.Client())
+			if err != nil {
+				t.Fatal(err)
+			}
+			var phases []string
+			result, usage, err := client.RecognizeVerifiedPage(context.Background(), input, func(phase string, _ RecognitionResult, _ RecognitionUsage, _ RecognitionUsage, _ string) error {
+				phases = append(phases, phase)
+				if scenario == "lost_lease" && len(phases) == 3 {
+					return ErrExtractionLease
+				}
+				return nil
+			})
+			if scenario == "lost_lease" {
+				if calls != 3 || !errors.Is(err, ErrExtractionLease) {
+					t.Fatal(calls, err)
+				}
+				return
+			}
+			if calls != 4 || usage.Requests != 4 || len(phases) != 4 {
+				t.Fatal("missing bounded independent read", calls, phases, err)
+			}
+			if scenario == "agreement" {
+				if err != nil || result.SemanticSHA256 == "" || phases[3] != "verified" {
+					t.Fatal("valid blind agreement rejected", err)
+				}
+			} else if err == nil || result.SemanticSHA256 != "" || phases[3] == "verified" {
+				t.Fatal("unconfirmed repair accepted")
+			}
+		})
+	}
+}
