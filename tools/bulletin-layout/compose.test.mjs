@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import {test} from 'node:test';
 import {composeWithDiagnostics} from './compose.mjs';
 
@@ -39,4 +40,53 @@ test('preserves actionable evidence across repeated measurements of the same blo
   assert.deepEqual((await composeWithDiagnostics(input, renderer)).failure.locations, [overflow[0]]);
   overflow.forEach((location, i) => { location.slotId = 'block-' + i; });
   await assert.rejects(composeWithDiagnostics(input, renderer), /page_requires_edit/);
+});
+
+test('fits a wrapped paper subtitle and an attributed source line using measured ink', async () => {
+  const box = (x, y, width) => ({x, y, width, height: .02});
+  const subtitle = {id:'subtitle', element:'subtitle', sourcePosition:true, box:box(.1,.15,.7), style:{fontSize:20,lineHeight:25}};
+  const heading = {id:'title',componentId:'body',blockId:'heading', sourceLine:true,box:box(.15,.3,.2)};
+  const separator = {id:'fixed-body-speakerSeparator',element:'speakerSeparator',box:box(.35,.3,.02)};
+  const speaker = {id:'name',componentId:'body',blockId:'speaker', sourceLine:true,box:box(.37,.3,.5)};
+  const doc = {pages:[{id:'cover',width:600},{id:'p2',width:600}],components:[{id:'body',bodySection:{title:{id:'heading'},contributors:[{role:'speaker',name:{id:'speaker'}}]}}],layoutManifest:{rendererVersion:'v12',pages:[
+    {pageId:'cover',slots:[]},{pageId:'p2',slots:[heading,speaker],fixedSlots:[subtitle,separator]}]}};
+  const original=JSON.stringify({document:doc});
+  const findings=[subtitle,heading,separator,speaker].map(slot=>({pageId:'p2',slotId:slot.id}));
+  const line=(x,y,width)=>({x,y,width,height:16});
+  const measured=(slot,lines)=>({slotId:slot.id,box:line(slot.box.x*600,slot.box.y*800,slot.box.width*600),fragments:[{lines}]});
+  const measurement={pages:[{pageId:'p2',width:600,slots:[
+    measured(subtitle,[line(60,120,400),line(60,145,60),line(60,120,400),line(60,145,60)]),
+    measured(heading,[line(90,240,146)]),measured(separator,[line(210,240,12.2)]),measured(speaker,[line(222,240,28)])]}],overflow:findings};
+  let calls=0, crampedInput;
+  const renderer={measureBulletinLayout:async()=>measurement,composeBulletinLayout:async candidate=>{
+    calls++;
+    if (candidate.submissionJSON===crampedInput) throw new Error('page_requires_edit',{cause:{findings}});
+    const page=JSON.parse(candidate.submissionJSON).document.layoutManifest.pages[1];
+    assert.ok(page.fixedSlots[0].style.fontSize>17 && page.fixedSlots[0].style.fontSize<19);
+    assert.equal(page.slots[0].box.x,heading.box.x);
+    assert.ok(page.slots[0].box.width*600>=146);
+    assert.ok(page.fixedSlots[1].box.x>=heading.box.x+146/600);
+    assert.ok((page.slots[1].box.x-page.fixedSlots[1].box.x)*600 >= 13.19);
+    assert.equal(candidate.expectedContentHash,createHash('sha256').update(candidate.submissionJSON).digest('hex'));
+    return {measurement:{overflow:[]}};
+  }};
+  assert.deepEqual(await composeWithDiagnostics({submissionJSON:original},renderer),{measurement:{overflow:[]}});
+  assert.equal(calls,1);
+  const attempted=[];
+  const rejectsFit={...renderer,composeBulletinLayout:async candidate=>{
+    attempted.push(candidate.submissionJSON);
+    if (candidate.submissionJSON!==original) throw new Error('page_requires_edit');
+    return {original:true};
+  }};
+  assert.deepEqual(await composeWithDiagnostics({submissionJSON:original},rejectsFit),{original:true});
+  assert.equal(attempted.length,2);
+  assert.notEqual(attempted[0],original);
+  assert.equal(attempted[1],original);
+  speaker.box.width=.055;
+  subtitle.sourcePosition=false;
+  calls=0;
+  crampedInput=JSON.stringify({document:doc});
+  const cramped=await composeWithDiagnostics({submissionJSON:crampedInput},renderer);
+  assert.deepEqual(cramped.failure.locations,findings);
+  assert.equal(calls,1);
 });

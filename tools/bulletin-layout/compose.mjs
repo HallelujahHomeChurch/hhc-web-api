@@ -1,7 +1,18 @@
 import {open} from 'node:fs/promises';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 
+import {fitMeasuredSourceHeadings} from './source-headings.mjs';
+
 export async function composeWithDiagnostics(input, renderer) {
+  const fitted = await fitMeasuredSourceHeadings(input, renderer);
+  if (fitted) {
+    try {
+      return await renderer.composeBulletinLayout(fitted);
+    } catch (error) {
+      if (!['page_requires_edit', 'cover_requires_edit'].includes(error.message)) throw error;
+      // Preserve the existing compose and diagnostics for the original submission.
+    }
+  }
   try {
     return await renderer.composeBulletinLayout(input);
   } catch (error) {
