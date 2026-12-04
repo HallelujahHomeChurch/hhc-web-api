@@ -20,8 +20,9 @@ var ErrSimplifiedConversion = errors.New("simplified_conversion_failed")
 type SimplifiedRunner struct{ NodePath, ScriptPath string }
 
 type conversionText struct {
-	Text       string `json:"text"`
-	Boundaries []int  `json:"boundaries"`
+	Text            string `json:"text"`
+	Boundaries      []int  `json:"boundaries"`
+	PaperBoundaries []int  `json:"paperBoundaries,omitempty"`
 }
 
 func (r SimplifiedRunner) ConvertMetadata(ctx context.Context, source CanonicalMetadata) (CanonicalMetadata, error) {
@@ -80,13 +81,24 @@ func (r SimplifiedRunner) ConvertSimplified(ctx context.Context, source Document
 		for _, slot := range page.Slots {
 			for _, fragment := range slot.Fragments {
 				index := indexes[fragment.SentenceID]
-				inputs[index].Boundaries = append(inputs[index].Boundaries, fragment.Start, fragment.End)
+				if slot.SourceLine {
+					inputs[index].PaperBoundaries = append(inputs[index].PaperBoundaries, fragment.Start, fragment.End)
+				} else {
+					inputs[index].Boundaries = append(inputs[index].Boundaries, fragment.Start, fragment.End)
+				}
 			}
 		}
 	}
 	for i := range inputs {
-		slices.Sort(inputs[i].Boundaries)
-		inputs[i].Boundaries = slices.Compact(inputs[i].Boundaries)
+		input := &inputs[i]
+		// Span and non-source fragment boundaries retain the strict mapping rule.
+		slices.Sort(input.PaperBoundaries)
+		input.PaperBoundaries = slices.DeleteFunc(slices.Compact(input.PaperBoundaries), func(offset int) bool {
+			return slices.Contains(input.Boundaries, offset)
+		})
+		input.Boundaries = append(input.Boundaries, input.PaperBoundaries...)
+		slices.Sort(input.Boundaries)
+		input.Boundaries = slices.Compact(input.Boundaries)
 	}
 	if draft.TemplateSnapshot != nil {
 		for _, text := range []string{draft.TemplateSnapshot.VisionMission, draft.TemplateSnapshot.VisionFellowship, draft.TemplateSnapshot.VisionCommitment} {
