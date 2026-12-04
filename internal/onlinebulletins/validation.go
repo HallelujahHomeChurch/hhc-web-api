@@ -381,11 +381,13 @@ func ValidateDocument(d Document) ([]ReviewIssue, error) {
 	return issues, nil
 }
 
+const maxParagraphIndentEm = 20
+
 func validParagraphStyle(s ParagraphStyle) bool {
 	return finite(s.FontSize) && finite(s.LineHeight) && finite(s.LetterSpacing) && s.LetterSpacing >= -.5 && s.LetterSpacing <= 1 && s.FontSize >= 6 && s.FontSize <= 96 && s.LineHeight >= s.FontSize && s.LineHeight <= 192 &&
 		(s.Align == "" || s.Align == "left" || s.Align == "center" || s.Align == "right" || s.Align == "justify") &&
 		finite(s.Indent) && finite(s.FirstLineIndent) && finite(s.SpaceBefore) && finite(s.SpaceAfter) &&
-		s.Indent >= 0 && s.Indent <= 20 && math.Abs(s.FirstLineIndent) <= 20 && s.SpaceBefore >= 0 && s.SpaceBefore <= 20 && s.SpaceAfter >= 0 && s.SpaceAfter <= 20
+		s.Indent >= 0 && s.Indent <= maxParagraphIndentEm && math.Abs(s.FirstLineIndent) <= maxParagraphIndentEm && s.SpaceBefore >= 0 && s.SpaceBefore <= 20 && s.SpaceAfter >= 0 && s.SpaceAfter <= 20
 }
 
 func fixedElement(element string) bool {
