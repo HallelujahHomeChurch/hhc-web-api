@@ -344,6 +344,11 @@ func buildParagraphBlock(componentID string, ordinal int, lines []geometryLine, 
 		}
 	}
 	block.Style.FirstLineIndent = (lines[0].parts[0].Box.X - left) * lines[0].width / fontSize
+	// Source-line slots already preserve each paper X position. An offset outside
+	// the reader style range is page placement, not a reflowable paragraph indent.
+	if preserveSourceLines && math.Abs(block.Style.FirstLineIndent) > maxParagraphIndentEm {
+		block.Style.FirstLineIndent = 0
+	}
 	if block.Style.FirstLineIndent < 0 {
 		block.Style.Indent = -block.Style.FirstLineIndent
 	}

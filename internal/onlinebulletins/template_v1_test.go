@@ -482,3 +482,37 @@ func TestSentenceEndingKeepsRepeatedPunctuationAndUnicodeClosingBrackets(t *test
 		t.Fatal("punctuation became a standalone selectable sentence")
 	}
 }
+
+func TestSourceLineParagraphKeepsPaperPositionWithoutOversizedReaderIndent(t *testing.T) {
+	for _, tc := range []struct {
+		name                      string
+		firstX, nextX, wantIndent float64
+	}{
+		{"inline start at right margin", .75, .125, 0},
+		{"large hanging offset", .125, .75, 0},
+		{"maximum valid first line", .625, .125, 20},
+		{"ordinary hanging indent", .125, .175, -2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			line := func(x, y float64, text string) geometryLine {
+				return geometryLine{page: 6, width: 560, height: 800, parts: []GeometryText{{Text: text, FontFamily: "MingLiU", FontSize: 14, Box: Box{X: x, Y: y, Width: .15, Height: .02}}}}
+			}
+			lines := []geometryLine{line(tc.firstX, .2, "六個字的開頭"), line(tc.nextX, .23, "接續下一行。")}
+			block, slots, _, err := buildParagraphBlock("body", 1, lines, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if math.Abs(block.Style.FirstLineIndent-tc.wantIndent) > 1e-8 || math.Abs(block.Style.Indent-math.Max(0, -tc.wantIndent)) > 1e-8 {
+				t.Fatalf("reader style %+v", block.Style)
+			}
+			if len(slots) != 2 || !slots[0].SourceLine || !slots[1].SourceLine || slots[0].Box.X != tc.firstX || slots[1].Box.X != tc.nextX || slots[0].Fragments[0].End != 6 {
+				t.Fatal("paper line positions or six-character range lost")
+			}
+			if tc.wantIndent == 0 {
+				if _, _, _, err := buildParagraphBlock("body", 1, lines, false); err == nil {
+					t.Fatal("unpositioned paragraph accepted an oversized indent")
+				}
+			}
+		})
+	}
+}

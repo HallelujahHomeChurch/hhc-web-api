@@ -15,8 +15,18 @@ export function convertText(input, convert = tw2s) {
     const right = convert(chars.slice(n).join(''));
     // Never infer style/page offsets from equal string lengths. A context-
     // dependent split must be reviewed rather than silently changing anchors.
-    if (left + right !== text) throw new Error('ambiguous conversion boundary');
-    return Array.from(left).length;
+    if (left + right === text) return Array.from(left).length;
+    // For a paper-only wrap, certify the split from the unchanged first glyph
+    // of the suffix. Include that glyph in the left conversion so OpenCC sees
+    // its phrase context, and require both halves to reproduce the full text.
+    const anchor = chars[n];
+    if (input.paperBoundaries?.includes(n) && anchor && right.startsWith(anchor)) {
+      const throughAnchor = convert(chars.slice(0, n + 1).join(''));
+      if (throughAnchor.endsWith(anchor) && throughAnchor + right.slice(anchor.length) === text) {
+        return Array.from(throughAnchor).length - 1;
+      }
+    }
+    throw new Error('ambiguous conversion boundary');
   });
   return { text, boundaries };
 }

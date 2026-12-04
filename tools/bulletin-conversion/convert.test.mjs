@@ -32,3 +32,11 @@ test('rejects invalid code point boundaries and oversized text', () => {
     assert.throws(() => convertText(input));
   }
 });
+
+test('maps a paper-only line break before an unchanged contextual suffix', () => {
+  assert.deepEqual(convertText({text: '我瞭解了', boundaries: [0, 2, 4], paperBoundaries: [2]}), {
+    text: '我了解了', boundaries: [0, 2, 4],
+  });
+  assert.throws(() => convertText({text: '我瞭解了', boundaries: [0, 2, 4]}), /boundary/);
+  assert.throws(() => convertText({text: '甲乙', boundaries: [0, 1, 2], paperBoundaries: [1]}, s => s.replace('甲乙', '丙丁')), /boundary/);
+});
