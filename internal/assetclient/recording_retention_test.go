@@ -47,7 +47,7 @@ func TestLegacyRecordingIDsResponsePreservesUnknownCleanup(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path != "/priv/recordings/lifecycle" || r.Header.Get("X-HHC-Recording-Retention") != "" {
+				if r.URL.Path != "/priv/recordings/lifecycle" || r.Header.Get("X-HHC-Recording-Retention") != "1" {
 					t.Error("unexpected lifecycle request")
 				}
 				w.WriteHeader(tc.code)

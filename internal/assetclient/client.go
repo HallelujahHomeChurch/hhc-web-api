@@ -290,8 +290,8 @@ func (c *Client) request(ctx context.Context, method, path string, body any, ide
 		return err
 	}
 	request.Header.Set("Accept", "application/json")
-	if path == "/priv/recording-packages/ready-batch" {
-		// Legacy batch consumers strictly validate the previous response shape.
+	if path == "/priv/recording-packages/ready-batch" || path == "/priv/recordings/lifecycle" {
+		// Negotiate both discovery projections. Older clients require a finite ready expiry.
 		request.Header.Set("X-HHC-Recording-Retention", "1")
 	}
 	request.Header.Set("X-Internal-Caller-App-Id", c.caller)
