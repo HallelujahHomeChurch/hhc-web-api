@@ -12,6 +12,7 @@ type StudioSource struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
 	BroadcastSource
+	ReservedTargetID     *string `json:"reservedTargetId,omitempty"`
 	DirectEnabled        bool    `json:"directEnabled"`
 	DirectRecordingID    *string `json:"directRecordingId"`
 	DirectInputReleased  bool    `json:"directInputReleased"`

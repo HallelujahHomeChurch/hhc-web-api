@@ -223,6 +223,21 @@ func (r *RecordingRepository) UpdateBroadcast(ctx context.Context, id, actor str
 	if e != nil {
 		return b, e
 	}
+	if b.CheckDirectEditor {
+		var direct, ownsInput bool
+		e = tx.QueryRowContext(ctx, `SELECT b.studio_mode='direct', EXISTS (
+      SELECT 1 FROM hhc_web.member_recording_broadcast_source s
+      WHERE s.id=b.source_id AND s.deleted_at IS NULL AND s.direct_recording_id=b.recording_id AND NOT (`+reservedStudioTarget+`))
+      FROM hhc_web.member_recording_broadcast b WHERE b.recording_id=$1`, id).Scan(&direct, &ownsInput)
+		if e != nil {
+			return b, e
+		}
+		if direct && (!ownsInput || value.MediaTerminal || b.Revoked || b.View.Boundaries.EndSequenceExclusive != nil ||
+			b.View.Phase == "end_pending" || b.View.Phase == "processing" || b.View.Phase == "archived" ||
+			c != nil && (c.Status.StopAcceptedAt != nil || !c.Active())) {
+			return b, recordings.ErrPrecondition
+		}
+	}
 	if title != value.Title || description != value.Description {
 		if actor == "" {
 			return b, recordings.ErrForbidden

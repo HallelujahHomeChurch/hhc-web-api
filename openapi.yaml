@@ -11461,6 +11461,10 @@ components:
         directInputReleased:
           type: boolean
           description: The indicated direct event has matching final stop and seal receipts and no longer holds input.
+        reservedTargetId:
+          type: string
+          format: uuid
+          description: Another event currently holds the prepared source reservation.
         directHandoffEnabled:
           type: boolean
           description: The server allows an explicit handoff before media publication finishes.
@@ -11474,6 +11478,11 @@ components:
         prepareNext:
           type: boolean
           description: Explicit user intent to prepare the next direct event. An early handoff requires the feature and matching stop and seal receipts.
+        title:
+          type: string
+          minLength: 1
+          maxLength: 180
+          description: Initial title for a new direct event. Requires prepareNext. A competing prepared event causes a revision conflict.
     StudioSourceAssignment:
       type: object
       additionalProperties: false
