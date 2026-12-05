@@ -8,6 +8,7 @@ import (
 	"github.com/HallelujahHomeChurch/hhc-web-api/internal/assetclient"
 	"github.com/HallelujahHomeChurch/hhc-web-api/internal/platform"
 	"github.com/HallelujahHomeChurch/hhc-web-api/internal/recordings"
+	"strings"
 	"time"
 )
 
@@ -75,7 +76,7 @@ func (r *RecordingRepository) EnsureDirectBroadcast(ctx context.Context, source,
 		}
 	}
 	previous := s.direct
-	b, err := r.ensureDirectTx(ctx, tx, &s, actor, now, in.PrepareNext)
+	b, err := r.ensureDirectTx(ctx, tx, &s, actor, now, in.PrepareNext, in.Title)
 	if err != nil {
 		return b, err
 	}
@@ -90,7 +91,7 @@ func (r *RecordingRepository) EnsureDirectBroadcast(ctx context.Context, source,
 	}
 	return b, tx.Commit()
 }
-func (r *RecordingRepository) ensureDirectTx(ctx context.Context, tx *sql.Tx, s *studioSource, actor string, now time.Time, prepareNext bool) (recordings.Broadcast, error) {
+func (r *RecordingRepository) ensureDirectTx(ctx context.Context, tx *sql.Tx, s *studioSource, actor string, now time.Time, prepareNext bool, title *string) (recordings.Broadcast, error) {
 	var previous *recordings.Broadcast
 	var settings directSettings
 	var snapshot []byte
@@ -126,6 +127,9 @@ func (r *RecordingRepository) ensureDirectTx(ctx context.Context, tx *sql.Tx, s 
 				previous = &b
 			}
 			if current && b.CanChangePolicy() {
+				if title != nil {
+					return b, recordings.ErrPrecondition
+				}
 				return b, nil
 			}
 			if c != nil && !c.Terminal() {
@@ -153,6 +157,9 @@ func (r *RecordingRepository) ensureDirectTx(ctx context.Context, tx *sql.Tx, s 
 		in.Description = previous.View.Description
 		sel := previous.CoverSnapshot.Settings.Selection
 		in.Cover = &sel
+	}
+	if title != nil {
+		in.Title = strings.TrimSpace(*title)
 	}
 	b, e := r.createBroadcastTx(ctx, tx, in, actor, now)
 	if e != nil {
@@ -344,7 +351,7 @@ func (r *RecordingRepository) PrepareBroadcastOutput(ctx context.Context, hash, 
 		if s.actor != actor {
 			return out, recordings.ErrForbidden
 		}
-		b, e = r.ensureDirectTx(ctx, tx, &s, actor, now, true)
+		b, e = r.ensureDirectTx(ctx, tx, &s, actor, now, true, nil)
 		if e != nil {
 			return out, e
 		}

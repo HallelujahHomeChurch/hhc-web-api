@@ -169,12 +169,14 @@ type BroadcastOperation struct {
 	Intent                     json.RawMessage
 }
 type Broadcast struct {
-	Recovery                 BroadcastRecovery
-	PublicEnd                *BroadcastPublicEnd
-	LiveNotificationPending  bool
-	StartedAt                *time.Time
-	EndedAt                  *time.Time
-	PublicEndPending         bool
+	Recovery                BroadcastRecovery
+	PublicEnd               *BroadcastPublicEnd
+	LiveNotificationPending bool
+	StartedAt               *time.Time
+	EndedAt                 *time.Time
+	PublicEndPending        bool
+	// CheckDirectEditor is a transaction-local guard for a fresh Studio metadata write.
+	CheckDirectEditor        bool `json:"-"`
 	SourceManaged            bool `json:"-"`
 	StreamKeyHash            string
 	StreamKeySuffix          string
@@ -454,6 +456,7 @@ func (s *Service) UpdateBroadcast(ctx context.Context, id, actor string, in Broa
 		if b.View.Announced && !canPublish || in.Cover != nil && !canPublish || (in.Policy != nil && (in.Policy.AutoStart || in.Policy.AutoPublish) && !canPublish) {
 			return ErrForbidden
 		}
+		b.CheckDirectEditor = b.SourceManaged
 		if b.View.Phase == "cancelled" || b.View.Phase == "failed" {
 			return ErrConflict
 		}

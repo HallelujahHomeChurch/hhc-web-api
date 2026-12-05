@@ -34,12 +34,16 @@ const directSourceSnapshot = `SELECT r.id::text AS recording_id,
    AND c.broadcast_epoch::text=b.payload_json->>'Epoch'
  WHERE r.id=s.direct_recording_id AND r.deleted_at IS NULL`
 
-const studioSourceSelect = `SELECT ` + studioSourceColumns + `,direct.recording_id,COALESCE(direct.released,false)
+const reservedStudioTarget = `s.target_recording_id IS DISTINCT FROM s.direct_recording_id AND s.prepared AND NOT ` + stalePreparedSource
+
+const studioSourceSelect = `SELECT ` + studioSourceColumns + `,direct.recording_id,COALESCE(direct.released,false),
+ CASE WHEN ` + reservedStudioTarget + `
+ THEN s.target_recording_id::text END
  FROM hhc_web.member_recording_broadcast_source s LEFT JOIN LATERAL (` + directSourceSnapshot + `) direct ON true`
 
 func (r *RecordingRepository) scanStudioSource(row interface{ Scan(...any) error }) (recordings.StudioSource, error) {
 	var s recordings.StudioSource
-	e := row.Scan(&s.ID, &s.Name, &s.Revision, &s.Configured, &s.Suffix, &s.TargetRecordingID, &s.DirectEnabled, &s.InputBusy, &s.DirectRecordingID, &s.DirectInputReleased)
+	e := row.Scan(&s.ID, &s.Name, &s.Revision, &s.Configured, &s.Suffix, &s.TargetRecordingID, &s.DirectEnabled, &s.InputBusy, &s.DirectRecordingID, &s.DirectInputReleased, &s.ReservedTargetID)
 	if errors.Is(e, sql.ErrNoRows) {
 		e = recordings.ErrNotFound
 	}
