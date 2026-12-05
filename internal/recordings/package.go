@@ -183,7 +183,7 @@ func (s *Service) projectPackageReady(ctx context.Context, id, pkg string, statu
 }
 
 func (s *Service) validReadyPackage(id, pkg string, status assetclient.RecordingPackageStatus) bool {
-	if status.PackageID != pkg || status.SessionID != pkg || status.RecordingID != id || status.State != "ready" || status.ReadyAt == nil || status.ReadyAt.IsZero() || status.ReadyAt.After(s.now()) {
+	if status.MediaCleaned || status.PackageID != pkg || status.SessionID != pkg || status.RecordingID != id || status.State != "ready" || status.ReadyAt == nil || status.ReadyAt.IsZero() || status.ReadyAt.After(s.now()) {
 		return false
 	}
 	if status.PermanentRetention {

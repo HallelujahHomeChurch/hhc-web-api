@@ -15398,6 +15398,7 @@ components:
         audio: {$ref: '#/components/schemas/RecordingAudioDerivative'}
         processingProgress: {$ref: '#/components/schemas/RecordingProcessingProgress'}
         uploadedAt: {type: string, format: date-time, description: Immutable accepted upload completion time.}
+        mediaCleaned: {type: boolean}
         permanentRetention: {type: boolean}
         retentionVersion: {type: integer, format: int64, minimum: 0}
         retentionRevision: {type: integer, format: int64, minimum: 1}

@@ -290,6 +290,10 @@ func (c *Client) request(ctx context.Context, method, path string, body any, ide
 		return err
 	}
 	request.Header.Set("Accept", "application/json")
+	if path == "/priv/recording-packages/ready-batch" {
+		// Legacy batch consumers strictly validate the previous response shape.
+		request.Header.Set("X-HHC-Recording-Retention", "1")
+	}
 	request.Header.Set("X-Internal-Caller-App-Id", c.caller)
 	if provenance, ok := auditclient.ProvenanceFromContext(ctx); ok {
 		request.Header.Set("X-HHC-Actor-ID", provenance.ActorID)

@@ -1514,4 +1514,9 @@ publication, capture/upload sessions, and short-lived credentials retain their
 own checks. Admin recording and broadcast lists refresh recording-wide cleanup
 receipts and apply the SQL exclusion before the page limit. Failed processing
 and elapsed deadlines alone leave the row available to staff. Apply the Asset
-retention contract before releasing this consumer.
+retention contract before releasing this consumer. The ready-batch client
+negotiates its extended response with `X-HHC-Recording-Retention: 1` and can
+also read the older finite package shape. Enable retention writes only after
+the compatible revisions serve traffic. Once a recording is held, older CMS
+versions can reject the ready lifecycle projection for an entire catalogue.
+Keep the compatible recording readers and repair forward in that case.

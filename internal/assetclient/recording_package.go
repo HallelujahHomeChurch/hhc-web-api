@@ -58,6 +58,7 @@ type RecordingPackageAudio struct {
 }
 
 type RecordingPackageStatus struct {
+	MediaCleaned       bool                         `json:"mediaCleaned,omitempty"`
 	PermanentRetention bool                         `json:"permanentRetention"`
 	RetentionVersion   int64                        `json:"retentionVersion,omitempty"`
 	Audio              *RecordingPackageAudio       `json:"audio,omitempty"`

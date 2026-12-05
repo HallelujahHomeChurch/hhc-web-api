@@ -221,3 +221,53 @@ func TestRecordingPageBatchSyncsRetentionExtensionBeforeSQLPagination(t *testing
 		t.Fatalf("retention extension lost: items=%d lifecycle=%d batch=%d err=%v", len(items), lifecycleCalls, batchCalls, err)
 	}
 }
+
+func TestMemberPageReadsMixedTimedAndPermanentAssetResponses(t *testing.T) {
+	now := time.Now().UTC()
+	for _, test := range []struct {
+		name                                string
+		held, missingExpiry, cleaned, valid bool
+	}{
+		{"permanent ready", true, true, false, true},
+		{"ordinary without expiry", false, true, false, false},
+		{"permanent with expiry", true, false, false, false},
+		{"physically cleaned", true, true, true, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			values, packages := pageBatchFixture(2, now)
+			values[1].PermanentRetention = true
+			values[1].ExpiresAt = nil
+			repo := &pageRepo{values: values}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("X-HHC-Recording-Retention") != "1" {
+					t.Error("missing batch capability")
+				}
+				var rows []map[string]any
+				for i, v := range values {
+					p := packages[v.PackageID]
+					wire := map[string]any{"packageId": p.PackageID, "sessionId": p.SessionID, "recordingId": p.RecordingID, "state": p.State, "readyAt": p.ReadyAt, "uploadedAt": p.ReadyAt, "retentionRevision": 1, "permanentRetention": false, "retentionVersion": 0, "mediaCleaned": false, "mediaExpiresAt": p.MediaExpiresAt, "renditions": p.Renditions}
+					if i == 1 {
+						wire["permanentRetention"] = test.held
+						wire["retentionVersion"] = 1
+						wire["mediaCleaned"] = test.cleaned
+						if test.missingExpiry {
+							delete(wire, "mediaExpiresAt")
+						}
+					}
+					rows = append(rows, map[string]any{"recordingId": v.ID, "packageId": v.PackageID, "status": "ready", "package": wire})
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"items": rows})
+			}))
+			defer server.Close()
+			service := NewService(repo, "", nil, func() time.Time { return now }).WithPackages(assetclient.New(server.URL, "hhc-web-api", ""))
+			items, _, err := service.ListPage(context.Background(), "", 2, "")
+			if test.valid {
+				if err != nil || len(items) != 2 || items[0].PermanentRetention || !items[1].PermanentRetention {
+					t.Fatalf("mixed page: %+v %v", items, err)
+				}
+			} else if !errors.Is(err, assetclient.ErrUnavailable) || items != nil {
+				t.Fatalf("invalid batch accepted: %+v %v", items, err)
+			}
+		})
+	}
+}
