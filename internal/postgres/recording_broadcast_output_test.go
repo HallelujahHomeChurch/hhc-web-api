@@ -152,6 +152,18 @@ func TestStudioPreparedScheduleWinsOverDirect(t *testing.T) {
 	if err != nil || len(sources) != 1 || sources[0].DirectRecordingID == nil || *sources[0].DirectRecordingID != direct.View.RecordingID || sources[0].TargetRecordingID == nil || *sources[0].TargetRecordingID != scheduled.View.RecordingID {
 		t.Fatalf("source snapshot mixed up direct and scheduled recordings: %v", err)
 	}
+	// The Studio reservation uses the explicit source-scoped target operation.
+	if _, err = repo.SetStudioSourceTarget(ctx, source, actor, recordings.BroadcastSourceTargetInput{OperationKey: "studio-reservation", ExpectedSourceRevision: sources[0].Revision, RecordingID: scheduled.View.RecordingID, ExpectedRevision: 2}, now); err != nil {
+		t.Fatal(err)
+	}
+	sources, err = repo.ListStudioSources(ctx)
+	if err != nil || sources[0].ReservedTargetID == nil || *sources[0].ReservedTargetID != scheduled.View.RecordingID {
+		t.Fatalf("missing reserved target: %v", err)
+	}
+	title := "Wrong room"
+	if _, err = svc.UpdateBroadcast(ctx, direct.View.RecordingID, actor, recordings.BroadcastUpdateInput{BroadcastMutationInput: recordings.BroadcastMutationInput{OperationKey: "stale-direct", ExpectedRevision: direct.View.Revision}, Title: &title}, true); !errors.Is(err, recordings.ErrPrecondition) {
+		t.Fatalf("reserved source accepted direct edit: %v", err)
+	}
 	_, err = repo.EnsureDirectBroadcast(ctx, source, platform.NewID(), recordings.DirectPrepareInput{OperationKey: "next", ExpectedRevision: sources[0].Revision, PrepareNext: true}, now)
 	if !errors.Is(err, recordings.ErrBroadcastSourceBusy) {
 		t.Fatalf("explicit preparation displaced scheduled recording: %v", err)
@@ -304,12 +316,20 @@ func TestStudioCancelledReadyDirectCreatesNextDraft(t *testing.T) {
 	}
 	var revision int64
 	repo.db.QueryRow(`SELECT revision FROM hhc_web.member_recording_broadcast_source WHERE id=$1`, source).Scan(&revision)
-	next, err := repo.EnsureDirectBroadcast(ctx, source, actor, recordings.DirectPrepareInput{OperationKey: "next", ExpectedRevision: revision, PrepareNext: true}, now)
+	title := "Next service"
+	next, err := repo.EnsureDirectBroadcast(ctx, source, actor, recordings.DirectPrepareInput{OperationKey: "next", ExpectedRevision: revision, PrepareNext: true, Title: &title}, now)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if next.View.RecordingID == first.View.RecordingID {
 		t.Fatal("cancelled ready capture reused as direct event")
+	}
+	if next.View.Title != title {
+		t.Fatalf("next title: %q", next.View.Title)
+	}
+	previous, err := repo.GetBroadcast(ctx, first.View.RecordingID)
+	if err != nil || previous.View.Title != first.View.Title {
+		t.Fatalf("previous title changed: %v", err)
 	}
 	recordingCleanup(t, repo.db, next.View.RecordingID)
 	if _, err = repo.PrepareBroadcastOutput(ctx, hash, output, actor, true, now); !errors.Is(err, recordings.ErrBroadcastOutputTerminal) {
@@ -562,5 +582,44 @@ func TestStudioSealedDirectHandoff(t *testing.T) {
 				t.Fatalf("rollback lost original reservation: %v", err)
 			}
 		})
+	}
+}
+
+func TestDirectEditorRejectsStaleRoomEvenWithCurrentBroadcastRevision(t *testing.T) {
+	repo, _, ctx, now, svc, actor, key := sourceFixture(t)
+	if _, err := svc.SetBroadcastSourceStreamKey(ctx, actor, recordings.BroadcastSourceStreamKeyInput{OperationKey: "key", ExpectedSourceRevision: 1, StreamKey: key}); err != nil {
+		t.Fatal(err)
+	}
+	var sourceID string
+	if err := repo.db.QueryRow("SELECT id::text FROM hhc_web.member_recording_broadcast_source WHERE singleton").Scan(&sourceID); err != nil {
+		t.Fatal(err)
+	}
+	room, err := repo.EnsureDirectBroadcast(ctx, sourceID, actor, recordings.DirectPrepareInput{OperationKey: "prepare", ExpectedRevision: 2}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recordingCleanup(t, repo.db, room.View.RecordingID)
+	title := "First service"
+	input := recordings.BroadcastUpdateInput{BroadcastMutationInput: recordings.BroadcastMutationInput{OperationKey: "edit", ExpectedRevision: room.View.Revision}, Title: &title}
+	saved, err := svc.UpdateBroadcast(ctx, room.View.RecordingID, actor, input, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = repo.db.Exec("UPDATE hhc_web.member_recording_broadcast_source SET direct_recording_id=NULL,revision=revision+1 WHERE id=$1", sourceID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = svc.UpdateBroadcast(ctx, room.View.RecordingID, actor, input, true); err != nil {
+		t.Fatalf("successful write could not replay: %v", err)
+	}
+	wrong := "Next service"
+	input.OperationKey = "wrong-room"
+	input.ExpectedRevision = saved.Broadcast.Revision
+	input.Title = &wrong
+	if _, err = svc.UpdateBroadcast(ctx, room.View.RecordingID, actor, input, true); !errors.Is(err, recordings.ErrPrecondition) {
+		t.Fatalf("stale editor: %v", err)
+	}
+	old, err := repo.GetBroadcast(ctx, room.View.RecordingID)
+	if err != nil || old.View.Title != title || old.View.Revision != saved.Broadcast.Revision {
+		t.Fatalf("stale edit committed: %v", err)
 	}
 }

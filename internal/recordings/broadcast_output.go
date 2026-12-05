@@ -74,9 +74,10 @@ var ErrBroadcastOutputTerminal = errors.New("broadcast output terminal")
 // DirectPrepareInput is specific to Studio. Existing operation digests are unchanged
 // when the optional explicit handoff intent is absent.
 type DirectPrepareInput struct {
-	OperationKey     string `json:"operationKey"`
-	ExpectedRevision int64  `json:"expectedRevision"`
-	PrepareNext      bool   `json:"prepareNext,omitempty"`
+	OperationKey     string  `json:"operationKey"`
+	ExpectedRevision int64   `json:"expectedRevision"`
+	PrepareNext      bool    `json:"prepareNext,omitempty"`
+	Title            *string `json:"title,omitempty"`
 }
 
 type BroadcastOutputRepository interface {
@@ -153,7 +154,7 @@ func (s *Service) EnsureDirectBroadcast(ctx context.Context, source, actor strin
 	if !s.studioWriters || !s.broadcastWriters {
 		return BroadcastView{}, assetclient.ErrUnavailable
 	}
-	if !validLiveUUID(source) || !ValidOperationKey(in.OperationKey) || in.ExpectedRevision < 1 {
+	if !validLiveUUID(source) || !ValidOperationKey(in.OperationKey) || in.ExpectedRevision < 1 || in.Title != nil && (!in.PrepareNext || !ValidTitle(*in.Title)) {
 		return BroadcastView{}, ErrInvalid
 	}
 	if err := broadcastActor(ctx, actor); err != nil {
