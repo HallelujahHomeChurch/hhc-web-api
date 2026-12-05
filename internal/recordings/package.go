@@ -28,8 +28,15 @@ func (s *Service) readyPackage(ctx context.Context, value Recording) (assetclien
 	return pkg, s.applyReadyPackage(ctx, value, pkg)
 }
 
+func packageRetained(p assetclient.RecordingPackageStatus, now time.Time) bool {
+	if p.PermanentRetention {
+		return p.MediaExpiresAt == nil && p.RetentionVersion > 0
+	}
+	return p.MediaExpiresAt != nil && now.Before(*p.MediaExpiresAt)
+}
+
 func (s *Service) applyReadyPackage(ctx context.Context, value Recording, pkg assetclient.RecordingPackageStatus) error {
-	if pkg.State != "ready" || pkg.MediaExpiresAt == nil || !s.now().Before(*pkg.MediaExpiresAt) {
+	if pkg.State != "ready" || !packageRetained(pkg, s.now()) {
 		return ErrConflict
 	}
 	_, err := s.projectPackageReady(ctx, value.ID, value.PackageID, pkg)
@@ -44,18 +51,22 @@ func (s *Service) packagePlayback(ctx context.Context, value Recording, scope, e
 	if err != nil {
 		return Playback{}, err
 	}
-	grant, err := s.packages.IssueRecordingPackageGrant(ctx, value.PackageID, value.ID, scope, *pkg.MediaExpiresAt)
+	deadline := s.now().Add(time.Hour)
+	if pkg.MediaExpiresAt != nil {
+		deadline = *pkg.MediaExpiresAt
+	}
+	grant, err := s.packages.IssueRecordingPackageGrant(ctx, value.PackageID, value.ID, scope, deadline)
 	if err != nil {
 		return Playback{}, err
 	}
 	now := s.now()
-	if grant.ExchangeCredential == "" || !grant.ExpiresAt.After(now) || grant.ExpiresAt.After(*pkg.MediaExpiresAt) || grant.ExpiresAt.After(now.Add(time.Hour)) {
+	if grant.ExchangeCredential == "" || !grant.ExpiresAt.After(now) || grant.ExpiresAt.After(deadline) || grant.ExpiresAt.After(now.Add(time.Hour)) {
 		provenance, _ := auditclient.ProvenanceFromContext(ctx)
 		slog.WarnContext(ctx, "recording_playback_grant_rejected",
 			"request_id", provenance.RequestID,
 			"credential_missing", grant.ExchangeCredential == "",
 			"expired", !grant.ExpiresAt.After(now),
-			"exceeds_media_expiry", grant.ExpiresAt.After(*pkg.MediaExpiresAt),
+			"exceeds_media_expiry", grant.ExpiresAt.After(deadline),
 			"exceeds_max_lifetime", grant.ExpiresAt.After(now.Add(time.Hour)),
 			"lifetime_excess_ms", grant.ExpiresAt.Sub(now.Add(time.Hour)).Milliseconds(),
 			"lifetime_excess_ns", grant.ExpiresAt.Sub(now.Add(time.Hour)).Nanoseconds())
@@ -172,13 +183,23 @@ func (s *Service) projectPackageReady(ctx context.Context, id, pkg string, statu
 }
 
 func (s *Service) validReadyPackage(id, pkg string, status assetclient.RecordingPackageStatus) bool {
-	if status.PackageID != pkg || status.SessionID != pkg || status.RecordingID != id || status.State != "ready" || status.ReadyAt == nil || status.MediaExpiresAt == nil || status.ReadyAt.IsZero() || status.ReadyAt.After(s.now()) {
+	if status.MediaCleaned || status.PackageID != pkg || status.SessionID != pkg || status.RecordingID != id || status.State != "ready" || status.ReadyAt == nil || status.ReadyAt.IsZero() || status.ReadyAt.After(s.now()) {
+		return false
+	}
+	if status.PermanentRetention {
+		return status.RetentionVersion > 0 && status.MediaExpiresAt == nil && status.UploadedAt != nil && !status.UploadedAt.IsZero() && !status.UploadedAt.After(*status.ReadyAt) && status.RetentionRevision > 0
+	}
+	if status.MediaExpiresAt == nil {
 		return false
 	}
 	if status.UploadedAt == nil {
 		return status.MediaExpiresAt.Equal(status.ReadyAt.Add(720 * time.Hour))
 	} // Producer-first compatibility.
-	return status.RetentionRevision > 0 && !status.UploadedAt.IsZero() && !status.UploadedAt.After(*status.ReadyAt) && status.MediaExpiresAt.After(*status.UploadedAt) && !status.MediaExpiresAt.After(status.UploadedAt.Add(365*24*time.Hour))
+	upper := *status.UploadedAt
+	if status.RetentionVersion > 0 {
+		upper = s.now()
+	}
+	return status.RetentionRevision > 0 && !status.UploadedAt.IsZero() && !status.UploadedAt.After(*status.ReadyAt) && status.MediaExpiresAt.After(*status.UploadedAt) && !status.MediaExpiresAt.After(upper.Add(365*24*time.Hour))
 }
 
 func (s *Service) PackageStatus(ctx context.Context, id, pkg, cursor string, limit int) (assetclient.RecordingPackageStatus, error) {

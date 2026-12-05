@@ -118,15 +118,15 @@ func (r *RecordingRepository) commitCoverOperation(ctx context.Context, op recor
 	var previousReference sql.NullString
 	var version int64
 	var status, pkg string
-	var expires time.Time
-	err = tx.QueryRowContext(ctx, `SELECT version,status,COALESCE(package_id,''),COALESCE(expires_at,draft_expires_at),selected_cover_reference_id::text FROM hhc_web.member_recording WHERE id=$1 AND deleted_at IS NULL FOR UPDATE`, op.RecordingID).Scan(&version, &status, &pkg, &expires, &previousReference)
+	var expires *time.Time
+	err = tx.QueryRowContext(ctx, `SELECT version,status,COALESCE(package_id,''),CASE WHEN NOT permanent_retention OR uploaded_at IS NULL THEN COALESCE(expires_at,draft_expires_at) END,selected_cover_reference_id::text FROM hhc_web.member_recording WHERE id=$1 AND deleted_at IS NULL FOR UPDATE`, op.RecordingID).Scan(&version, &status, &pkg, &expires, &previousReference)
 	if errors.Is(err, sql.ErrNoRows) {
 		return recordings.CoverResult{}, recordings.ErrNotFound
 	}
 	if err != nil {
 		return recordings.CoverResult{}, err
 	}
-	if !now.Before(expires) {
+	if expires != nil && !now.Before(*expires) {
 		return recordings.CoverResult{}, recordings.ErrNotFound
 	}
 	if status == "published" && !canPublish {
@@ -181,7 +181,7 @@ func (r *RecordingRepository) ReconcileCoverReferences(ctx context.Context, now 
 			return errors.Join(failures, err)
 		}
 		var op recordings.CoverOperation
-		err = tx.QueryRowContext(ctx, `SELECT o.id::text,o.recording_id::text,o.package_id,o.cover_id FROM hhc_web.member_recording_cover_operation o JOIN hhc_web.member_recording r ON r.id=o.recording_id WHERE (o.state='releasing' OR o.state='pending' AND o.created_at<=$1 OR o.state='selected' AND (r.deleted_at IS NOT NULL OR r.media_terminal)) AND NOT (o.state='pending' AND r.deleted_at IS NULL AND NOT r.media_terminal AND COALESCE(r.expires_at,r.draft_expires_at)>$2 AND EXISTS(SELECT 1 FROM hhc_web.member_recording_capture c WHERE c.recording_id=o.recording_id AND c.capture_id=o.package_id AND c.payload_json->'Status'->>'state'='ready' AND c.payload_json->>'NormalEnd'='true' AND c.payload_json->'LiveCover'->>'ReferenceID'=o.id::text AND COALESCE(c.payload_json->'LiveCover'->>'PromotionReady','false')='false')) AND (o.checked_at IS NULL OR o.checked_at<$2::timestamptz-interval '1 minute') AND (r.selected_cover_reference_id IS DISTINCT FROM o.id OR r.deleted_at IS NOT NULL OR r.media_terminal) ORDER BY o.checked_at NULLS FIRST,o.created_at,o.id LIMIT 1 FOR UPDATE OF o SKIP LOCKED`, now.Add(-10*time.Minute), now).Scan(&op.ID, &op.RecordingID, &op.PackageID, &op.CoverID)
+		err = tx.QueryRowContext(ctx, `SELECT o.id::text,o.recording_id::text,o.package_id,o.cover_id FROM hhc_web.member_recording_cover_operation o JOIN hhc_web.member_recording r ON r.id=o.recording_id WHERE (o.state='releasing' OR o.state='pending' AND o.created_at<=$1 OR o.state='selected' AND (r.deleted_at IS NOT NULL OR r.media_terminal)) AND NOT (o.state='pending' AND r.deleted_at IS NULL AND NOT r.media_terminal AND (r.permanent_retention AND r.uploaded_at IS NOT NULL OR COALESCE(r.expires_at,r.draft_expires_at)>$2) AND EXISTS(SELECT 1 FROM hhc_web.member_recording_capture c WHERE c.recording_id=o.recording_id AND c.capture_id=o.package_id AND c.payload_json->'Status'->>'state'='ready' AND c.payload_json->>'NormalEnd'='true' AND c.payload_json->'LiveCover'->>'ReferenceID'=o.id::text AND COALESCE(c.payload_json->'LiveCover'->>'PromotionReady','false')='false')) AND (o.checked_at IS NULL OR o.checked_at<$2::timestamptz-interval '1 minute') AND (r.selected_cover_reference_id IS DISTINCT FROM o.id OR r.deleted_at IS NOT NULL OR r.media_terminal) ORDER BY o.checked_at NULLS FIRST,o.created_at,o.id LIMIT 1 FOR UPDATE OF o SKIP LOCKED`, now.Add(-10*time.Minute), now).Scan(&op.ID, &op.RecordingID, &op.PackageID, &op.CoverID)
 		if errors.Is(err, sql.ErrNoRows) {
 			finishTx()
 			return failures

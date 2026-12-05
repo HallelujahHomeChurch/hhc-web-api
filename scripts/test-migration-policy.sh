@@ -31,6 +31,10 @@ for file in "$@"; do
     internal/migrations/sql/031_page_group_publication.sql)
       legacy_hash='9f9134d27ccdf6fad7242980fdd0da9fdb6694907b919d60bb457fee180ffb8b'
       ;;
+    internal/migrations/sql/123_recording_permanent_retention.sql)
+      # Expand the existing ready-recording CHECK to accept acknowledged permanent media.
+      legacy_hash='3688b72e9d7641c10e382ef78b61b1b87987165c4159295d1c895c3b3a59cfb8'
+      ;;
     internal/migrations/sql/068_recording_retention_projection.sql)
       # Expand-only CHECK replacement and additive projection fields. Old
       # ready+30 writes remain valid; no column or recording is removed.

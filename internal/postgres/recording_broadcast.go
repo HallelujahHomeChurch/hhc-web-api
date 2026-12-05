@@ -433,7 +433,7 @@ func (r *RecordingRepository) reserveBroadcastBinding(ctx context.Context, tx *s
 	return b, c, nil
 }
 func (r *RecordingRepository) ListBroadcasts(ctx context.Context, cursor string, limit int) ([]recordings.Broadcast, error) {
-	rows, e := r.db.QueryContext(ctx, `SELECT b.payload_json,r.title_override,r.description,b.source_managed FROM hhc_web.member_recording_broadcast b JOIN hhc_web.member_recording r ON r.id=b.recording_id WHERE r.deleted_at IS NULL AND ($1='' OR r.id::text>$1) ORDER BY r.id LIMIT $2`, cursor, limit)
+	rows, e := r.db.QueryContext(ctx, `SELECT b.payload_json,r.title_override,r.description,b.source_managed FROM hhc_web.member_recording_broadcast b JOIN hhc_web.member_recording r ON r.id=b.recording_id WHERE r.deleted_at IS NULL AND NOT r.media_cleaned AND ($1='' OR r.id::text>$1) ORDER BY r.id LIMIT $2`, cursor, limit)
 	if e != nil {
 		return nil, e
 	}
@@ -515,7 +515,7 @@ func closeBroadcastPublicationTx(ctx context.Context, tx *sql.Tx, id string, rev
 	// Only retained, completed VOD withdrawal is reversible; deletion and live closure stay terminal.
 	var retained bool
 	if reversible && !b.Revoked && b.Projection != nil && b.Projection.State == "ready" && b.View.Boundaries.StartSequence != nil && b.View.Boundaries.EndSequenceExclusive != nil {
-		e = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM hhc_web.member_recording r WHERE r.id::text=$1 AND r.deleted_at IS NULL AND NOT r.media_terminal AND r.package_id IS NOT NULL AND r.uploaded_at IS NOT NULL AND r.expires_at>clock_timestamp() AND NOT EXISTS(SELECT 1 FROM hhc_web.member_recording_capture c WHERE c.id::text=$2 AND c.payload_json->'Status'->>'state' IN ('failed','expired','aborted')))`, id, b.CaptureIntentID).Scan(&retained)
+		e = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM hhc_web.member_recording r WHERE r.id::text=$1 AND r.deleted_at IS NULL AND NOT r.media_terminal AND r.package_id IS NOT NULL AND r.uploaded_at IS NOT NULL AND (r.permanent_retention OR r.expires_at>clock_timestamp()) AND NOT EXISTS(SELECT 1 FROM hhc_web.member_recording_capture c WHERE c.id::text=$2 AND c.payload_json->'Status'->>'state' IN ('failed','expired','aborted')))`, id, b.CaptureIntentID).Scan(&retained)
 		if e != nil {
 			return e
 		}

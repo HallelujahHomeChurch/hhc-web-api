@@ -280,3 +280,44 @@ func TestRecordingAdminMetadataDoesNotChangeFrozenMemberWire(t *testing.T) {
 		t.Fatalf("admin metadata leaked into member/wire response: %s", raw)
 	}
 }
+
+type retentionHTTPRepository struct{ recordings.Repository }
+
+func (retentionHTTPRepository) SetPermanentRetention(ctx context.Context, id string, expected int64, permanent bool, actor string, canPublish bool, now time.Time, set recordings.RetentionWriter) (recordings.Recording, error) {
+	if expected != 4 || actor == "" || !permanent || !canPublish {
+		return recordings.Recording{}, recordings.ErrPrecondition
+	}
+	_, err := set(ctx, id, assetclient.SetRecordingRetentionInput{PermanentRetention: true})
+	return recordings.Recording{ID: id, PermanentRetention: true, Version: 5}, err
+}
+func TestServicePrincipalSetsPermanentRecordingRetention(t *testing.T) {
+	const id = "0199a000-0000-4000-8000-000000000003"
+	requests := 0
+	owner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/priv/recordings/"+id+"/retention" || r.Method != "PUT" || r.Header.Get("X-HHC-Actor-ID") != "0199a000-0000-7000-8000-000000000001" || r.Header.Get("X-HHC-Actor-Type") != "service" || r.Header.Get("X-HHC-Request-ID") != "service-recording-request" {
+			t.Error("missing owner provenance")
+		}
+		requests++
+		fmt.Fprintf(w, `{"recordingId":%q,"permanentRetention":true,"retentionVersion":1}`, id)
+	}))
+	defer owner.Close()
+	h := NewWithContent(nil, nil, nil, nil, "api-gateway", "", true).WithRecordings(recordings.NewService(retentionHTTPRepository{}, "", nil, time.Now).WithPackages(assetclient.New(owner.URL, "hhc-web-api", ""))).WithAuditOutbox(&bulletinAuditOutbox{}, time.Now).Routes()
+	for _, tc := range []struct {
+		body string
+		want int
+	}{
+		{`{"permanentRetention":true}`, 200}, {`{"permanentRetention":null}`, 400}, {`{"permanentRetention":true,"title":"metadata"}`, 400},
+	} {
+		r := serviceRequest(http.MethodPatch, "/api/admin/recordings/"+id)
+		r.Body = io.NopCloser(strings.NewReader(tc.body))
+		r.Header.Set("If-Match", `"4"`)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != tc.want || w.Code == 200 && !strings.Contains(w.Body.String(), `"permanentRetention":true`) {
+			t.Fatalf("%d %s", w.Code, w.Body)
+		}
+	}
+	if requests != 1 {
+		t.Fatalf("owner writes %d", requests)
+	}
+}

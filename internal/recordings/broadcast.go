@@ -370,7 +370,7 @@ func (s *Service) ListBroadcasts(ctx context.Context, cursor string, limit int) 
 	if err != nil {
 		return nil, nil, err
 	}
-	bs, err := repo.ListBroadcasts(ctx, cursor, limit+1)
+	bs, err := refreshedAdminPage(ctx, s, func() ([]Broadcast, error) { return repo.ListBroadcasts(ctx, cursor, limit+1) }, func(b Broadcast) string { return b.View.RecordingID })
 	out := []BroadcastView{}
 	var next *string
 	for i, b := range bs {
@@ -1011,7 +1011,7 @@ func (s *Service) ResolveRecordingWatch(ctx context.Context, id, user string) (R
 					pendingPackage = &r
 					return nil
 				}
-				if packageStatus == nil || packageStatus.PackageID != r.PackageID || packageStatus.MediaExpiresAt == nil || !s.now().Before(*packageStatus.MediaExpiresAt) {
+				if packageStatus == nil || packageStatus.PackageID != r.PackageID || !packageRetained(*packageStatus, s.now()) {
 					return ErrConflict
 				}
 				r.DurationSeconds = *b.Projection.DurationSeconds
@@ -1037,7 +1037,7 @@ func (s *Service) ResolveRecordingWatch(ctx context.Context, id, user string) (R
 				pendingPackage = &r
 				return nil
 			}
-			if packageStatus == nil || packageStatus.PackageID != r.PackageID || packageStatus.MediaExpiresAt == nil || !s.now().Before(*packageStatus.MediaExpiresAt) {
+			if packageStatus == nil || packageStatus.PackageID != r.PackageID || !packageRetained(*packageStatus, s.now()) {
 				return ErrConflict
 			}
 			if len(packageStatus.Renditions) > 0 {

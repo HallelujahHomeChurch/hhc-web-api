@@ -261,5 +261,14 @@ func legacyPublicIDSchema(t *testing.T, name string, schema *openapi3.SchemaRef)
 			copy.Properties[key] = value
 		}
 	}
+	// Retention feedback was added after the frozen ingest contract.
+	if name == "MemberRecording" || name == "AdminRecording" {
+		flag := copy.Properties["permanentRetention"]
+		if flag == nil || flag.Value == nil || !flag.Value.Type.Is("boolean") || !slices.Contains(copy.Required, "permanentRetention") {
+			t.Fatalf("missing retention feedback: %s", name)
+		}
+		delete(copy.Properties, "permanentRetention")
+		copy.Required = slices.DeleteFunc(slices.Clone(copy.Required), func(key string) bool { return key == "permanentRetention" })
+	}
 	return &openapi3.SchemaRef{Value: &copy}
 }

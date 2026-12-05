@@ -43,7 +43,7 @@ func (c *Client) GetReadyRecordingPackages(ctx context.Context, items []Recordin
 		switch item.Status {
 		case "ready":
 			p := item.Package
-			if p == nil || p.PackageID != item.PackageID || p.SessionID != item.PackageID || p.RecordingID != item.RecordingID || p.State != "ready" || p.ReadyAt == nil || p.MediaExpiresAt == nil {
+			if p == nil || p.PackageID != item.PackageID || p.SessionID != item.PackageID || p.RecordingID != item.RecordingID || p.State != "ready" || p.ReadyAt == nil || p.MediaCleaned || p.PermanentRetention != (p.MediaExpiresAt == nil) || p.PermanentRetention && (p.RetentionVersion < 1 || p.RetentionRevision < 1 || p.UploadedAt == nil) {
 				return nil, ErrUnavailable
 			}
 		case "not_found", "forbidden":

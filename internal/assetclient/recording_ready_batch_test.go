@@ -96,3 +96,18 @@ func TestReadyBatchClientNeverTurnsWholeRequestFailuresIntoItemDenials(t *testin
 		t.Fatalf("deadline lost: %v", err)
 	}
 }
+
+func TestNewBatchClientReadsLegacyTimedPackage(t *testing.T) {
+	id := strings.Repeat("a", 32)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-HHC-Recording-Retention") != "1" {
+			t.Error("missing capability")
+		}
+		fmt.Fprintf(w, `{"items":[{"recordingId":"recording","packageId":%[1]q,"status":"ready","package":{"recordingId":"recording","packageId":%[1]q,"sessionId":%[1]q,"state":"ready","readyAt":"2026-12-01T09:00:00Z","mediaExpiresAt":"2026-12-31T09:00:00Z"}}]}`, id)
+	}))
+	defer server.Close()
+	items, err := New(server.URL, "hhc-web-api", "").GetReadyRecordingPackages(context.Background(), []RecordingLifecycleBinding{{RecordingID: "recording", PackageID: id}})
+	if err != nil || len(items) != 1 || items[0].Package.PermanentRetention || items[0].Package.MediaExpiresAt == nil {
+		t.Fatal(items, err)
+	}
+}

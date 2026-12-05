@@ -36,16 +36,20 @@ type RecordingRendition struct {
 	SegmentCount    int     `json:"segmentCount"`
 }
 type RecordingPackage struct {
-	PackageID      string                    `json:"packageId"`
-	SessionID      string                    `json:"sessionId"`
-	RecordingID    string                    `json:"recordingId"`
-	State          string                    `json:"state"`
-	SizeBytes      int64                     `json:"sizeBytes"`
-	CreatedAt      time.Time                 `json:"createdAt"`
-	ExpiresAt      time.Time                 `json:"expiresAt"`
-	Inventory      RecordingPackageInventory `json:"inventory"`
-	ReadyAt        *time.Time                `json:"readyAt,omitempty"`
-	MediaExpiresAt *time.Time                `json:"mediaExpiresAt,omitempty"`
+	PermanentRetention bool                      `json:"permanentRetention"`
+	RetentionVersion   int64                     `json:"retentionVersion,omitempty"`
+	UploadedAt         *time.Time                `json:"uploadedAt,omitempty"`
+	RetentionRevision  int64                     `json:"retentionRevision,omitempty"`
+	PackageID          string                    `json:"packageId"`
+	SessionID          string                    `json:"sessionId"`
+	RecordingID        string                    `json:"recordingId"`
+	State              string                    `json:"state"`
+	SizeBytes          int64                     `json:"sizeBytes"`
+	CreatedAt          time.Time                 `json:"createdAt"`
+	ExpiresAt          time.Time                 `json:"expiresAt"`
+	Inventory          RecordingPackageInventory `json:"inventory"`
+	ReadyAt            *time.Time                `json:"readyAt,omitempty"`
+	MediaExpiresAt     *time.Time                `json:"mediaExpiresAt,omitempty"`
 }
 type RecordingPackageAudio struct {
 	Version      string `json:"version"`
@@ -54,6 +58,9 @@ type RecordingPackageAudio struct {
 }
 
 type RecordingPackageStatus struct {
+	MediaCleaned       bool                         `json:"mediaCleaned,omitempty"`
+	PermanentRetention bool                         `json:"permanentRetention"`
+	RetentionVersion   int64                        `json:"retentionVersion,omitempty"`
 	Audio              *RecordingPackageAudio       `json:"audio,omitempty"`
 	ProcessingProgress *RecordingProcessingProgress `json:"processingProgress,omitempty"`
 	PackageID          string                       `json:"packageId"`

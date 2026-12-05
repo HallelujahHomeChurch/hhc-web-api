@@ -290,9 +290,16 @@ func (c *Client) request(ctx context.Context, method, path string, body any, ide
 		return err
 	}
 	request.Header.Set("Accept", "application/json")
+	if path == "/priv/recording-packages/ready-batch" || path == "/priv/recordings/lifecycle" {
+		// Negotiate both discovery projections. Older clients require a finite ready expiry.
+		request.Header.Set("X-HHC-Recording-Retention", "1")
+	}
 	request.Header.Set("X-Internal-Caller-App-Id", c.caller)
 	if provenance, ok := auditclient.ProvenanceFromContext(ctx); ok {
 		request.Header.Set("X-HHC-Actor-ID", provenance.ActorID)
+		if method == http.MethodPut && strings.HasPrefix(path, "/priv/recordings/") && strings.HasSuffix(path, "/retention") {
+			request.Header.Set("X-HHC-Actor-Type", provenance.ActorType)
+		}
 		request.Header.Set("X-HHC-Request-ID", provenance.RequestID)
 	}
 	if body != nil {

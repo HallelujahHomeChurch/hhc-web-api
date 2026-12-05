@@ -300,3 +300,35 @@ func TestPlaybackOnlyExposesExactReadyAudioDerivative(t *testing.T) {
 		})
 	}
 }
+
+func TestPermanentPackagePlaybackStillBoundsAccessCredential(t *testing.T) {
+	const pkg = "0123456789abcdef0123456789abcdef"
+	now := time.Now().UTC().Truncate(time.Second)
+	uploaded := now.Add(-400 * 24 * time.Hour)
+	repo := &packageTestRepo{testRepo{recording: Recording{ID: "rec-a", Title: "Meeting", PackageID: pkg, Status: "published", ReadyAt: &uploaded, UploadedAt: &uploaded, PermanentRetention: true}}}
+	grantExpiry := now.Add(time.Hour)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/grant") {
+			var in struct {
+				RecordingExpiresAt time.Time `json:"recordingExpiresAt"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&in); err != nil || !in.RecordingExpiresAt.Equal(now.Add(time.Hour)) {
+				t.Error("unbounded playback grant request", in)
+			}
+			_ = json.NewEncoder(w).Encode(assetclient.RecordingGrant{ExchangeCredential: "credential", ExpiresAt: grantExpiry})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(assetclient.RecordingPackageStatus{RecordingID: "rec-a", PackageID: pkg, SessionID: pkg, State: "ready", ReadyAt: &uploaded, UploadedAt: &uploaded, RetentionRevision: 1, RetentionVersion: 1, PermanentRetention: true})
+	}))
+	defer server.Close()
+	svc := NewService(repo, "https://media.example.test", make([]byte, 32), func() time.Time { return now }).WithPackages(assetclient.New(server.URL, "hhc-web-api", ""))
+	res, err := svc.Playback(context.Background(), "rec-a", "scope-a", pkg, "member-a")
+	if err != nil || res.ExchangeCredential == "" {
+		t.Fatal(err)
+	}
+	grantExpiry = now.Add(time.Hour + time.Minute)
+	res, err = svc.Playback(context.Background(), "rec-a", "scope-a", pkg, "member-a")
+	if err == nil || res.ExchangeCredential != "" {
+		t.Fatal("long-lived grant returned")
+	}
+}

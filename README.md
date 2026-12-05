@@ -1496,3 +1496,27 @@ the stream. Messages are accepted while the announced broadcast is live or
 ending and chat is enabled. Account cleanup removes member messages, mutes and
 operator-linked local chat audit entries. Official church posts retain their content
 and stream positions with both operator and request idempotency identifiers cleared.
+
+## Per-recording retention
+
+Staff and the recording uploader can PATCH the existing admin recording endpoint
+with only `permanentRetention` and the current `If-Match` version. Published
+recordings additionally require publish scope. The same recording ID controls an
+upload, broadcast, and its completed archive. Asset verifies media bindings,
+serializes retention changes with cleanup, and audits the acting principal.
+Set the flag before uploading to protect a new recording. Clearing it starts the
+current global retention period again. An already-cleaned recording cannot be
+restored.
+
+CMS projects Asset's permanent flag, effective expiry, and owner version. A
+permanent ready recording has a null media expiry. Playback authorization,
+publication, capture/upload sessions, and short-lived credentials retain their
+own checks. Admin recording and broadcast lists refresh recording-wide cleanup
+receipts and apply the SQL exclusion before the page limit. Failed processing
+and elapsed deadlines alone leave the row available to staff. Apply the Asset
+retention contract before releasing this consumer. The ready-batch and lifecycle clients
+negotiate their extended responses with `X-HHC-Recording-Retention: 1`. They also accept the older finite
+package shape. Enable retention writes once the compatible revisions serve
+traffic. During a CMS rollback, Asset must retain the negotiated contract.
+Old CMS revisions can continue listing ordinary recordings while Asset
+withholds incompatible override projections from their ready lists.
