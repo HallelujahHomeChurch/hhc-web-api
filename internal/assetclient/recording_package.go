@@ -54,6 +54,8 @@ type RecordingPackageAudio struct {
 }
 
 type RecordingPackageStatus struct {
+	PermanentRetention bool                         `json:"permanentRetention"`
+	RetentionVersion   int64                        `json:"retentionVersion,omitempty"`
 	Audio              *RecordingPackageAudio       `json:"audio,omitempty"`
 	ProcessingProgress *RecordingProcessingProgress `json:"processingProgress,omitempty"`
 	PackageID          string                       `json:"packageId"`

@@ -41,7 +41,7 @@ func (r *RecordingRepository) RecordPackageReady(ctx context.Context, id, packag
 	if !packageIDPattern.MatchString(packageID) || at.IsZero() {
 		return recordings.Recording{}, recordings.ErrInvalid
 	}
-	result, err := r.db.ExecContext(ctx, `UPDATE hhc_web.member_recording SET uploaded_at=$3,expires_at=$3::timestamptz+interval '720 hours'
+	result, err := r.db.ExecContext(ctx, `UPDATE hhc_web.member_recording SET uploaded_at=$3,expires_at=CASE WHEN NOT permanent_retention THEN $3::timestamptz+interval '720 hours' END
  WHERE id::text=$1 AND deleted_at IS NULL AND package_id=$2 AND (uploaded_at IS NULL OR uploaded_at=$3)`, id, packageID, at.UTC())
 	if err != nil {
 		return recordings.Recording{}, err

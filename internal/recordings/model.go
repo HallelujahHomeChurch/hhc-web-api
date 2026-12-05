@@ -66,6 +66,8 @@ type Recording struct {
 	Title                 string                                   `json:"title"`
 	Description           string                                   `json:"description,omitempty"`
 	UploadedAt            *time.Time                               `json:"uploadedAt"`
+	PermanentRetention    bool                                     `json:"permanentRetention"`
+	RetentionVersion      int64                                    `json:"-"`
 	ExpiresAt             *time.Time                               `json:"expiresAt"`
 	DraftExpiresAt        time.Time                                `json:"-"`
 	Featured              bool                                     `json:"featured"`
@@ -89,12 +91,15 @@ func ValidDescription(value string) bool {
 }
 
 func (r Recording) Visible(now time.Time) bool {
-	return !r.MediaTerminal && r.Status == "published" && !r.Hidden && (r.PackageID != "" && r.ReadyAt != nil) && r.UploadedAt != nil && r.ExpiresAt != nil && now.Before(*r.ExpiresAt)
+	return !r.MediaTerminal && r.Status == "published" && !r.Hidden && (r.PackageID != "" && r.ReadyAt != nil) && r.UploadedAt != nil && (r.PermanentRetention || r.ExpiresAt != nil && now.Before(*r.ExpiresAt))
 }
 
 func (r Recording) Expired(now time.Time) bool {
 	if r.MediaTerminal {
 		return true
+	}
+	if r.PermanentRetention && r.UploadedAt != nil {
+		return false
 	}
 	if r.ExpiresAt != nil {
 		return !now.Before(*r.ExpiresAt)

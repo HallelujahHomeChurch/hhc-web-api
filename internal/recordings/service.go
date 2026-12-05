@@ -60,7 +60,7 @@ func (s *Service) AdminList(ctx context.Context, origin string) ([]Recording, er
 	if err := s.syncLifecycle(ctx); err != nil {
 		return nil, err
 	}
-	return s.repo.ListAdmin(ctx, origin)
+	return refreshedAdminPage(ctx, s, func() ([]Recording, error) { return s.repo.ListAdmin(ctx, origin) }, func(v Recording) string { return v.ID })
 }
 func (s *Service) NotificationAvailable(ctx context.Context, id string) (bool, error) {
 	value, err := s.repo.Get(ctx, id)
@@ -122,6 +122,11 @@ func (s *Service) Get(ctx context.Context, id string) (Recording, error) {
 	bound, err := s.repo.Get(ctx, id)
 	if err != nil {
 		return Recording{}, err
+	}
+	if bound.PackageID == "" {
+		if _, err := s.refreshRetentionStates(ctx, []string{id}); err != nil {
+			return Recording{}, err
+		}
 	}
 	var sources []assetclient.RecordingSourceLifecycleBinding
 	if bound.SourceID != "" && bound.PackageID == "" && !bound.MediaTerminal {

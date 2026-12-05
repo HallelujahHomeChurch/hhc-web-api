@@ -70,10 +70,13 @@ func validateLifecycleSnapshot(v assetclient.RecordingLifecycleSnapshot, binding
 		switch p.State {
 		case "uploading", "freezing", "validating", "failed", "expired":
 		case "ready":
-			if p.UploadedAt == nil || p.ReadyAt == nil || p.MediaExpiresAt == nil || p.UploadedAt.IsZero() || p.UploadedAt.After(*p.ReadyAt) || p.ReadyAt.After(now) {
+			if p.UploadedAt == nil || p.ReadyAt == nil || p.PermanentRetention != (p.MediaExpiresAt == nil) || p.PermanentRetention && p.RetentionVersion < 1 || p.UploadedAt.IsZero() || p.UploadedAt.After(*p.ReadyAt) || p.ReadyAt.After(now) {
 				return ErrConflict
 			}
-			if v.Policy.ActivatedAt != nil && (!p.MediaExpiresAt.Equal(p.UploadedAt.Add(time.Duration(v.Policy.RetentionDays)*24*time.Hour)) || p.RetentionRevision != v.Policy.Revision) {
+			if !p.PermanentRetention && (!p.MediaExpiresAt.After(*p.UploadedAt) || p.MediaExpiresAt.After(now.Add(time.Duration(v.Policy.RetentionDays)*24*time.Hour)) && v.Policy.ActivatedAt != nil) {
+				return ErrConflict
+			}
+			if v.Policy.ActivatedAt != nil && (!p.PermanentRetention && p.RetentionVersion == 0 && !p.MediaExpiresAt.Equal(p.UploadedAt.Add(time.Duration(v.Policy.RetentionDays)*24*time.Hour)) || p.RetentionRevision != v.Policy.Revision) {
 				return ErrConflict
 			}
 		default:
@@ -123,4 +126,63 @@ func (s *Service) UpdateRetentionPolicy(ctx context.Context, in assetclient.Upda
 	}
 	// Asset commits the configuration, immutable receipt and audit atomically.
 	return s.packages.UpdateRecordingRetentionPolicy(ctx, in, key)
+}
+
+type RetentionWriter func(context.Context, string, assetclient.SetRecordingRetentionInput) (assetclient.RecordingRetentionState, error)
+
+func (s *Service) SetPermanentRetention(ctx context.Context, id string, expected int64, permanent bool, actor string, canPublish bool) (Recording, error) {
+	repo, ok := s.repo.(interface {
+		SetPermanentRetention(context.Context, string, int64, bool, string, bool, time.Time, RetentionWriter) (Recording, error)
+	})
+	if !ok || s.packages == nil {
+		return Recording{}, assetclient.ErrUnavailable
+	}
+	return repo.SetPermanentRetention(ctx, id, expected, permanent, actor, canPublish, s.now(), s.packages.SetRecordingRetention)
+}
+
+// Requery the same SQL page after confirmed removals, including its lookahead
+// row. Only previously unseen IDs need an owner read on subsequent passes.
+func refreshedAdminPage[T any](ctx context.Context, s *Service, list func() ([]T, error), idOf func(T) string) ([]T, error) {
+	seen := map[string]bool{}
+	for {
+		items, err := list()
+		if err != nil {
+			return nil, err
+		}
+		ids := make([]string, 0, len(items))
+		for _, item := range items {
+			id := idOf(item)
+			if !seen[id] {
+				ids = append(ids, id)
+				seen[id] = true
+			}
+		}
+		changed, err := s.refreshRetentionStates(ctx, ids)
+		if err != nil {
+			return nil, err
+		}
+		if !changed {
+			return items, nil
+		}
+	}
+}
+
+func (s *Service) refreshRetentionStates(ctx context.Context, ids []string) (bool, error) {
+	repo, ok := s.repo.(interface {
+		ApplyRecordingRetentionStates(context.Context, []assetclient.RecordingRetentionState) (bool, error)
+	})
+	if !ok || len(ids) == 0 {
+		return false, nil
+	}
+	if s.packages == nil {
+		return false, assetclient.ErrUnavailable
+	}
+	v, err := s.packages.RecordingRetentionStates(ctx, ids)
+	if err != nil {
+		return false, err
+	}
+	if len(v.RecordingItems) == 0 {
+		return false, nil
+	}
+	return repo.ApplyRecordingRetentionStates(ctx, v.RecordingItems)
 }

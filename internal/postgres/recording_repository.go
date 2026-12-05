@@ -71,11 +71,11 @@ func (r *RecordingRepository) enqueueAudit(ctx context.Context, tx *sql.Tx, acti
 const recordedBroadcastStart = `(b.payload_json->>'StartedAt')::timestamptz`
 const retainedBroadcastStart = `(SELECT min(s.observed_at) FROM hhc_web.member_recording_broadcast_signal s WHERE s.recording_id=member_recording.id AND s.phase='live' AND EXISTS(SELECT 1 FROM hhc_web.member_recording_broadcast_signal earlier WHERE earlier.recording_id=s.recording_id AND earlier.id<s.id AND earlier.phase IN ('draft','scheduled','preview','start_pending')))`
 
-const recordingColumns = `id::text,title_override,uploaded_at,expires_at,draft_expires_at,featured,hidden,status,COALESCE(primary_asset_version_id,''),version,COALESCE(package_id,''),COALESCE(ready_at,CASE WHEN package_id IS NOT NULL THEN uploaded_at END),COALESCE(source_id,''),COALESCE(selected_cover_id,''),media_terminal,description,is_broadcast,CASE WHEN is_broadcast THEN COALESCE((SELECT ` + recordedBroadcastStart + ` FROM hhc_web.member_recording_broadcast b WHERE b.recording_id=member_recording.id),` + retainedBroadcastStart + `) END,COALESCE((SELECT public_id FROM hhc_web.member_recording_public_id p WHERE p.recording_id=member_recording.id),'')`
+const recordingColumns = `id::text,title_override,uploaded_at,expires_at,draft_expires_at,featured,hidden,status,COALESCE(primary_asset_version_id,''),version,COALESCE(package_id,''),COALESCE(ready_at,CASE WHEN package_id IS NOT NULL THEN uploaded_at END),COALESCE(source_id,''),COALESCE(selected_cover_id,''),media_terminal,description,is_broadcast,CASE WHEN is_broadcast THEN COALESCE((SELECT ` + recordedBroadcastStart + ` FROM hhc_web.member_recording_broadcast b WHERE b.recording_id=member_recording.id),` + retainedBroadcastStart + `) END,COALESCE((SELECT public_id FROM hhc_web.member_recording_public_id p WHERE p.recording_id=member_recording.id),''),permanent_retention,retention_version`
 
 func scanRecording(row *sql.Row) (recordings.Recording, error) {
 	var v recordings.Recording
-	err := row.Scan(&v.ID, &v.Title, &v.UploadedAt, &v.ExpiresAt, &v.DraftExpiresAt, &v.Featured, &v.Hidden, &v.Status, &v.PrimaryAssetVersionID, &v.Version, &v.PackageID, &v.ReadyAt, &v.SourceID, &v.SelectedCoverID, &v.MediaTerminal, &v.Description, &v.Broadcast, &v.BroadcastStartedAt, &v.PublicID)
+	err := row.Scan(&v.ID, &v.Title, &v.UploadedAt, &v.ExpiresAt, &v.DraftExpiresAt, &v.Featured, &v.Hidden, &v.Status, &v.PrimaryAssetVersionID, &v.Version, &v.PackageID, &v.ReadyAt, &v.SourceID, &v.SelectedCoverID, &v.MediaTerminal, &v.Description, &v.Broadcast, &v.BroadcastStartedAt, &v.PublicID, &v.PermanentRetention, &v.RetentionVersion)
 	if errors.Is(err, sql.ErrNoRows) {
 		return v, recordings.ErrNotFound
 	}
@@ -157,7 +157,7 @@ func (r *RecordingRepository) queryRecordings(ctx context.Context, query string,
 	values := make([]recordings.Recording, 0)
 	for rows.Next() {
 		var v recordings.Recording
-		if err := rows.Scan(&v.ID, &v.Title, &v.UploadedAt, &v.ExpiresAt, &v.DraftExpiresAt, &v.Featured, &v.Hidden, &v.Status, &v.PrimaryAssetVersionID, &v.Version, &v.PackageID, &v.ReadyAt, &v.SourceID, &v.SelectedCoverID, &v.MediaTerminal, &v.Description, &v.Broadcast, &v.BroadcastStartedAt, &v.PublicID); err != nil {
+		if err := rows.Scan(&v.ID, &v.Title, &v.UploadedAt, &v.ExpiresAt, &v.DraftExpiresAt, &v.Featured, &v.Hidden, &v.Status, &v.PrimaryAssetVersionID, &v.Version, &v.PackageID, &v.ReadyAt, &v.SourceID, &v.SelectedCoverID, &v.MediaTerminal, &v.Description, &v.Broadcast, &v.BroadcastStartedAt, &v.PublicID, &v.PermanentRetention, &v.RetentionVersion); err != nil {
 			return nil, err
 		}
 		values = append(values, v)
@@ -168,17 +168,17 @@ func (r *RecordingRepository) ListAdmin(ctx context.Context, origin string) ([]r
 	if origin != "" && origin != "upload" && origin != "live" {
 		return nil, recordings.ErrInvalid
 	}
-	return r.list(ctx, `WHERE deleted_at IS NULL AND ($1='' OR is_broadcast=($1='live')) AND ($1<>'live' OR EXISTS(SELECT 1 FROM hhc_web.member_recording_broadcast b WHERE b.recording_id=member_recording.id AND b.payload_json->'View'->>'phase' IN ('processing','archived'))) ORDER BY created_at DESC,id DESC LIMIT 500`, origin)
+	return r.list(ctx, `WHERE deleted_at IS NULL AND NOT media_cleaned AND ($1='' OR is_broadcast=($1='live')) AND ($1<>'live' OR EXISTS(SELECT 1 FROM hhc_web.member_recording_broadcast b WHERE b.recording_id=member_recording.id AND b.payload_json->'View'->>'phase' IN ('processing','archived'))) ORDER BY created_at DESC,id DESC LIMIT 500`, origin)
 }
 func (r *RecordingRepository) ListVisible(ctx context.Context, now time.Time) ([]recordings.Recording, error) {
-	return r.list(ctx, `WHERE deleted_at IS NULL AND NOT media_terminal AND status='published' AND hidden=false AND package_id IS NOT NULL AND uploaded_at IS NOT NULL AND expires_at>$1 ORDER BY uploaded_at DESC,id DESC LIMIT 500`, now)
+	return r.list(ctx, `WHERE deleted_at IS NULL AND NOT media_terminal AND status='published' AND hidden=false AND package_id IS NOT NULL AND uploaded_at IS NOT NULL AND (permanent_retention OR expires_at>$1) ORDER BY uploaded_at DESC,id DESC LIMIT 500`, now)
 }
 func (r *RecordingRepository) ListVisiblePage(ctx context.Context, now time.Time, at *time.Time, id string, limit int, query string) ([]recordings.Recording, error) {
 	var afterID any
 	if id != "" {
 		afterID = id
 	}
-	where := `WHERE deleted_at IS NULL AND NOT media_terminal AND status='published' AND hidden=false AND package_id IS NOT NULL AND uploaded_at IS NOT NULL AND expires_at>$1 AND ($2::timestamptz IS NULL OR (uploaded_at,id)<($2::timestamptz,$3::uuid))`
+	where := `WHERE deleted_at IS NULL AND NOT media_terminal AND status='published' AND hidden=false AND package_id IS NOT NULL AND uploaded_at IS NOT NULL AND (permanent_retention OR expires_at>$1) AND ($2::timestamptz IS NULL OR (uploaded_at,id)<($2::timestamptz,$3::uuid))`
 	args := []any{now, at, afterID, limit}
 	escape := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 	for _, term := range strings.Fields(query) {
@@ -197,19 +197,19 @@ func (r *RecordingRepository) ListPendingCompletions(ctx context.Context) ([]rec
  WHERE id IN(SELECT id FROM picked) RETURNING `+recordingColumns)
 }
 
-const publishRecordingQuery = `UPDATE hhc_web.member_recording SET status='published',hidden=false,version=version+1,updated_by=$3,updated_at=$4,published_at=COALESCE(published_at,$4) WHERE id::text=$1 AND version=$2 AND status='draft' AND uploaded_at IS NOT NULL AND expires_at>$4 AND trim(title_override)<>'' AND package_id IS NOT NULL AND (NOT is_broadcast OR EXISTS(SELECT 1 FROM hhc_web.member_recording_broadcast b WHERE b.recording_id=member_recording.id AND b.payload_json->>'Revoked'='false' AND b.payload_json->>'RangePending'='false' AND b.payload_json->'Projection'->>'state'='ready' AND b.payload_json->'View'->'boundaries'->>'endSequenceExclusive' IS NOT NULL))`
+const publishRecordingQuery = `UPDATE hhc_web.member_recording SET status='published',hidden=false,version=version+1,updated_by=$3,updated_at=$4,published_at=COALESCE(published_at,$4) WHERE id::text=$1 AND version=$2 AND status='draft' AND uploaded_at IS NOT NULL AND (permanent_retention OR expires_at>$4) AND trim(title_override)<>'' AND package_id IS NOT NULL AND (NOT is_broadcast OR EXISTS(SELECT 1 FROM hhc_web.member_recording_broadcast b WHERE b.recording_id=member_recording.id AND b.payload_json->>'Revoked'='false' AND b.payload_json->>'RangePending'='false' AND b.payload_json->'Projection'->>'state'='ready' AND b.payload_json->'View'->'boundaries'->>'endSequenceExclusive' IS NOT NULL))`
 
 func (r *RecordingRepository) Publish(ctx context.Context, id string, expected int64, actor string, now time.Time) (recordings.Recording, error) {
 	return r.mutate(ctx, id, expected, actor, now, "cms.recording.publish", publishRecordingQuery, actor, now)
 }
 func (r *RecordingRepository) Unpublish(ctx context.Context, id string, expected int64, actor string, now time.Time) (recordings.Recording, error) {
-	return r.mutate(ctx, id, expected, actor, now, "cms.recording.unpublish", `UPDATE hhc_web.member_recording SET status='draft',hidden=false,version=version+1,updated_by=$3,updated_at=$4 WHERE id::text=$1 AND version=$2 AND (status='published' AND expires_at>$4 OR status='draft' AND EXISTS(SELECT 1 FROM hhc_web.member_recording_capture c WHERE c.recording_id=member_recording.id AND (c.active OR c.payload_json->'Status'->>'autoPublish'='pending')))`, actor, now)
+	return r.mutate(ctx, id, expected, actor, now, "cms.recording.unpublish", `UPDATE hhc_web.member_recording SET status='draft',hidden=false,version=version+1,updated_by=$3,updated_at=$4 WHERE id::text=$1 AND version=$2 AND (status='published' AND (permanent_retention OR expires_at>$4) OR status='draft' AND EXISTS(SELECT 1 FROM hhc_web.member_recording_capture c WHERE c.recording_id=member_recording.id AND (c.active OR c.payload_json->'Status'->>'autoPublish'='pending')))`, actor, now)
 }
 func (r *RecordingRepository) UpdateTitle(ctx context.Context, id string, expected int64, title, actor string, now time.Time, canPublish bool, description *string) (recordings.Recording, error) {
 	if !recordings.ValidTitle(title) || (description != nil && !recordings.ValidDescription(*description)) {
 		return recordings.Recording{}, recordings.ErrInvalid
 	}
-	return r.mutate(ctx, id, expected, actor, now, "cms.recording.title.update", `UPDATE hhc_web.member_recording SET title_override=$3,description=COALESCE($7,description),version=version+1,updated_by=$4,updated_at=$5 WHERE id::text=$1 AND version=$2 AND (expires_at>$5 OR expires_at IS NULL AND (is_broadcast OR draft_expires_at>$5)) AND (status='draft' OR $6)`, title, actor, now, canPublish, description)
+	return r.mutate(ctx, id, expected, actor, now, "cms.recording.title.update", `UPDATE hhc_web.member_recording SET title_override=$3,description=COALESCE($7,description),version=version+1,updated_by=$4,updated_at=$5 WHERE id::text=$1 AND version=$2 AND (permanent_retention AND uploaded_at IS NOT NULL OR expires_at>$5 OR expires_at IS NULL AND (is_broadcast OR draft_expires_at>$5)) AND (status='draft' OR $6)`, title, actor, now, canPublish, description)
 }
 func (r *RecordingRepository) SetExposure(ctx context.Context, id string, expected int64, featured, hidden bool, actor string, now time.Time) (recordings.Recording, error) {
 	return r.mutate(ctx, id, expected, actor, now, "cms.recording.exposure.update", `UPDATE hhc_web.member_recording SET featured=$3,hidden=$4,version=version+1,updated_by=$5,updated_at=$6 WHERE id::text=$1 AND version=$2 AND COALESCE(expires_at,draft_expires_at)>$6 AND (status='published' OR NOT $4)`, featured, hidden, actor, now)
@@ -320,7 +320,7 @@ func (r *RecordingRepository) ListExpired(ctx context.Context, now time.Time) ([
 	return ids, rows.Err()
 }
 func (r *RecordingRepository) Expire(ctx context.Context, id string, now time.Time) error {
-	result, err := r.db.ExecContext(ctx, `UPDATE hhc_web.member_recording SET status='draft',hidden=false,updated_at=$2,version=version+CASE WHEN status<>'draft' OR hidden THEN 1 ELSE 0 END WHERE id::text=$1 AND deleted_at IS NULL AND (expires_at<=$2 OR expires_at IS NULL AND NOT is_broadcast AND draft_expires_at<=$2)`, id, now)
+	result, err := r.db.ExecContext(ctx, `UPDATE hhc_web.member_recording SET status='draft',hidden=false,updated_at=$2,version=version+CASE WHEN status<>'draft' OR hidden THEN 1 ELSE 0 END WHERE id::text=$1 AND deleted_at IS NULL AND (expires_at<=$2 OR uploaded_at IS NULL AND expires_at IS NULL AND NOT is_broadcast AND draft_expires_at<=$2)`, id, now)
 	if err != nil {
 		return err
 	}

@@ -24,8 +24,7 @@ func (r *RecordingRepository) GetCardProgress(ctx context.Context, user string, 
    LEFT JOIN hhc_web.member_recording_broadcast b ON b.recording_id=r.id
    WHERE r.id=ANY($2::uuid[])
    AND r.deleted_at IS NULL AND NOT r.hidden AND NOT r.media_terminal AND r.status='published'
-   AND r.package_id IS NOT NULL AND r.ready_at IS NOT NULL AND r.uploaded_at IS NOT NULL AND r.expires_at IS NOT NULL
-   AND r.expires_at>GREATEST($3,statement_timestamp())`, user, ids, now)
+   AND r.package_id IS NOT NULL AND r.ready_at IS NOT NULL AND r.uploaded_at IS NOT NULL AND (r.permanent_retention OR r.expires_at>GREATEST($3,statement_timestamp()))`, user, ids, now)
 		if err != nil {
 			return err
 		}

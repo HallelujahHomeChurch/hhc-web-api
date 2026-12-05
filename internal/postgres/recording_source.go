@@ -34,7 +34,7 @@ func (r *RecordingRepository) RecordSourceReady(ctx context.Context, id, source,
 	if !packageIDPattern.MatchString(source) || !packageIDPattern.MatchString(pkg) || at.IsZero() {
 		return recordings.Recording{}, recordings.ErrInvalid
 	}
-	result, err := r.db.ExecContext(ctx, `UPDATE hhc_web.member_recording SET package_id=$3,uploaded_at=$4,expires_at=$4::timestamptz+interval '720 hours' WHERE id::text=$1 AND deleted_at IS NULL AND source_id=$2 AND NOT EXISTS(SELECT 1 FROM hhc_web.member_recording_capture c WHERE c.recording_id=member_recording.id) AND primary_asset_version_id IS NULL AND (package_id IS NULL OR package_id=$3) AND (uploaded_at IS NULL OR uploaded_at=$4)`, id, source, pkg, at.UTC())
+	result, err := r.db.ExecContext(ctx, `UPDATE hhc_web.member_recording SET package_id=$3,uploaded_at=$4,expires_at=CASE WHEN NOT permanent_retention THEN $4::timestamptz+interval '720 hours' END WHERE id::text=$1 AND deleted_at IS NULL AND source_id=$2 AND NOT EXISTS(SELECT 1 FROM hhc_web.member_recording_capture c WHERE c.recording_id=member_recording.id) AND primary_asset_version_id IS NULL AND (package_id IS NULL OR package_id=$3) AND (uploaded_at IS NULL OR uploaded_at=$4)`, id, source, pkg, at.UTC())
 	if err != nil {
 		return recordings.Recording{}, recordingConflict(err)
 	}

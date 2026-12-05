@@ -5403,7 +5403,7 @@ paths:
         '404': { $ref: '#/components/responses/Error' }
     patch:
       operationId: updateAdminRecordingTitle
-      summary: Update recording title and optional plain-text description
+      summary: Update recording metadata or permanent retention
       tags: [Admin]
       x-hhc-visibility: admin
       x-hhc-callers: [api-gateway]
@@ -5418,8 +5418,13 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [title]
+              oneOf:
+                - required: [title]
+                  not: {required: [permanentRetention]}
+                - required: [permanentRetention]
+                  maxProperties: 1
               properties:
+                permanentRetention: {type: boolean, description: Applies to uploads and broadcast archives. Clearing starts the current global retention period from the change.}
                 title: { type: string, minLength: 1, maxLength: 180 }
                 description: {$ref: '#/components/schemas/RecordingDescription'}
       responses:
@@ -15380,6 +15385,8 @@ components:
         audio: {$ref: '#/components/schemas/RecordingAudioDerivative'}
         processingProgress: {$ref: '#/components/schemas/RecordingProcessingProgress'}
         uploadedAt: {type: string, format: date-time, description: Immutable accepted upload completion time.}
+        permanentRetention: {type: boolean}
+        retentionVersion: {type: integer, format: int64, minimum: 0}
         retentionRevision: {type: integer, format: int64, minimum: 1}
         packageId: { type: string }
         sessionId: { type: string }
@@ -15599,8 +15606,9 @@ components:
     MemberRecording:
       type: object
       additionalProperties: false
-      required: [id, title, uploadedAt, expiresAt, featured, hidden, status, version]
+      required: [id, title, uploadedAt, expiresAt, permanentRetention, featured, hidden, status, version]
       properties:
+        permanentRetention: {type: boolean}
         id: { type: string, format: uuid }
         publicId: { type: string, pattern: '^[A-Za-z0-9_-]{11}$', description: Stable case-sensitive public locator; absent until historical backfill completes. }
         selectedCoverId: { type: string, pattern: '^[A-Za-z0-9-]{1,128}$', description: Optional explicit CMS selection. An absent value may use default auto cover; member clients may lazily request the current cover endpoint. }
@@ -15648,8 +15656,9 @@ components:
     AdminRecording:
       type: object
       additionalProperties: false
-      required: [id, title, uploadedAt, expiresAt, featured, hidden, status, version]
+      required: [id, title, uploadedAt, expiresAt, permanentRetention, featured, hidden, status, version]
       properties:
+        permanentRetention: {type: boolean}
         id: {$ref: '#/components/schemas/MemberRecording/properties/id'}
         publicId: {$ref: '#/components/schemas/MemberRecording/properties/publicId'}
         title: {$ref: '#/components/schemas/MemberRecording/properties/title'}

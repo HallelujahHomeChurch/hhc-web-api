@@ -2,7 +2,13 @@ package postgres
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"github.com/HallelujahHomeChurch/hhc-web-api/internal/auditclient"
+	"github.com/google/uuid"
+	"net/http"
+	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -297,5 +303,155 @@ func TestRecordingLifecycleUnchangedSnapshotDoesNotNeedWriteAdmission(t *testing
 				t.Fatalf("cancellation lost: %v", err)
 			}
 		})
+	}
+}
+
+func TestPermanentRecordingRetentionFencesStaleProjectionsAndPhysicalCleanup(t *testing.T) {
+	db := accessDB(t)
+	ctx := context.Background()
+	repo := NewRecordingRepository(db)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	actor := platform.NewID()
+	r, err := repo.Create(ctx, "permanent", actor, platform.NewID(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recordingCleanup(t, db, r.ID)
+	ownerCalls := 0
+	owner := func(_ context.Context, id string, in assetclient.SetRecordingRetentionInput) (assetclient.RecordingRetentionState, error) {
+		ownerCalls++
+		return assetclient.RecordingRetentionState{RecordingID: id, PermanentRetention: &in.PermanentRetention, RetentionVersion: 1}, nil
+	}
+	r, err = repo.SetPermanentRetention(ctx, r.ID, r.Version, true, actor, false, now, owner)
+	if err != nil || !r.PermanentRetention || r.Version != 2 {
+		t.Fatalf("preupload: %+v %v", r, err)
+	}
+	pkg := "0123456789abcdefb123456789abcdef"
+	if err = repo.AddPackage(ctx, r.ID, pkg, now); err != nil {
+		t.Fatal(err)
+	}
+	uploaded := now.Add(-400 * 24 * time.Hour)
+	ready := uploaded.Add(time.Hour)
+	status := assetclient.RecordingPackageStatus{RecordingID: r.ID, PackageID: pkg, State: "ready", UploadedAt: &uploaded, ReadyAt: &ready, PermanentRetention: true, RetentionVersion: 1, RetentionRevision: 1}
+	if err = repo.ApplyLifecycle(ctx, assetclient.RecordingLifecycleSnapshot{Items: []assetclient.RecordingPackageStatus{status}}); err != nil {
+		t.Fatal(err)
+	}
+	r, err = repo.Publish(ctx, r.ID, r.Version, actor, now)
+	if err != nil || !r.Visible(now) || r.ExpiresAt != nil {
+		t.Fatalf("published: %+v %v", r, err)
+	}
+	_, err = repo.SetPermanentRetention(ctx, r.ID, r.Version, false, actor, false, now, owner)
+	if !errors.Is(err, recordings.ErrForbidden) {
+		t.Fatal(err)
+	}
+	_, err = repo.SetPermanentRetention(ctx, r.ID, r.Version-1, false, actor, true, now, owner)
+	if !errors.Is(err, recordings.ErrPrecondition) || ownerCalls != 1 {
+		t.Fatal(err, ownerCalls)
+	}
+	expiry := uploaded.Add(30 * 24 * time.Hour)
+	status.PermanentRetention = false
+	status.RetentionVersion = 0
+	status.MediaExpiresAt = &expiry
+	status.State = "expired"
+	if err = repo.ApplyLifecycle(ctx, assetclient.RecordingLifecycleSnapshot{Items: []assetclient.RecordingPackageStatus{status}}); err != nil {
+		t.Fatal(err)
+	}
+	r, err = repo.Get(ctx, r.ID)
+	if err != nil || !r.Visible(now) {
+		t.Fatalf("stale expiry: %+v %v", r, err)
+	}
+	expiry = now.Add(30 * 24 * time.Hour)
+	r, err = repo.SetPermanentRetention(ctx, r.ID, r.Version, false, actor, true, now, func(_ context.Context, id string, in assetclient.SetRecordingRetentionInput) (assetclient.RecordingRetentionState, error) {
+		if in.ExpectedRetentionVersion != 1 || in.PackageID != pkg {
+			t.Fatalf("unfenced release: %+v", in)
+		}
+		return assetclient.RecordingRetentionState{RecordingID: id, PermanentRetention: &in.PermanentRetention, MediaExpiresAt: &expiry, RetentionRevision: 1, RetentionVersion: 2}, nil
+	})
+	if err != nil || r.PermanentRetention || r.ExpiresAt == nil || !r.ExpiresAt.Equal(expiry) {
+		t.Fatalf("restored timed: %+v %v", r, err)
+	}
+	if _, err = db.Exec(`UPDATE hhc_web.member_recording SET media_terminal=true WHERE id=$1`, r.ID); err != nil {
+		t.Fatal(err)
+	}
+	listed := func() bool {
+		items, err := repo.ListAdmin(ctx, "upload")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, item := range items {
+			if item.ID == r.ID {
+				return true
+			}
+		}
+		return false
+	}
+	if !listed() {
+		t.Fatal("terminal but pending cleanup hidden")
+	}
+	timed := false
+	changed, err := repo.ApplyRecordingRetentionStates(ctx, []assetclient.RecordingRetentionState{{RecordingID: r.ID, PermanentRetention: &timed, RetentionVersion: 2, MediaCleaned: true}})
+	if err != nil || !changed || listed() {
+		t.Fatalf("cleaned still listed: %v %v", changed, err)
+	}
+}
+
+func TestAdminBroadcastPageRefillsAfterAssetCleanup(t *testing.T) {
+	repo, b, ctx, now := broadcastFixture(t)
+	provenance, _ := auditclient.ProvenanceFromContext(ctx)
+	second, err := repo.CreateBroadcast(ctx, recordings.BroadcastCreateInput{OperationKey: platform.NewID(), Title: "Other broadcast"}, provenance.ActorID, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recordingCleanup(t, repo.db, second.View.RecordingID)
+	ids := []string{b.View.RecordingID, second.View.RecordingID}
+	slices.Sort(ids)
+	for _, id := range ids {
+		if _, err := repo.db.ExecContext(ctx, `UPDATE hhc_web.member_recording_broadcast SET payload_json=jsonb_set(payload_json,'{View,phase}','"archived"') WHERE recording_id=$1`, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	owner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			RecordingIDs []string `json:"recordingIds"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			t.Error(err)
+		}
+		timed := false
+		v := assetclient.RecordingLifecycleSnapshot{Policy: assetclient.RecordingRetentionPolicy{Revision: 1, RetentionDays: 30}}
+		for _, id := range in.RecordingIDs {
+			v.RecordingItems = append(v.RecordingItems, assetclient.RecordingRetentionState{RecordingID: id, PermanentRetention: &timed, MediaCleaned: id == ids[0]})
+		}
+		_ = json.NewEncoder(w).Encode(v)
+	}))
+	defer owner.Close()
+	service := recordings.NewService(repo, "", nil, time.Now).WithPackages(assetclient.New(owner.URL, "hhc-web-api", ""))
+	// Start immediately before the first fixture even if the test database has other records.
+	before := uuid.MustParse(ids[0])
+	for i := len(before) - 1; i >= 0; i-- {
+		before[i]--
+		if before[i] != 255 {
+			break
+		}
+	}
+	page, _, err := service.ListBroadcasts(ctx, before.String(), 1)
+	if err != nil || len(page) != 1 || page[0].RecordingID == ids[0] {
+		t.Fatalf("page lost next item: %+v %v", page, err)
+	}
+	items, err := repo.ListAdmin(ctx, "live")
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, item := range items {
+		if item.ID == ids[0] {
+			t.Fatal("cleaned broadcast in recording library")
+		}
+		if item.ID == ids[1] {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("retained broadcast missing from recording library")
 	}
 }

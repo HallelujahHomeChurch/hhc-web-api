@@ -293,6 +293,9 @@ func (c *Client) request(ctx context.Context, method, path string, body any, ide
 	request.Header.Set("X-Internal-Caller-App-Id", c.caller)
 	if provenance, ok := auditclient.ProvenanceFromContext(ctx); ok {
 		request.Header.Set("X-HHC-Actor-ID", provenance.ActorID)
+		if method == http.MethodPut && strings.HasPrefix(path, "/priv/recordings/") && strings.HasSuffix(path, "/retention") {
+			request.Header.Set("X-HHC-Actor-Type", provenance.ActorType)
+		}
 		request.Header.Set("X-HHC-Request-ID", provenance.RequestID)
 	}
 	if body != nil {

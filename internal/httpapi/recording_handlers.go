@@ -239,13 +239,30 @@ func (h *Handler) adminUpdateRecordingTitle(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	var input struct {
-		Title       *string         `json:"title"`
-		Description json.RawMessage `json:"description"`
+		Title              json.RawMessage `json:"title"`
+		Description        json.RawMessage `json:"description"`
+		PermanentRetention json.RawMessage `json:"permanentRetention"`
 	}
 	if !decodeLimit(w, r, &input, 64<<10) {
 		return
 	}
-	if input.Title == nil {
+	if len(input.PermanentRetention) > 0 {
+		var permanent *bool
+		if input.Title != nil || len(input.Description) > 0 || json.Unmarshal(input.PermanentRetention, &permanent) != nil || permanent == nil {
+			handleRecordingError(w, recordings.ErrInvalid)
+			return
+		}
+		p, _ := r.Context().Value(principalKey{}).(principal)
+		value, err := h.recordings.SetPermanentRetention(r.Context(), r.PathValue("id"), expected, *permanent, actor(r), p.Scopes["cms:recordings:publish"] || p.Scopes["*"])
+		if err != nil {
+			handleRecordingError(w, err)
+			return
+		}
+		writeData(w, http.StatusOK, value, nil)
+		return
+	}
+	var title *string
+	if json.Unmarshal(input.Title, &title) != nil || title == nil {
 		writeError(w, http.StatusBadRequest, "invalid_recording", "Supply one recording change.")
 		return
 	}
@@ -267,7 +284,7 @@ func (h *Handler) adminUpdateRecordingTitle(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusForbidden, "forbidden", "Publishing capability is required to edit published recordings.")
 		return
 	}
-	value, err := h.recordings.UpdateTitle(r.Context(), current.ID, expected, *input.Title, actor(r), canPublish, description)
+	value, err := h.recordings.UpdateTitle(r.Context(), current.ID, expected, *title, actor(r), canPublish, description)
 	if err != nil {
 		handleRecordingError(w, err)
 		return
