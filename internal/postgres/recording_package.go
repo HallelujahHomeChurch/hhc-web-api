@@ -27,7 +27,7 @@ func (r *RecordingRepository) AddPackage(ctx context.Context, id, packageID stri
 	}
 	result, err := tx.ExecContext(ctx, `UPDATE hhc_web.member_recording SET package_id=$2
  WHERE id::text=$1 AND deleted_at IS NULL AND NOT is_broadcast AND NOT EXISTS(SELECT 1 FROM hhc_web.member_recording_capture c WHERE c.recording_id=member_recording.id) AND primary_asset_version_id IS NULL AND source_id IS NULL AND (package_id IS NULL OR package_id=$2)
- AND COALESCE(expires_at,draft_expires_at)>$3`, id, packageID, now)
+ AND (permanent_retention AND uploaded_at IS NOT NULL OR COALESCE(expires_at,draft_expires_at)>$3)`, id, packageID, now)
 	if err != nil {
 		return recordingConflict(err)
 	}

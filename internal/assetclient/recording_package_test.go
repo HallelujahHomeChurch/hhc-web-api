@@ -135,3 +135,14 @@ func TestRecordingPackageClientSanitizesProviderErrorsAndPreservesCapacityCode(t
 		t.Fatalf("leaked provider response: %v", err)
 	}
 }
+
+func TestCreatePackageReplayPreservesReadyPermanentRetention(t *testing.T) {
+	const id = "0123456789abcdef0123456789abcdef"
+	const payload = `{"packageId":"0123456789abcdef0123456789abcdef","sessionId":"0123456789abcdef0123456789abcdef","state":"ready","permanentRetention":true,"retentionVersion":1,"retentionRevision":2,"uploadedAt":"2026-11-04T10:10:00Z","readyAt":"2026-11-04T10:11:00Z"}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(payload)) }))
+	defer server.Close()
+	pkg, err := New(server.URL, "hhc-web-api", "").CreateRecordingPackage(context.Background(), "recording", RecordingPackageInventory{}, "retry-package")
+	if err != nil || pkg.PackageID != id || !pkg.PermanentRetention || pkg.RetentionRevision != 2 || pkg.RetentionVersion != 1 || pkg.UploadedAt == nil || pkg.ReadyAt == nil || pkg.MediaExpiresAt != nil {
+		t.Fatal(pkg, err)
+	}
+}

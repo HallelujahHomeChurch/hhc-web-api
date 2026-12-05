@@ -15376,7 +15376,11 @@ components:
         expiresAt: { type: string, format: date-time, description: Upload session expiry; not the ready media retention deadline. }
         inventory: { $ref: '#/components/schemas/RecordingPackageInventory' }
         readyAt: { type: string, format: date-time }
-        mediaExpiresAt: { type: string, format: date-time, description: First ready time plus thirty days; distinct from upload expiry. }
+        mediaExpiresAt: {type: string, format: date-time, description: Effective media retention deadline. Absent for permanent media.}
+        permanentRetention: {type: boolean}
+        retentionVersion: {type: integer, format: int64, minimum: 0}
+        retentionRevision: {type: integer, format: int64, minimum: 1}
+        uploadedAt: {type: string, format: date-time}
     RecordingPackageStatus:
       type: object
       additionalProperties: false

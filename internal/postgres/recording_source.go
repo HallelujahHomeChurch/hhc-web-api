@@ -20,7 +20,7 @@ func (r *RecordingRepository) AddSource(ctx context.Context, id, source string, 
 	if err = tx.QueryRowContext(ctx, `SELECT id::text FROM hhc_web.member_recording WHERE id::text=$1 FOR UPDATE`, id).Scan(&locked); err != nil {
 		return err
 	}
-	result, err := tx.ExecContext(ctx, `UPDATE hhc_web.member_recording SET source_id=$2 WHERE id::text=$1 AND deleted_at IS NULL AND NOT is_broadcast AND NOT EXISTS(SELECT 1 FROM hhc_web.member_recording_capture c WHERE c.recording_id=member_recording.id) AND primary_asset_version_id IS NULL AND package_id IS NULL AND (source_id IS NULL OR source_id=$2) AND COALESCE(expires_at,draft_expires_at)>$3`, id, source, now)
+	result, err := tx.ExecContext(ctx, `UPDATE hhc_web.member_recording SET source_id=$2 WHERE id::text=$1 AND deleted_at IS NULL AND NOT is_broadcast AND NOT EXISTS(SELECT 1 FROM hhc_web.member_recording_capture c WHERE c.recording_id=member_recording.id) AND primary_asset_version_id IS NULL AND package_id IS NULL AND (source_id IS NULL OR source_id=$2) AND (permanent_retention AND uploaded_at IS NOT NULL OR COALESCE(expires_at,draft_expires_at)>$3)`, id, source, now)
 	if err != nil {
 		return recordingConflict(err)
 	}
