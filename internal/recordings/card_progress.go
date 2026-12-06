@@ -15,6 +15,7 @@ type CardProgress struct {
 
 // CardPlayback binds optional account history to the current eligible VOD version.
 type CardPlayback struct {
+	Liked        bool
 	MediaVersion string
 	Progress     *CardProgress
 }
@@ -40,4 +41,19 @@ func (s *Service) GetCardProgress(ctx context.Context, user string, ids []string
 		return nil, assetclient.ErrUnavailable
 	}
 	return repo.GetCardProgress(ctx, user, ids, s.now())
+}
+
+// CardViews only accepts the visible results already authorized by List or ListPage.
+func (s *Service) CardViews(ctx context.Context, values []Recording) (map[string]int64, error) {
+	repo, ok := s.repo.(interface {
+		CardViews(context.Context, []string) (map[string]int64, error)
+	})
+	if !ok || len(values) == 0 {
+		return nil, nil
+	}
+	ids := make([]string, len(values))
+	for i, v := range values {
+		ids[i] = v.ID
+	}
+	return repo.CardViews(ctx, ids)
 }

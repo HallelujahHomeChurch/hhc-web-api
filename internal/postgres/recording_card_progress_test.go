@@ -32,6 +32,19 @@ func TestCardProgressVisibilityVersionAccountAndCompletion(t *testing.T) {
 	if err != nil || empty[id].MediaVersion != "vod:"+pkg || empty[id].Progress != nil {
 		t.Fatalf("new card version=%+v err=%v", empty, err)
 	}
+	if empty[id].Liked {
+		t.Fatal("unexpected like")
+	}
+	if _, err := repo.SetRecordingLike(ctx, id, user, true, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("INSERT INTO hhc_web.member_recording_metrics(recording_id) VALUES($1)", id); err != nil {
+		t.Fatal(err)
+	}
+	views, err := repo.CardViews(ctx, []string{id, platform.NewID()})
+	if count, ok := views[id]; err != nil || !ok || count != 0 || len(views) != 1 {
+		t.Fatalf("card views=%v err=%v", views, err)
+	}
 	claim := recordings.ProgressClaim{SessionID: platform.NewID(), ClaimID: platform.NewID(), MediaVersion: "vod:" + pkg, StartKind: "resume"}
 	owner, err := repo.ClaimPlaybackProgress(ctx, id, user, claim, 100, now)
 	if err != nil {
@@ -54,7 +67,10 @@ func TestCardProgressVisibilityVersionAccountAndCompletion(t *testing.T) {
 		}
 	}
 	read(true, false)
-	if got, err := repo.GetCardProgress(ctx, platform.NewID(), []string{id}, now); err != nil || (got[id].MediaVersion != claim.MediaVersion || got[id].Progress != nil) {
+	if got, err := repo.GetCardProgress(ctx, user, []string{id}, now); err != nil || !got[id].Liked {
+		t.Fatal("missing account like", err)
+	}
+	if got, err := repo.GetCardProgress(ctx, platform.NewID(), []string{id}, now); err != nil || (got[id].Liked || got[id].MediaVersion != claim.MediaVersion || got[id].Progress != nil) {
 		t.Fatalf("account leak: %+v %v", got, err)
 	}
 	for _, change := range []struct{ sql, reset string }{

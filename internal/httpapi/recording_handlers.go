@@ -70,6 +70,26 @@ func (h *Handler) requireRecordingEntitlement(next http.HandlerFunc) http.Handle
 	}
 }
 
+type recordingCardStats struct {
+	recordings.Recording
+	TotalViews *int64 `json:"totalViews,omitempty"`
+}
+
+func (h *Handler) recordingCards(r *http.Request, values []recordings.Recording) ([]recordingCardStats, error) {
+	views, err := h.recordings.CardViews(r.Context(), values)
+	if err != nil {
+		return nil, err
+	}
+	cards := make([]recordingCardStats, len(values))
+	for i, v := range values {
+		cards[i].Recording = v
+		if n, ok := views[v.ID]; ok {
+			cards[i].TotalViews = &n
+		}
+	}
+	return cards, nil
+}
+
 func (h *Handler) memberListRecordings(w http.ResponseWriter, r *http.Request) {
 	query, err := url.ParseQuery(r.URL.RawQuery)
 	search, searchErr := recordings.NormalizeSearch(query.Get("q"))
@@ -106,16 +126,23 @@ func (h *Handler) memberListRecordings(w http.ResponseWriter, r *http.Request) {
 			handleMemberListError(w, r, err)
 			return
 		}
+		stats, err := h.recordingCards(r, values)
+		if err != nil {
+			handleMemberListError(w, r, err)
+			return
+		}
 		type memberCard struct {
-			recordings.Recording
+			recordingCardStats
+			Liked                *bool                    `json:"liked,omitempty"`
 			PlaybackProgress     *recordings.CardProgress `json:"playbackProgress"`
 			PlaybackMediaVersion *string                  `json:"playbackMediaVersion"`
 		}
 		projectionDone := diagnostics.StartRequestPhase(r.Context(), "projection")
 		cards := make([]memberCard, len(values))
 		for i, value := range values {
-			cards[i].Recording = value
+			cards[i].recordingCardStats = stats[i]
 			if item, ok := progress[value.ID]; ok {
+				cards[i].Liked = &item.Liked
 				cards[i].PlaybackProgress = item.Progress
 				cards[i].PlaybackMediaVersion = &item.MediaVersion
 			}
@@ -134,8 +161,13 @@ func (h *Handler) memberListRecordings(w http.ResponseWriter, r *http.Request) {
 		handleMemberListError(w, r, err)
 		return
 	}
+	cards, err := h.recordingCards(r, values)
+	if err != nil {
+		handleMemberListError(w, r, err)
+		return
+	}
 	defer diagnostics.StartRequestPhase(r.Context(), "serialization")()
-	writeData(w, http.StatusOK, values, nil)
+	writeData(w, http.StatusOK, cards, nil)
 }
 
 func (h *Handler) memberRecordingPlayback(w http.ResponseWriter, r *http.Request) {
