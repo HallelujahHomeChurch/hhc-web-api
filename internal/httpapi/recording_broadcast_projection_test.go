@@ -102,6 +102,10 @@ func (r *broadcastSummaryRepository) GetCardProgress(_ context.Context, user str
 	return map[string]recordings.CardPlayback{r.recording.ID: {MediaVersion: "vod:" + r.recording.PackageID + ":5", Progress: &recordings.CardProgress{MediaVersion: "vod:" + r.recording.PackageID + ":5", PositionSeconds: 42, Completed: true}}}, nil
 }
 
+func (r *broadcastSummaryRepository) CardViews(_ context.Context, ids []string) (map[string]int64, error) {
+	return map[string]int64{ids[0]: 17}, nil
+}
+
 func TestMemberBroadcastDurationHTTPContract(t *testing.T) {
 	const id = "0199a000-0000-4000-8000-000000000003"
 	const pkg = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -165,6 +169,9 @@ func TestMemberBroadcastDurationHTTPContract(t *testing.T) {
 		}
 		if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &body) != nil || len(body.Data) != 1 || body.Data[0].Duration != duration {
 			t.Fatalf("query=%s status=%d body=%s", query, response.Code, response.Body)
+		}
+		if !strings.Contains(response.Body.String(), `"totalViews":17`) || strings.Contains(response.Body.String(), `"liked":false`) != (query != "") {
+			t.Fatal("missing card stats", response.Body)
 		}
 		if query != "" && (body.Data[0].Version == nil || *body.Data[0].Version != "vod:"+pkg+":5") {
 			t.Fatalf("lost current version: %s", response.Body)

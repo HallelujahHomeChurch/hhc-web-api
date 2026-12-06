@@ -17,7 +17,7 @@ func (r *RecordingRepository) GetCardProgress(ctx context.Context, user string, 
 		return nil, recordings.ErrInvalid
 	}
 	err := r.withRecordingSubject(ctx, user, func(tx *sql.Tx) error {
-		rows, err := tx.QueryContext(ctx, `SELECT r.id::text,r.package_id,r.is_broadcast,b.payload_json,p.media_version,p.position_seconds,p.completed
+		rows, err := tx.QueryContext(ctx, `SELECT r.id::text,r.package_id,r.is_broadcast,b.payload_json,p.media_version,p.position_seconds,p.completed,EXISTS(SELECT 1 FROM hhc_web.member_recording_like l WHERE l.recording_id=r.id AND l.account_id=$1)
    FROM hhc_web.member_recording r
    LEFT JOIN hhc_web.member_recording_progress p ON p.recording_id=r.id AND p.account_id=$1 AND p.mode='vod'
      AND p.expires_at>GREATEST($3,statement_timestamp()) AND (p.position_seconds>0 OR p.completed)
@@ -34,9 +34,9 @@ func (r *RecordingRepository) GetCardProgress(ctx context.Context, user string, 
 			var savedVersion sql.NullString
 			var position sql.NullFloat64
 			var completed sql.NullBool
-			var broadcast bool
+			var broadcast, liked bool
 			var raw []byte
-			if err := rows.Scan(&id, &pkg, &broadcast, &raw, &savedVersion, &position, &completed); err != nil {
+			if err := rows.Scan(&id, &pkg, &broadcast, &raw, &savedVersion, &position, &completed, &liked); err != nil {
 				return err
 			}
 			version := "vod:" + pkg
@@ -53,7 +53,7 @@ func (r *RecordingRepository) GetCardProgress(ctx context.Context, user string, 
 				}
 				version = b.VODProgressVersion(pkg)
 			}
-			item := recordings.CardPlayback{MediaVersion: version}
+			item := recordings.CardPlayback{MediaVersion: version, Liked: liked}
 			if savedVersion.Valid && savedVersion.String == version && position.Valid && completed.Valid {
 				item.Progress = &recordings.CardProgress{MediaVersion: version, PositionSeconds: position.Float64, Completed: completed.Bool}
 			}
@@ -62,4 +62,22 @@ func (r *RecordingRepository) GetCardProgress(ctx context.Context, user string, 
 		return rows.Err()
 	})
 	return out, err
+}
+
+func (r *RecordingRepository) CardViews(ctx context.Context, ids []string) (map[string]int64, error) {
+	rows, err := r.db.QueryContext(ctx, `SELECT recording_id::text,total_views FROM hhc_web.member_recording_metrics WHERE recording_id=ANY($1::uuid[])`, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[string]int64, len(ids))
+	for rows.Next() {
+		var id string
+		var views int64
+		if err := rows.Scan(&id, &views); err != nil {
+			return nil, err
+		}
+		out[id] = views
+	}
+	return out, rows.Err()
 }
