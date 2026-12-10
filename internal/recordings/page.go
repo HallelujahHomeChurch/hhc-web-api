@@ -55,6 +55,15 @@ func (s *Service) ListPage(ctx context.Context, cursor string, limit int, query 
 		data, _ := json.Marshal(pageCursor{UploadedAt: *last.UploadedAt, ID: last.ID, Version: 1, Query: searchDigest(query)})
 		next = base64.RawURLEncoding.EncodeToString(data)
 	}
+	items, err := s.readyMemberCards(ctx, values)
+	if err != nil {
+		return nil, "", err
+	}
+	return items, next, nil
+}
+
+// readyMemberCards accepts at most one Asset readiness batch.
+func (s *Service) readyMemberCards(ctx context.Context, values []Recording) ([]Recording, error) {
 	items := make([]Recording, 0, len(values))
 	candidates := make([]Recording, 0, len(values))
 	bindings := make([]assetclient.RecordingLifecycleBinding, 0, len(values))
@@ -66,21 +75,21 @@ func (s *Service) ListPage(ctx context.Context, cursor string, limit int, query 
 		bindings = append(bindings, assetclient.RecordingLifecycleBinding{RecordingID: value.ID, PackageID: value.PackageID})
 	}
 	if len(bindings) == 0 {
-		return items, next, nil
+		return items, nil
 	}
 	if s.packages == nil {
-		return nil, "", assetclient.ErrUnavailable
+		return nil, assetclient.ErrUnavailable
 	}
 	packageDone := diagnostics.StartRequestPhase(ctx, "package_calls")
 	ready, err := s.packages.GetReadyRecordingPackages(ctx, bindings)
 	packageDone()
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
 	// Validate the entire response before applying any package projection.
 	for _, result := range ready {
 		if result.Status == "ready" && !s.validReadyPackage(result.RecordingID, result.PackageID, *result.Package) {
-			return nil, "", assetclient.ErrUnavailable
+			return nil, assetclient.ErrUnavailable
 		}
 	}
 	for i, value := range candidates {
@@ -94,19 +103,19 @@ func (s *Service) ListPage(ctx context.Context, cursor string, limit int, query 
 			continue
 		}
 		if err != nil {
-			return nil, "", err
+			return nil, err
 		}
 		duration, err := s.memberPackageDuration(ctx, value, pkg)
 		if errors.Is(err, ErrConflict) {
 			continue
 		}
 		if err != nil {
-			return nil, "", err
+			return nil, err
 		}
 		value.DurationSeconds = duration
 		items = append(items, value)
 	}
-	return items, next, nil
+	return items, nil
 }
 
 // Member cards describe the playable public range, never the private raw capture.
