@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -301,21 +302,12 @@ func (s *Service) List(ctx context.Context) ([]Recording, error) {
 		return nil, err
 	}
 	result := make([]Recording, 0, len(values))
-	for _, value := range values {
-		if value.Visible(s.now()) {
-			if value.PackageID != "" {
-				duration, err := s.memberDuration(ctx, value)
-				if errors.Is(err, assetclient.ErrNotFound) || errors.Is(err, assetclient.ErrForbidden) || errors.Is(err, ErrConflict) {
-					continue
-				}
-				if err != nil {
-					return nil, err
-				}
-				value.DurationSeconds = duration
-				result = append(result, value)
-				continue
-			}
+	for batch := range slices.Chunk(values, 100) {
+		items, err := s.readyMemberCards(ctx, batch)
+		if err != nil {
+			return nil, err
 		}
+		result = append(result, items...)
 	}
 	return result, nil
 }
