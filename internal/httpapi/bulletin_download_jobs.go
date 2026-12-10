@@ -7,6 +7,7 @@ import (
 	"mime"
 	"net/http"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -146,8 +147,16 @@ func (h *Handler) downloadPreparedBulletin(w http.ResponseWriter, r *http.Reques
 	}
 	w.Header().Set("Content-Type", "application/pdf")
 	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
+	if response.ContentLength > 0 {
+		w.Header().Set("Content-Length", strconv.FormatInt(response.ContentLength, 10))
+	}
 	w.WriteHeader(http.StatusOK)
-	_, _ = io.Copy(w, response.Body)
+	written, err := io.Copy(w, response.Body)
+	if err != nil || (response.ContentLength > 0 && written != response.ContentLength) {
+		// A 200 response is already committed. Terminate the transfer so readers
+		// reject the partial PDF and can fetch the same authorized job again.
+		panic(http.ErrAbortHandler)
+	}
 }
 
 func (h *Handler) authorizedDownloadJob(w http.ResponseWriter, r *http.Request) (bulletinwatermark.DownloadJob, bool) {

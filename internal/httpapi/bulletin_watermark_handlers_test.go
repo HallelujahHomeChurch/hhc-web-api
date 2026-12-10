@@ -43,6 +43,7 @@ func (s *watermarkStoreStub) CleanupWatermarkAccount(context.Context, string, st
 }
 
 type fullBulletinDownloadStub struct {
+	response      *http.Response
 	calls         int
 	rangeReceived bool
 }
@@ -50,6 +51,9 @@ type fullBulletinDownloadStub struct {
 func (s *fullBulletinDownloadStub) AuthorizedDownload(_ context.Context, method, asset, byteRange, ifRange string) (*http.Response, error) {
 	s.calls++
 	s.rangeReceived = byteRange != "" || ifRange != ""
+	if s.response != nil {
+		return s.response, nil
+	}
 	return &http.Response{StatusCode: 200, Header: http.Header{"ETag": {`"original"`}, "Content-Length": {"999"}}, Body: io.NopCloser(strings.NewReader("%PDF-original"))}, nil
 }
 func TestWatermarkPrivateRoutesRejectOtherCallers(t *testing.T) {
