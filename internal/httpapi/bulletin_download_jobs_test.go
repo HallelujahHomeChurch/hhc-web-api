@@ -3,10 +3,12 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/HallelujahHomeChurch/hhc-web-api/internal/assetclient"
@@ -161,6 +163,31 @@ func TestGetBulletinDownloadJobFileStreamsPDFPrivateNoStoreWithoutRanges(t *test
 	fixture.handler("allow").ServeHTTP(response, downloadJobRequest(http.MethodGet, "/api/member/bulletin-download-jobs/"+fixture.store.job.ID+"/file?series=general&locale=zh-Hant", fixture.userID, ""))
 	if response.Code != http.StatusOK || response.Header().Get("Cache-Control") != "private, no-store" || response.Header().Get("Accept-Ranges") != "none" || response.Header().Get("Content-Type") != "application/pdf" || fixture.downloads.calls != 1 || response.Body.String() != "%PDF-original" {
 		t.Fatalf("status=%d headers=%v calls=%d body=%q", response.Code, response.Header(), fixture.downloads.calls, response.Body.String())
+	}
+}
+
+func TestPreparedPDFAbortsInterruptedTransfer(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		length int64
+		body   io.Reader
+	}{
+		{"shorter than declared", 200, strings.NewReader("%PDF-short")},
+		{"stream failure without length", -1, io.MultiReader(strings.NewReader("%PDF-short"), iotest.ErrReader(io.ErrUnexpectedEOF))},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fixture := newDownloadJobFixture(t)
+			fixture.store.job = fixture.job("ready")
+			fixture.store.job.CacheExpiresAt = time.Now().Add(time.Hour)
+			fixture.uploads.assets[fixture.store.job.DerivedAssetID] = derivedDownloadAsset(fixture.store.job)
+			fixture.downloads.response = &http.Response{StatusCode: 200, ContentLength: test.length, Body: io.NopCloser(test.body)}
+			defer func() {
+				if got := recover(); got != http.ErrAbortHandler {
+					t.Fatalf("interrupted file completed normally or returned unexpected error: %v", got)
+				}
+			}()
+			fixture.handler("allow").ServeHTTP(httptest.NewRecorder(), downloadJobRequest(http.MethodGet, "/api/member/bulletin-download-jobs/"+fixture.store.job.ID+"/file?series=general&locale=zh-Hant", fixture.userID, ""))
+		})
 	}
 }
 
