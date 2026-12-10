@@ -271,3 +271,41 @@ func TestMemberPageReadsMixedTimedAndPermanentAssetResponses(t *testing.T) {
 		})
 	}
 }
+
+func TestUnpaginatedListChecksReadyPackagesInBoundedBatches(t *testing.T) {
+	now := time.Now().UTC()
+	values, packages := pageBatchFixture(103, now)
+	repo := &memberProjectionRepo{pageRepo: pageRepo{values: values}}
+	var sizes []int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/priv/recording-packages/ready-batch" {
+			http.NotFound(w, r)
+			return
+		}
+		var input struct {
+			Items []assetclient.RecordingLifecycleBinding
+		}
+		if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+			t.Error(err)
+			return
+		}
+		sizes = append(sizes, len(input.Items))
+		var results []assetclient.RecordingReadyResult
+		for _, binding := range input.Items {
+			p := packages[binding.PackageID]
+			results = append(results, assetclient.RecordingReadyResult{RecordingLifecycleBinding: binding, Status: "ready", Package: &p})
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"items": results})
+	}))
+	defer server.Close()
+	svc := NewService(repo, "", nil, func() time.Time { return now }).WithPackages(assetclient.New(server.URL, "hhc-web-api", ""))
+	got, err := svc.List(context.Background())
+	if err != nil || len(got) != len(values) || fmt.Sprint(sizes) != "[100 3]" {
+		t.Fatalf("items=%d batches=%v err=%v", len(got), sizes, err)
+	}
+	for i := range got {
+		if got[i].ID != values[i].ID || got[i].DurationSeconds != 42 {
+			t.Fatalf("incorrect recording at %d", i)
+		}
+	}
+}
