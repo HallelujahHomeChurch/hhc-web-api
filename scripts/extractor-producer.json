@@ -1,4 +1,4 @@
 {
-  "commit": "eca7c1e071d3f63454662eaefd8479948ef0ec34",
-  "image": "ghcr.io/hallelujahhomechurch/hhc-bulletin-renderer@sha256:37533a2728f40d713f970308c8cb87363db63466814439f3a6f66447111a3db4"
+  "commit": "30fc9660a0babc98f4258d136477c99c48dcb71f",
+  "image": "ghcr.io/hallelujahhomechurch/hhc-bulletin-renderer@sha256:31241dcc2345b9f1cb6bb5050e9e5eb60c6181dbca8e40d66555b269970ed0dd"
 }

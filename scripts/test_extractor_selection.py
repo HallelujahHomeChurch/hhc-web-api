@@ -288,6 +288,20 @@ for name in names:
     def test_old_or_missing_producer_requires_full(self, _):
         self.assertIsNone(producer_evidence())
 
+    def test_producer_index_requires_complete_known_versions_and_shared_runtime(self):
+        pin = {'commit': HEAD, 'image': 'ghcr.io/hallelujahhomechurch/hhc-bulletin-renderer@' + IMAGE}
+        hashes = {'packages/ui/src/bulletin-reader/v13/artifact.ts': HASH}
+        manifest = dict(schema=1, producerCommit=HEAD, publishedImage=pin['image'], runtimeFingerprint=HASH,
+                        dependencyPaths=list(hashes), dependencyHashes=hashes, sourceFingerprint=digest(hashes))
+        run = {'id': 123, 'head_sha': HEAD, 'updated_at': '2026-12-11T00:00:00Z'}
+        with patch('extractor_evidence.runs', return_value=[run]), patch('extractor_evidence.producer_image_config', return_value=HASH), patch('extractor_evidence.evidence', return_value={'manifest': manifest, 'publishedImage': pin['image']}):
+            for count in [11, 12, 10, 13]:
+                manifest['versions'] = {'v'+str(n): dict(dependencyPaths=list(hashes), inputFingerprint=HASH) for n in range(1, count+1)}
+                self.assertEqual(producer_evidence(pin) is not None, count in [11,12])
+            del manifest['versions']['v13']
+            manifest['versions']['v12']['inputFingerprint'] = '0'*64
+            self.assertIsNone(producer_evidence(pin))
+
     @patch('extractor_evidence.runs', return_value=[])
     def test_first_release_requires_full(self, _):
         with patch.dict(os.environ,GITHUB_RUN_ID='123'):self.assertIsNone(restore())
