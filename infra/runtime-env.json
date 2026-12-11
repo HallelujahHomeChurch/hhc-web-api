@@ -18,6 +18,9 @@
       },
       "BULLETIN_SIMPLIFIED_PUBLICATION_RECOVERY_ENABLED": {
         "value": "true"
+      },
+      "BULLETIN_SOURCE_PAPER_RENDERER_VERSION": {
+        "value": "v13"
       }
     },
     "hhc-web-bulletin-worker": {},
@@ -33,6 +36,9 @@
       },
       "AZURE_OPENAI_DEPLOYMENT": {
         "value": "hhc-content-ai"
+      },
+      "BULLETIN_SOURCE_PAPER_RENDERER_VERSION": {
+        "value": "v13"
       }
     }
   }
