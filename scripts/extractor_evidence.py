@@ -106,7 +106,11 @@ def producer_evidence(pin=None):
         # Match the producer's compact JSON serialization and insertion ordering.
         source = hashlib.sha256(json.dumps(hashes, separators=(',', ':'), ensure_ascii=False).encode()).hexdigest()
         assert source == manifest['sourceFingerprint']
-        assert set(manifest['versions']) == {'v'+str(i) for i in range(1,12)}
+        # The legacy and current producer index eleven and twelve versions
+        # respectively. Both bind every indexed version to the complete runtime.
+        indexed = set(manifest['versions'])
+        legacy = {'v'+str(i) for i in range(1, 12)}
+        assert indexed in (legacy, legacy | {'v12'})
         for value in manifest['versions'].values():
             assert value['dependencyPaths'] == paths and value['inputFingerprint'] == manifest['runtimeFingerprint']
         return {'commit': pin['commit'], 'image': pin['image'], 'run': str(run['id']), 'config': producer_image_config(pin['image']), 'runtime': manifest['runtimeFingerprint'], 'versions': {v: x['inputFingerprint'] for v,x in manifest['versions'].items()}}
