@@ -37,6 +37,9 @@ type GeometryGlyph struct {
 	Box  Box
 }
 type GeometryText struct {
+	// Private Poppler byte mask, used only for native V13 quotation emphasis.
+	boldBytes        string
+	boldFace         bool
 	Text, FontFamily string
 	FontSize         float64
 	Box              Box
@@ -54,12 +57,13 @@ type xmlFont struct {
 	Family string  `xml:"family,attr"`
 }
 type xmlText struct {
-	Top    float64 `xml:"top,attr"`
-	Left   float64 `xml:"left,attr"`
-	Width  float64 `xml:"width,attr"`
-	Height float64 `xml:"height,attr"`
-	Font   string  `xml:"font,attr"`
-	Text   string
+	boldBytes string
+	Top       float64 `xml:"top,attr"`
+	Left      float64 `xml:"left,attr"`
+	Width     float64 `xml:"width,attr"`
+	Height    float64 `xml:"height,attr"`
+	Font      string  `xml:"font,attr"`
+	Text      string
 }
 
 // Poppler uses b/i/a as inert inline text wrappers. Never retain href or markup.
@@ -97,6 +101,8 @@ func (t *xmlText) UnmarshalXML(decoder *xml.Decoder, start xml.StartElement) err
 		}
 	}
 	var text strings.Builder
+	var bold []byte
+	boldDepth := 0
 	depth := 1
 	for depth > 0 {
 		token, err := decoder.Token()
@@ -108,22 +114,36 @@ func (t *xmlText) UnmarshalXML(decoder *xml.Decoder, start xml.StartElement) err
 			if text.Len()+len(value) > 64<<10 {
 				return ErrGeometryLimits
 			}
+			if boldDepth > 0 {
+				for len(bold) < text.Len() {
+					bold = append(bold, 0)
+				}
+				for range len(value) {
+					bold = append(bold, 1)
+				}
+			}
 			text.Write(value)
 		case xml.StartElement:
 			if value.Name.Local != "b" && value.Name.Local != "i" && value.Name.Local != "a" {
 				return ErrInvalidGeometry
+			}
+			if value.Name.Local == "b" {
+				boldDepth++
 			}
 			depth++
 			if depth > 8 {
 				return ErrGeometryLimits
 			}
 		case xml.EndElement:
+			if value.Name.Local == "b" {
+				boldDepth--
+			}
 			depth--
 		case xml.Directive:
 			return ErrInvalidGeometry
 		}
 	}
-	t.Text = text.String()
+	t.Text, t.boldBytes = text.String(), string(bold)
 	return nil
 }
 
@@ -223,7 +243,7 @@ func parseGeometryXML(reader io.Reader, sourcePages []Page) (GeometryDocument, e
 				if textCount > 250000 {
 					return GeometryDocument{}, ErrGeometryLimits
 				}
-				page.Texts = append(page.Texts, GeometryText{Text: text.Text, FontFamily: font.Family, FontSize: font.Size, Box: box})
+				page.Texts = append(page.Texts, GeometryText{Text: text.Text, boldBytes: text.boldBytes, FontFamily: font.Family, FontSize: font.Size, Box: box})
 			case "image":
 				if page == nil {
 					return GeometryDocument{}, ErrInvalidGeometry

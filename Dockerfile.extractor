@@ -55,6 +55,12 @@ RUN node scripts/verify-bulletin-renderer-v11.mjs \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=extractor-build /bulletin-extractor /bulletin-extractor
 COPY --from=geometry-probe /opt/bulletin-fonts/ /opt/bulletin-fonts/
+# When the pinned producer contains V13, verify its immutable artifact against
+# the extractor before making it available for the separately gated rollout.
+RUN if test -f scripts/measure-bulletin-layout-v13.mjs; then \
+      node scripts/verify-bulletin-renderer-v13.mjs \
+      && node --input-type=module -e "import {execFileSync} from 'node:child_process'; import {BULLETIN_RENDERER_V13_DIGEST as digest} from './packages/ui/dist/bulletin-reader/v13/artifact.js'; if(digest!==JSON.parse(execFileSync('/bulletin-extractor',['-version'])).rendererV13ArtifactSha256) process.exit(1)"; \
+    fi
 RUN /bulletin-extractor -verify-assets \
     && node scripts/verify-bulletin-renderer.mjs --v2 \
     && node --input-type=module -e "import {execFileSync} from 'node:child_process'; import {BULLETIN_RENDERER_V2_DIGEST as digest} from './packages/ui/dist/bulletin-reader/v2/artifact.js'; const pins=JSON.parse(execFileSync('/bulletin-extractor',['-version'])); if(digest!==pins.rendererV2ArtifactSha256)process.exit(1)"

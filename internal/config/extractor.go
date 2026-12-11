@@ -12,6 +12,7 @@ import (
 )
 
 type ExtractorConfig struct {
+	PaperRendererVersion                                        string
 	AssetWorkload                                               AssetWorkloadConfig
 	LLMEnabled, PaperSourceLayout                               bool
 	Enabled                                                     bool
@@ -41,6 +42,10 @@ func LoadExtractor() (ExtractorConfig, error) {
 	cfg.PaperSourceLayout, err = strconv.ParseBool(value("BULLETIN_SOURCE_PAPER_LAYOUT_ENABLED", "false"))
 	if err != nil || (cfg.PaperSourceLayout && !cfg.LLMEnabled) {
 		return cfg, fmt.Errorf("invalid BULLETIN_SOURCE_PAPER_LAYOUT_ENABLED")
+	}
+	cfg.PaperRendererVersion, err = sourcePaperRenderer(cfg.PaperSourceLayout)
+	if err != nil {
+		return cfg, err
 	}
 	read := func(name string) string { return strings.TrimSpace(os.Getenv(name)) }
 	cfg.DatabaseURL = read("DATABASE_URL")
@@ -86,4 +91,15 @@ func LoadExtractor() (ExtractorConfig, error) {
 		return cfg, fmt.Errorf("full bulletin recognition requires Azure credentials and a single-document batch")
 	}
 	return cfg, nil
+}
+
+func sourcePaperRenderer(enabled bool) (string, error) {
+	version := value("BULLETIN_SOURCE_PAPER_RENDERER_VERSION", "v12")
+	if version != "v12" && (version != "v13" || !enabled) {
+		return "", fmt.Errorf("invalid BULLETIN_SOURCE_PAPER_RENDERER_VERSION")
+	}
+	if !enabled {
+		return "", nil
+	}
+	return version, nil
 }

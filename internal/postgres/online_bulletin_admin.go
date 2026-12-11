@@ -383,8 +383,9 @@ func (r *Repository) queueOnlineBulletinExtractionTx(ctx context.Context, tx *sq
 		} else if input.AutoPublish && result.Job.Status == "review_ready" && snapshot {
 			// A fresh job reuses immutable source proof under the new request.
 			result.Job, input.Retry = onlinebulletins.AdminJob{}, false
-		} else if r.llmBulletinExtraction && r.bulletinSourcePaperLayout && !fromUpload && !input.AutoPublish &&
-			!input.NotifySubscribers && result.Job.Status == "review_ready" && snapshot && !noResult && completedRenderer == "v11" {
+		} else if r.llmBulletinExtraction && r.bulletinSourcePaperRenderer != "" && !fromUpload && !input.AutoPublish &&
+			!input.NotifySubscribers && result.Job.Status == "review_ready" && snapshot && !noResult &&
+			(completedRenderer == "v11" || completedRenderer == "v12" && r.bulletinSourcePaperRenderer == "v13") {
 			// A manual request may generate the new layout for review. The old
 			// snapshot and published revision stay available during extraction.
 			result.Job, input.Retry = onlinebulletins.AdminJob{}, false

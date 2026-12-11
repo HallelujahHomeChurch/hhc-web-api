@@ -10,10 +10,19 @@ import (
 	"github.com/HallelujahHomeChurch/hhc-web-api/internal/onlinebulletins"
 )
 
-func TestRetryCompletedV11CanQueueReviewOnly(t *testing.T) {
+func TestRetryCompletedPaperRendererQueuesReviewOnly(t *testing.T) {
+	for _, tc := range []struct{ from, digest, to string }{
+		{"v11", onlinebulletins.RendererV11SHA256, "v12"},
+		{"v12", onlinebulletins.RendererV12SHA256, "v13"},
+	} {
+		t.Run(tc.from+"-to-"+tc.to, func(t *testing.T) { testRetryCompletedPaperRenderer(t, tc.from, tc.digest, tc.to) })
+	}
+}
+
+func testRetryCompletedPaperRenderer(t *testing.T, from, digest, to string) {
 	db := accessDB(t)
 	ctx, now := bulletinAuditContext(), time.Now().UTC()
-	repo, source := seedAutomaticUpdate(t, db, now)
+	repo, source := seedAutomaticUpdateWithRenderer(t, db, now, from, digest)
 	issueID := source.Canonical.IssueID
 	if _, err := db.Exec(`INSERT INTO hhc_web.online_bulletin_publication(document_id,revision,canonical_metadata,created_by)
 		SELECT id,local_revision,$2,'test' FROM hhc_web.online_bulletin_document WHERE id=$1`, source.DocumentID, updateTestJSON(t, source.Canonical.Metadata)); err != nil {
@@ -50,12 +59,12 @@ func TestRetryCompletedV11CanQueueReviewOnly(t *testing.T) {
 	if _, err := repo.QueueOnlineBulletinExtraction(ctx, issueID, input, postgresBulletinAuditActor, now); !errors.Is(err, bulletins.ErrConflict) {
 		t.Fatal("completed job was restarted while V12 was disabled", err)
 	}
-	repo.WithBulletinSourcePaperLayout(true)
+	repo.WithBulletinSourcePaperLayout(to)
 	// The existing editor uses a regular manual request after a successful result.
 	input.Retry = false
 	queued, err := repo.QueueOnlineBulletinExtraction(ctx, issueID, input, postgresBulletinAuditActor, now)
 	if err != nil || queued.Job.ID == source.ID || queued.Job.Status != "queued" {
-		t.Fatal("completed V11 source did not queue a new review job", err)
+		t.Fatal("completed source did not queue a new review job", err)
 	}
 	var assetID, checksum, retainedSnapshot string
 	var publish bool

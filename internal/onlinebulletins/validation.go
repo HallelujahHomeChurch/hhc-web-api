@@ -136,6 +136,9 @@ func ValidateDocument(d Document) ([]ReviewIssue, error) {
 			if blockCount > 4096 || !addID(b.ID) || len(b.Sentences) == 0 || len(b.Sentences) > 1024 {
 				return errors.New("block definition/limits")
 			}
+			if b.ScriptureQuote && m.RendererVersion != "v13" {
+				return errors.New("scripture quotation requires V13")
+			}
 			blocks[b.ID] = component
 			s := b.Style
 			if !validParagraphStyle(s) {
@@ -335,8 +338,8 @@ func ValidateDocument(d Document) ([]ReviewIssue, error) {
 			return invalid("fixed slot limit")
 		}
 		for _, slot := range page.FixedSlots {
-			if slot.SourcePosition && m.RendererVersion != "v12" {
-				return invalid("source position requires V12")
+			if slot.SourcePosition && !supportsSourceLines(m.RendererVersion) {
+				return invalid("source position requires a source-line renderer")
 			}
 			if historicalFixedElement(slot.Element) && m.RendererVersion != "v6" && m.RendererVersion != "v7" && m.RendererVersion != "v8" && !UsesTemplateSnapshot(m.RendererVersion) {
 				return invalid("historical fixed element requires V6")
@@ -347,8 +350,8 @@ func ValidateDocument(d Document) ([]ReviewIssue, error) {
 		}
 		for _, slot := range page.Slots {
 			slotCount++
-			if slot.SourceLine && m.RendererVersion != "v12" {
-				return invalid("source line requires V12")
+			if slot.SourceLine && !supportsSourceLines(m.RendererVersion) {
+				return invalid("source line requires a source-line renderer")
 			}
 			if slotCount > 50000 || !addID(slot.ID) || !components[slot.ComponentID] || blocks[slot.BlockID] != slot.ComponentID || !validBox(slot.Box) || len(slot.Fragments) == 0 || len(slot.Fragments) > 1024 {
 				return invalid("slot definition/references")

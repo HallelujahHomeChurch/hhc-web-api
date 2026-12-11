@@ -280,10 +280,10 @@ func paragraphSourceTracking(lines []geometryLine, size float64) (float64, bool)
 // paragraphBlock joins semantic text, not rendered lines. A page continuation
 // refers to the same Unicode sentence; only its fragment offsets change.
 func paragraphBlock(componentID string, ordinal int, lines []geometryLine) (Block, []Slot, []ReviewIssue, error) {
-	return buildParagraphBlock(componentID, ordinal, lines, false)
+	return buildParagraphBlock(componentID, ordinal, lines, false, "")
 }
 
-func buildParagraphBlock(componentID string, ordinal int, lines []geometryLine, preserveSourceLines bool) (Block, []Slot, []ReviewIssue, error) {
+func buildParagraphBlock(componentID string, ordinal int, lines []geometryLine, preserveSourceLines bool, scriptureRole string) (Block, []Slot, []ReviewIssue, error) {
 	block := Block{ID: templateID("b-", fmt.Sprintf("%s:%d", componentID, ordinal)), Sentences: []Sentence{}}
 	if len(lines) == 0 || len(lines) > 4096 {
 		return Block{}, nil, nil, ErrGeometryLimits
@@ -291,6 +291,8 @@ func buildParagraphBlock(componentID string, ordinal int, lines []geometryLine, 
 	var issues []ReviewIssue
 	fontSize := 0.0
 	scripture := scriptureParagraphStart.MatchString(strings.Join(strings.Fields(lineText(lines[0])), ""))
+	block.ScriptureQuote = scriptureRole == "body_scripture"
+	preserveScriptureEmphasis := block.ScriptureQuote || scriptureRole == "cover_verse"
 	lastPage := 0
 	lastColumn := 0
 	for _, line := range lines {
@@ -448,11 +450,14 @@ func buildParagraphBlock(componentID string, ordinal int, lines []geometryLine, 
 		slots[index].Box = box
 		for _, part := range line.parts {
 			partRole, partKnown := sourceFontRole(part.FontFamily)
-			for _, character := range part.Text {
+			boldFace := partRole == "emphasis" || part.boldFace
+			for byteIndex, character := range part.Text {
 				role, known := partRole, partKnown
 				if isWingdingsFont(part.FontFamily) {
 					character, role, known = wingdingsRune(character)
-				} else if scripture {
+				} else if preserveScriptureEmphasis && (boldFace || (byteIndex < len(part.boldBytes) && part.boldBytes[byteIndex] != 0)) {
+					role = "emphasis"
+				} else if scripture || preserveScriptureEmphasis {
 					// Explicit quotation headers propose scripture styling, but never
 					// erase uncertainty about unidentified source fonts.
 					role = "scripture"

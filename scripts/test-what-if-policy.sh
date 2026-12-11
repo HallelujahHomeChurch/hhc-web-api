@@ -224,6 +224,13 @@ jq '.changes[0].after.properties.configuration.replicaTimeout=720 | .changes[0].
 jq '.changes[0].after.properties.template.containers[0].env += [{name:"BULLETIN_SOURCE_PAPER_LAYOUT_ENABLED",value:"true"}]' "$tmp/extractor-llm.json" > "$tmp/extractor-v12.json"
 ./scripts/check-what-if.sh "$tmp/extractor-v12.json" preview
 ./scripts/check-what-if.sh "$tmp/extractor-v12.json"
+jq '.changes[0].after.properties.template.containers[0].env += [{name:"BULLETIN_SOURCE_PAPER_RENDERER_VERSION",value:"v13"}]' "$tmp/extractor-v12.json" > "$tmp/extractor-v13.json"
+./scripts/check-what-if.sh "$tmp/extractor-v13.json"
+jq '(.changes[0].after.properties.template.containers[0].env[] | select(.name=="BULLETIN_SOURCE_PAPER_LAYOUT_ENABLED")).value="false"' "$tmp/extractor-v13.json" > "$tmp/invalid-extractor-v13.json"
+if ./scripts/check-what-if.sh "$tmp/invalid-extractor-v13.json" preview 2>/dev/null; then
+  echo "V13 accepted without source paper layout" >&2
+  exit 1
+fi
 jq '.changes[0] |= (
   .changeType="Modify"
   | .after.properties.template.containers[0].env |= map(if has("secretRef") and .value==null then del(.value) else . end)

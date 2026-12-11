@@ -58,7 +58,7 @@ function fitAttribution(page, title, component, measurements, pageWidth) {
 export async function fitMeasuredSourceHeadings(input, renderer) {
   const submission = JSON.parse(input.submissionJSON);
   const {document} = submission;
-  if (document.layoutManifest.rendererVersion !== 'v12') return;
+  if (!['v12', 'v13'].includes(document.layoutManifest.rendererVersion)) return;
   const components = new Map(document.components.map(c => [c.id, c]));
   const targets = [];
   for (const page of document.layoutManifest.pages) {

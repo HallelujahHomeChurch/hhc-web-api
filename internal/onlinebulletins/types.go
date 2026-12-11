@@ -231,9 +231,10 @@ type HymnSection struct {
 }
 
 type Block struct {
-	ID        string         `json:"id"`
-	Style     ParagraphStyle `json:"style"`
-	Sentences []Sentence     `json:"sentences"`
+	ScriptureQuote bool           `json:"scriptureQuote,omitempty"`
+	ID             string         `json:"id"`
+	Style          ParagraphStyle `json:"style"`
+	Sentences      []Sentence     `json:"sentences"`
 }
 type ParagraphStyle struct {
 	FontSize        float64 `json:"fontSize"`

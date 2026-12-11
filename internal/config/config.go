@@ -78,6 +78,7 @@ type Config struct {
 	BulletinAutoExtractionEnabled                          bool
 	BulletinLLMExtractionEnabled                           bool
 	BulletinSourcePaperLayoutEnabled                       bool
+	BulletinSourcePaperRenderer                            string
 	BulletinExtractionQueueURL                             string
 	BulletinExtractionPoisonQueueURL                       string
 	BulletinWatermarkQueueURL                              string
@@ -280,6 +281,11 @@ func load(worker bool) (Config, error) {
 		}
 		cfg.BulletinSourcePaperLayoutEnabled = enabled
 	}
+	paperRenderer, paperErr := sourcePaperRenderer(cfg.BulletinSourcePaperLayoutEnabled)
+	if paperErr != nil {
+		return Config{}, paperErr
+	}
+	cfg.BulletinSourcePaperRenderer = paperRenderer
 	if cfg.DatabaseURL == "" {
 		return Config{}, fmt.Errorf("DATABASE_URL is required")
 	}

@@ -22,3 +22,43 @@ func TestRecognitionGlyphFallbackPreservesTextAndSize(t *testing.T) {
 		}
 	}
 }
+
+func TestV13ChecksDisplayedScriptureFaceWithoutLosingEmphasis(t *testing.T) {
+	coverage := FontCoverage{"body": {{'龦', '龦'}}, "emphasis": {{'龦', '龦'}}, "scripture": {{'為', '為'}}}
+	for _, tc := range []struct {
+		name             string
+		weekly, explicit bool
+		spans            []Span
+		missing          bool
+	}{
+		{"weekly-body", true, false, []Span{{Text: "龦", FontRole: "body"}}, true},
+		{"weekly-reference", true, false, []Span{{Text: "龦", FontRole: "reference"}}, true},
+		{"explicit-bold-supported", false, true, []Span{{Text: "為", FontRole: "emphasis"}}, false},
+		{"explicit-bold-missing", false, true, []Span{{Text: "龦", FontRole: "emphasis"}}, true},
+		{"inferred-bold", false, false, []Span{{Text: "為", FontRole: "scripture"}, {Text: "龦", FontRole: "emphasis"}}, true},
+		{"fallback-must-not-create-quotation", false, false, []Span{{Text: "為", FontRole: "body"}, {Text: "龦", FontRole: "emphasis"}}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			block := Block{ID: "p", ScriptureQuote: tc.explicit, Sentences: []Sentence{{ID: "s", Spans: tc.spans}}}
+			doc := Document{LayoutManifest: LayoutManifest{RendererVersion: "v13"}}
+			if tc.weekly {
+				doc.Components = []Component{{Type: "cover", Cover: &Cover{WeeklyVerses: []Block{block}}}}
+			} else {
+				doc.Components = []Component{{Type: "bodySection", BodySection: &BodySection{Blocks: []Block{block}}}}
+			}
+			issues := coverage.apply(&doc)
+			if (len(issues) > 0) != tc.missing || len(issues) > 0 && !issues[0].Blocking {
+				t.Fatalf("unexpected glyph review: %+v", issues)
+			}
+			var got Block
+			if tc.weekly {
+				got = doc.Components[0].Cover.WeeklyVerses[0]
+			} else {
+				got = doc.Components[0].BodySection.Blocks[0]
+			}
+			if !reflect.DeepEqual(got.Sentences[0].Spans, tc.spans) {
+				t.Fatal("source typography changed", got.Sentences[0].Spans)
+			}
+		})
+	}
+}

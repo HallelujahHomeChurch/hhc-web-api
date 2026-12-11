@@ -152,7 +152,7 @@ func ApplySourceRepair(current Document, repair PreparedSourceRepair) (Document,
 			draft.Components[i].Illustrations = kept
 		}
 		selected.Illustrations = append(selected.Illustrations, picture)
-		if draft.LayoutManifest.RendererVersion != "v12" {
+		if !supportsSourceLines(draft.LayoutManifest.RendererVersion) {
 			draft.LayoutManifest.RendererVersion, draft.LayoutManifest.RendererArtifactSha256 = "v11", repair.RendererSHA256
 		}
 	case "text":

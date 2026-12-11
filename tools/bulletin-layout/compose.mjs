@@ -49,7 +49,7 @@ export async function composeWithDiagnostics(input, renderer) {
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
     const [modulePath, inputPath, assetsDirectory, ...extra] = process.argv.slice(2);
-    if (extra.length || !inputPath || !assetsDirectory || !/^\/opt\/bulletin-renderer\/scripts\/measure-bulletin-layout(?:-v(?:[2-9]|10|11|12))?\.mjs$/.test(modulePath)) throw new Error('invalid_arguments');
+    if (extra.length || !inputPath || !assetsDirectory || !/^\/opt\/bulletin-renderer\/scripts\/measure-bulletin-layout(?:-v(?:[2-9]|1[0-3]))?\.mjs$/.test(modulePath)) throw new Error('invalid_arguments');
     const file = await open(inputPath, 'r');
     let input;
     try {

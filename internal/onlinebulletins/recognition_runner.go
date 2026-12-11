@@ -14,11 +14,11 @@ type RecognitionStore interface {
 }
 
 type RecognitionRunner struct {
-	Client            *AzureExtractor
-	Store             RecognitionStore
-	Assets            []Asset
-	FontCoverage      FontCoverage
-	PaperSourceLayout bool
+	Client          *AzureExtractor
+	Store           RecognitionStore
+	Assets          []Asset
+	FontCoverage    FontCoverage
+	RendererVersion string
 }
 
 func (r RecognitionRunner) Run(ctx context.Context, job ExtractionJob, source GeometryDocument, inputs []RecognitionPage, images map[string]SourceImage) (DocumentCandidate, []ReviewIssue, error) {
@@ -103,7 +103,7 @@ func (r RecognitionRunner) Run(ctx context.Context, job ExtractionJob, source Ge
 		results = append(results, result)
 		receipt.Pages = append(receipt.Pages, RecognitionPageEvidence{Page: input.Page, InputSHA256: key.InputSHA256, SemanticSHA256: result.SemanticSHA256, Usage: total})
 	}
-	candidate, issues, err := assembleRecognition(source, inputs, results, job.Canonical, *job.TemplateSnapshot, r.Assets, r.PaperSourceLayout)
+	candidate, issues, err := assembleRecognition(source, inputs, results, job.Canonical, *job.TemplateSnapshot, r.Assets, r.RendererVersion)
 	if err != nil || candidate.Document == nil {
 		return candidate, issues, err
 	}

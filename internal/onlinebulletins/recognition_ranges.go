@@ -70,6 +70,7 @@ func recognitionBlockParts(input RecognitionPage, block RecognitionBlock) ([]Rec
 				return nil, false
 			}
 			part.Box = textBounds(glyphs)
+			part.sourceByteStart = len(string(points[:ref.Start]))
 			part.Text = string(points[ref.Start:ref.End])
 			part.Characters = part.Characters[ref.Start:ref.End]
 		}

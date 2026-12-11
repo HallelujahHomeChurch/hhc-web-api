@@ -17,6 +17,11 @@ import (
 
 func seedAutomaticUpdate(t *testing.T, db *sql.DB, now time.Time) (*Repository, onlinebulletins.ExtractionJob) {
 	t.Helper()
+	return seedAutomaticUpdateWithRenderer(t, db, now, "v11", onlinebulletins.RendererV11SHA256)
+}
+
+func seedAutomaticUpdateWithRenderer(t *testing.T, db *sql.DB, now time.Time, version, digest string) (*Repository, onlinebulletins.ExtractionJob) {
+	t.Helper()
 	id := seedOnlineExtraction(t, db, now)
 	if _, err := db.Exec(`UPDATE hhc_web.bulletin_version SET auto_publish=true,auto_publish_request='autopilot-test' WHERE issue_id=(SELECT issue_id FROM hhc_web.online_bulletin_extraction_job WHERE id=$1)`, id); err != nil {
 		t.Fatal(err)
@@ -31,7 +36,7 @@ func seedAutomaticUpdate(t *testing.T, db *sql.DB, now time.Time) (*Repository, 
 	}
 	candidate := extractionCandidate(*job)
 	candidate.Document.TemplateSnapshot = job.TemplateSnapshot
-	candidate.Document.LayoutManifest.RendererVersion, candidate.Document.LayoutManifest.RendererArtifactSha256 = "v11", onlinebulletins.RendererV11SHA256
+	candidate.Document.LayoutManifest.RendererVersion, candidate.Document.LayoutManifest.RendererArtifactSha256 = version, digest
 	candidate.Evidence.Pages = []onlinebulletins.GeometryPage{{Number: 1, Texts: []onlinebulletins.GeometryText{{Text: "987654期 2099-12-30"}}}}
 	candidate.Recognition = &onlinebulletins.RecognitionEvidence{ProtocolSHA256: onlinebulletins.RecognitionProtocolSHA256(), Deployment: onlinebulletins.RecognitionDeployment, ModelVersion: onlinebulletins.RecognitionModelVersion, SourceSHA256: job.SourceAssetChecksum}
 	for p := 1; p <= 4; p++ {

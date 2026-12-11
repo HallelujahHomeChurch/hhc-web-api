@@ -48,10 +48,11 @@ type RecognitionFrame struct {
 }
 
 type RecognitionText struct {
-	ID         string `json:"id"`
-	Text       string `json:"text"`
-	Box        Box    `json:"box"`
-	Characters []Box  `json:"characters,omitempty"`
+	sourceByteStart int    // Populated only for a server-validated partial native run.
+	ID              string `json:"id"`
+	Text            string `json:"text"`
+	Box             Box    `json:"box"`
+	Characters      []Box  `json:"characters,omitempty"`
 }
 
 type RecognitionBlock struct {

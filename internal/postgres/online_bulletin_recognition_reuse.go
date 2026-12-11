@@ -16,7 +16,7 @@ import (
 // Reuse immutable source proof, never the previous asset's authority or lease.
 // Authored state and annotations are reassessed by the new update job.
 func (r *Repository) LoadReusableRecognition(ctx context.Context, job onlinebulletins.ExtractionJob, rendererVersion string, now time.Time) (*onlinebulletins.DocumentCandidate, []onlinebulletins.ReviewIssue, error) {
-	if !r.llmBulletinExtraction || job.ExtractorVersion != onlinebulletins.RecognitionExtractorVersion() || job.TemplateSnapshot == nil || now.IsZero() || (rendererVersion != "v11" && rendererVersion != "v12") {
+	if !r.llmBulletinExtraction || job.ExtractorVersion != onlinebulletins.RecognitionExtractorVersion() || job.TemplateSnapshot == nil || now.IsZero() || (rendererVersion != "v11" && rendererVersion != "v12" && rendererVersion != "v13") {
 		return nil, nil, onlinebulletins.ErrExtractionJob
 	}
 	tx, err := r.db.BeginTx(ctx, nil)
