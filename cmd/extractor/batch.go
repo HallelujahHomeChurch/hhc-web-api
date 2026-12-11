@@ -31,7 +31,7 @@ func runBatch(ctx context.Context) error {
 	}
 	recognitionRenderer := "v11"
 	if cfg.PaperSourceLayout {
-		recognitionRenderer = "v12"
+		recognitionRenderer = cfg.PaperRendererVersion
 		runner, _ := layoutRunner(recognitionRenderer)
 		if _, err := os.Stat(runner.ScriptPath); err != nil {
 			return errInvalidJob
@@ -108,7 +108,9 @@ func runBatch(ctx context.Context) error {
 			}
 			document.TemplateVersion = "v2"
 			document.LayoutManifest.TemplateVersion = "v2"
-			if document.LayoutManifest.RendererVersion == "v12" {
+			if document.LayoutManifest.RendererVersion == "v13" {
+				document.LayoutManifest.RendererArtifactSha256 = onlinebulletins.RendererV13SHA256
+			} else if document.LayoutManifest.RendererVersion == "v12" {
 				document.LayoutManifest.RendererArtifactSha256 = onlinebulletins.RendererV12SHA256
 			} else if document.LayoutManifest.RendererVersion == "v11" {
 				document.LayoutManifest.RendererArtifactSha256 = onlinebulletins.RendererV11SHA256
@@ -156,7 +158,7 @@ func runBatch(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		runner := onlinebulletins.RecognitionRunner{Client: client, Store: repository, Assets: assets, FontCoverage: coverage, PaperSourceLayout: cfg.PaperSourceLayout}
+		runner := onlinebulletins.RecognitionRunner{Client: client, Store: repository, Assets: assets, FontCoverage: coverage, RendererVersion: recognitionRenderer}
 		worker.AutoPublish = repository.AutoPublishNextRecognition
 		worker.AssessDerived = func(ctx context.Context, job onlinebulletins.ConversionJob, document onlinebulletins.Document, metadata onlinebulletins.CanonicalMetadata) error {
 			input, err := onlinebulletins.SimplifiedAssessmentInput(job.Source, job.SourceMetadata, document, metadata)
@@ -316,6 +318,8 @@ func layoutRunner(version string) (onlinebulletins.LayoutRunner, error) {
 		runner.ScriptPath, runner.RendererArtifactSHA256 = "measure-bulletin-layout-v8.mjs", rendererV8ArtifactSHA256
 	case "v9":
 		runner.ScriptPath, runner.RendererArtifactSHA256 = "measure-bulletin-layout-v9.mjs", rendererV9ArtifactSHA256
+	case "v13":
+		runner.ScriptPath, runner.RendererArtifactSHA256 = "measure-bulletin-layout-v13.mjs", onlinebulletins.RendererV13SHA256
 	case "v12":
 		runner.ScriptPath, runner.RendererArtifactSHA256 = "measure-bulletin-layout-v12.mjs", onlinebulletins.RendererV12SHA256
 	case "v11":

@@ -5,12 +5,16 @@ const RendererV12SHA256 = "38224a98e081c222e88af0f7c203db23f4fdd18b321a6200f7542
 
 func UsesTemplateSnapshot(version string) bool {
 	switch version {
-	case "v9", "v10", "v11", "v12":
+	case "v9", "v10", "v11", "v12", "v13":
 		return true
 	}
 	return false
 }
 
 func supportsSourceIllustrations(version string) bool {
-	return version == "v11" || version == "v12"
+	return version == "v11" || supportsSourceLines(version)
+}
+
+func supportsSourceLines(version string) bool {
+	return version == "v12" || version == "v13"
 }

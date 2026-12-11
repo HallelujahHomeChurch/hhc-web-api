@@ -212,6 +212,7 @@ func MergeDocuments(base, local, incoming Document, choices []ComparisonChoice) 
 		component := &draft.Components[i]
 		for _, block := range componentBlocks(component) {
 			source := incomingBlocks[blockKey{component.ID, block.ID}]
+			block.ScriptureQuote = draft.LayoutManifest.RendererVersion == "v13" && source != nil && source.ScriptureQuote && blockIdentityText(*block) == blockIdentityText(*source)
 			if source == nil || len(block.Sentences) != len(source.Sentences) {
 				continue
 			}

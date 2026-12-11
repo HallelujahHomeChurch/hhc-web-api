@@ -28,10 +28,15 @@ func EditComponents(current Document, components []Component) (Document, error) 
 		componentID, blockID, text string
 	}
 	sources := map[string]origin{}
+	type quoteKey struct{ component, block string }
+	quotedText := map[quoteKey]string{}
 	illustrations := map[string][]Illustration{}
 	for i := range draft.Components {
 		illustrations[draft.Components[i].ID] = draft.Components[i].Illustrations
 		for _, block := range componentBlocks(&draft.Components[i]) {
+			if block.ScriptureQuote {
+				quotedText[quoteKey{draft.Components[i].ID, block.ID}] = blockIdentityText(*block)
+			}
 			for _, sentence := range block.Sentences {
 				if sentence.Source != nil {
 					sources[sentence.ID] = origin{sentence.Source, draft.Components[i].ID, block.ID, sentenceIdentityText(sentence)}
@@ -53,6 +58,8 @@ func EditComponents(current Document, components []Component) (Document, error) 
 		}
 		draft.Components[i].Illustrations = illustrations[draft.Components[i].ID]
 		for _, block := range componentBlocks(&draft.Components[i]) {
+			original, ok := quotedText[quoteKey{draft.Components[i].ID, block.ID}]
+			block.ScriptureQuote = ok && original == blockIdentityText(*block)
 			for j := range block.Sentences {
 				sentence := &block.Sentences[j]
 				if sentence.Source != nil {

@@ -198,6 +198,17 @@ can then queue a new review candidate for the same verified PDF when its
 completed snapshot uses V11. The published revision remains available while the
 new candidate is prepared and reviewed.
 
+V13 adds paper topic frames and preserves emphasis in identified scripture
+quotations. First publish the frontend-platform renderer and reader package.
+Update `scripts/extractor-producer.json` to the verified producer commit and GHCR
+digest, set the release variable `BULLETIN_RENDERER_IMAGE` to that exact digest,
+and release the compatible reader and CMS extractor. Then set
+`BULLETIN_SOURCE_PAPER_RENDERER_VERSION=v13` on both the API and extractor,
+with source paper layout enabled. The default is V12. A manual extraction of
+the same PDF can stage a V13 candidate for a completed V11/V12 issue. Review
+the measured layout before publishing a new revision. Older publications and
+the issue-specific V12 approved-layout imports retain their original renderer.
+
 The database owns work state. The message stays invisible for 180 seconds while
 an execution runs (120-second work budget, 150-second replica timeout). Remaining
 work, delayed retries or live leases defer the same wake; no remaining work

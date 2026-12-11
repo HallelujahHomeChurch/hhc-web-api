@@ -52,18 +52,18 @@ func (c FontCoverage) apply(document *Document) []ReviewIssue {
 	var issues []ReviewIssue
 	for i := range document.Components {
 		component := &document.Components[i]
+		weeklyVerses := map[string]bool{}
+		if component.Cover != nil {
+			for _, block := range component.Cover.WeeklyVerses {
+				weeklyVerses[block.ID] = true
+			}
+		}
 		for _, block := range componentBlocks(component) {
 			for j := range block.Sentences {
 				sentence := &block.Sentences[j]
-				var spans []Span
-				missing := false
-				for _, span := range sentence.Spans {
-					runs, ok := c.glyphRuns(span)
-					spans = append(spans, runs...)
-					missing = missing || !ok
-				}
+				spans, supported := c.sentenceGlyphRuns(sentence.Spans, document.LayoutManifest.RendererVersion == "v13", weeklyVerses[block.ID], block.ScriptureQuote)
 				sentence.Spans = spans
-				if missing {
+				if !supported {
 					issue := ReviewIssue{Code: "unknown_font_role", ComponentID: component.ID, BlockID: block.ID, SentenceID: sentence.ID, Blocking: true}
 					if sentence.Source != nil {
 						issue.SourcePage = sentence.Source.Page
@@ -74,6 +74,57 @@ func (c FontCoverage) apply(document *Document) []ReviewIssue {
 		}
 	}
 	return issues
+}
+
+func (c FontCoverage) sentenceGlyphRuns(source []Span, v13, weekly, quote bool) ([]Span, bool) {
+	if v13 && (weekly || quote || inferredScriptureSentence(source)) {
+		// Fallback can discard bold or change the sentence context. Check the
+		// face the V13 reader actually uses and retain uncertain runs for review.
+		for _, span := range source {
+			face := span.FontRole
+			if face == "emphasis" || weekly && (face == "body" || face == "reference") {
+				face = "scripture"
+			}
+			for _, ch := range span.Text {
+				if !strings.ContainsRune("\r\n\t", ch) && !c.contains(face, ch) {
+					return source, false
+				}
+			}
+		}
+		return source, true
+	}
+	var spans []Span
+	supported := true
+	for _, span := range source {
+		runs, ok := c.glyphRuns(span)
+		spans = append(spans, runs...)
+		supported = supported && ok
+	}
+	if v13 && inferredScriptureSentence(spans) {
+		for _, span := range spans {
+			if span.FontRole == "emphasis" {
+				// A font fallback alone cannot justify changing prose emphasis to
+				// bold scripture in a previously mixed sentence.
+				return source, false
+			}
+		}
+	}
+	return spans, supported
+}
+
+// Keep this predicate aligned with the immutable V13 reader and measurement worker.
+func inferredScriptureSentence(spans []Span) bool {
+	hasScripture := false
+	for _, span := range spans {
+		switch span.FontRole {
+		case "scripture":
+			hasScripture = true
+		case "emphasis", "reference", "symbol":
+		default:
+			return false
+		}
+	}
+	return hasScripture
 }
 
 func (c FontCoverage) glyphRuns(span Span) ([]Span, bool) {

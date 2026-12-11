@@ -25,7 +25,7 @@ type Repository struct {
 	auditOutbox                                            *AuditOutbox
 	automaticBulletinExtraction                            bool
 	llmBulletinExtraction                                  bool
-	bulletinSourcePaperLayout                              bool
+	bulletinSourcePaperRenderer                            string
 }
 
 func New(db *sql.DB, enableFiveLocaleBulletinNotificationsAfterFluentReview ...bool) *Repository {
@@ -57,8 +57,8 @@ func (r *Repository) WithLLMBulletinExtraction(enabled bool) *Repository {
 	return r
 }
 
-func (r *Repository) WithBulletinSourcePaperLayout(enabled bool) *Repository {
-	r.bulletinSourcePaperLayout = enabled
+func (r *Repository) WithBulletinSourcePaperLayout(renderer string) *Repository {
+	r.bulletinSourcePaperRenderer = renderer
 	return r
 }
 

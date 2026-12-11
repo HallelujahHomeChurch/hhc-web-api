@@ -417,7 +417,16 @@ func TestSourcePaperLayoutRequiresFullRecognition(t *testing.T) {
 	if err != nil || !cfg.BulletinSourcePaperLayoutEnabled {
 		t.Fatal("explicit source paper layout rejected", err)
 	}
+	t.Setenv("BULLETIN_SOURCE_PAPER_RENDERER_VERSION", "v13")
+	cfg, err = Load()
+	if err != nil || cfg.BulletinSourcePaperRenderer != "v13" {
+		t.Fatal("V13 opt-in rejected", err)
+	}
 	t.Setenv("BULLETIN_SOURCE_PAPER_LAYOUT_ENABLED", "")
+	if _, err = Load(); err == nil {
+		t.Fatal("V13 accepted without source layout")
+	}
+	t.Setenv("BULLETIN_SOURCE_PAPER_RENDERER_VERSION", "")
 	cfg, err = Load()
 	if err != nil || cfg.BulletinSourcePaperLayoutEnabled {
 		t.Fatal("source paper layout did not default to disabled", err)

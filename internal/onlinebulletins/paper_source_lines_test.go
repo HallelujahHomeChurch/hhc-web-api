@@ -27,7 +27,7 @@ func TestPaperSourceLinesPreserveCanonicalTextAndScalarRanges(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	block, slots, _, err := buildParagraphBlock("hymns", 5, lines, true)
+	block, slots, _, err := buildParagraphBlock("hymns", 5, lines, true, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,7 +119,7 @@ func TestRecognitionPaperSourceBodyRetainsExactLeftAndParagraphGap(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	next, _, err := assembleRecognition(source, pages, results, canonical, template, assets, true)
+	next, _, err := assembleRecognition(source, pages, results, canonical, template, assets, "v12")
 	if err != nil {
 		t.Fatal(err)
 	}

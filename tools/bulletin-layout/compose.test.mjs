@@ -42,13 +42,13 @@ test('preserves actionable evidence across repeated measurements of the same blo
   await assert.rejects(composeWithDiagnostics(input, renderer), /page_requires_edit/);
 });
 
-test('fits a wrapped paper subtitle and an attributed source line using measured ink', async () => {
+for (const rendererVersion of ['v12', 'v13']) test(`fits a wrapped ${rendererVersion} paper subtitle and an attributed source line using measured ink`, async () => {
   const box = (x, y, width) => ({x, y, width, height: .02});
   const subtitle = {id:'subtitle', element:'subtitle', sourcePosition:true, box:box(.1,.15,.7), style:{fontSize:20,lineHeight:25}};
   const heading = {id:'title',componentId:'body',blockId:'heading', sourceLine:true,box:box(.15,.3,.2)};
   const separator = {id:'fixed-body-speakerSeparator',element:'speakerSeparator',box:box(.35,.3,.02)};
   const speaker = {id:'name',componentId:'body',blockId:'speaker', sourceLine:true,box:box(.37,.3,.5)};
-  const doc = {pages:[{id:'cover',width:600},{id:'p2',width:600}],components:[{id:'body',bodySection:{title:{id:'heading'},contributors:[{role:'speaker',name:{id:'speaker'}}]}}],layoutManifest:{rendererVersion:'v12',pages:[
+  const doc = {pages:[{id:'cover',width:600},{id:'p2',width:600}],components:[{id:'body',bodySection:{title:{id:'heading'},contributors:[{role:'speaker',name:{id:'speaker'}}]}}],layoutManifest:{rendererVersion,pages:[
     {pageId:'cover',slots:[]},{pageId:'p2',slots:[heading,speaker],fixedSlots:[subtitle,separator]}]}};
   const original=JSON.stringify({document:doc});
   const findings=[subtitle,heading,separator,speaker].map(slot=>({pageId:'p2',slotId:slot.id}));

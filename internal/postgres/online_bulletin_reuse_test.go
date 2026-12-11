@@ -9,11 +9,18 @@ import (
 )
 
 func TestAutomaticReprocessReusesVerifiedSourceUnderFreshAuthority(t *testing.T) {
-	for _, scenario := range []string{"same-asset", "same-bytes-new-asset", "metadata-change", "template-change", "renderer-change"} {
+	for _, scenario := range []string{"same-asset", "same-bytes-new-asset", "metadata-change", "template-change", "renderer-change", "v12-to-v13", "same-v13"} {
 		t.Run(scenario, func(t *testing.T) {
 			db := accessDB(t)
 			ctx, now := context.Background(), time.Now().UTC()
-			repo, source := seedAutomaticUpdate(t, db, now)
+			prior, digest := "v11", onlinebulletins.RendererV11SHA256
+			switch scenario {
+			case "v12-to-v13":
+				prior, digest = "v12", onlinebulletins.RendererV12SHA256
+			case "same-v13":
+				prior, digest = "v13", onlinebulletins.RendererV13SHA256
+			}
+			repo, source := seedAutomaticUpdateWithRenderer(t, db, now, prior, digest)
 			repo.WithAutomaticBulletinExtraction(true)
 			var originalHash string
 			if err := db.QueryRow(`SELECT snapshot_sha256 FROM hhc_web.online_bulletin_extraction_job WHERE id=$1`, source.ID).Scan(&originalHash); err != nil {
@@ -49,7 +56,10 @@ func TestAutomaticReprocessReusesVerifiedSourceUnderFreshAuthority(t *testing.T)
 					t.Fatal(err)
 				}
 			}
-			renderer := "v11"
+			renderer := prior
+			if scenario == "v12-to-v13" {
+				renderer = "v13"
+			}
 			if scenario == "renderer-change" {
 				renderer = "v12"
 			}
@@ -57,7 +67,7 @@ func TestAutomaticReprocessReusesVerifiedSourceUnderFreshAuthority(t *testing.T)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if scenario == "metadata-change" || scenario == "template-change" || scenario == "renderer-change" {
+			if scenario == "metadata-change" || scenario == "template-change" || scenario == "renderer-change" || scenario == "v12-to-v13" {
 				if candidate != nil {
 					t.Fatal("reused incompatible/unverified evidence")
 				}

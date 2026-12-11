@@ -498,7 +498,7 @@ func TestSourceLineParagraphKeepsPaperPositionWithoutOversizedReaderIndent(t *te
 				return geometryLine{page: 6, width: 560, height: 800, parts: []GeometryText{{Text: text, FontFamily: "MingLiU", FontSize: 14, Box: Box{X: x, Y: y, Width: .15, Height: .02}}}}
 			}
 			lines := []geometryLine{line(tc.firstX, .2, "六個字的開頭"), line(tc.nextX, .23, "接續下一行。")}
-			block, slots, _, err := buildParagraphBlock("body", 1, lines, true)
+			block, slots, _, err := buildParagraphBlock("body", 1, lines, true, "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -509,7 +509,7 @@ func TestSourceLineParagraphKeepsPaperPositionWithoutOversizedReaderIndent(t *te
 				t.Fatal("paper line positions or six-character range lost")
 			}
 			if tc.wantIndent == 0 {
-				if _, _, _, err := buildParagraphBlock("body", 1, lines, false); err == nil {
+				if _, _, _, err := buildParagraphBlock("body", 1, lines, false, ""); err == nil {
 					t.Fatal("unpositioned paragraph accepted an oversized indent")
 				}
 			}

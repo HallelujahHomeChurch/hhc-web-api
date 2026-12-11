@@ -122,7 +122,7 @@ func runWithBatch(parent context.Context, args []string, input io.Reader, output
 		return queue.Enqueue(parent, []byte(`{"version":1}`))
 	}
 	if *version {
-		return json.NewEncoder(output).Encode(map[string]string{"poppler": onlinebulletins.PopplerVersion, "rendererArtifactSha256": rendererArtifactSHA256, "rendererV11ArtifactSha256": onlinebulletins.RendererV11SHA256, "rendererV8ArtifactSha256": rendererV8ArtifactSHA256, "templateManifestSha256": templateManifestSHA256, "rendererV2ArtifactSha256": rendererV2ArtifactSHA256, "templateV2ManifestSha256": templateV2ManifestSHA256})
+		return json.NewEncoder(output).Encode(map[string]string{"poppler": onlinebulletins.PopplerVersion, "rendererArtifactSha256": rendererArtifactSHA256, "rendererV13ArtifactSha256": onlinebulletins.RendererV13SHA256, "rendererV11ArtifactSha256": onlinebulletins.RendererV11SHA256, "rendererV8ArtifactSha256": rendererV8ArtifactSHA256, "templateManifestSha256": templateManifestSHA256, "rendererV2ArtifactSha256": rendererV2ArtifactSHA256, "templateV2ManifestSha256": templateV2ManifestSHA256})
 	}
 	if *verifyAssets {
 		if _, err := onlinebulletins.LoadBundledTemplateAssets(templateManifestFile, templateManifestSHA256); err != nil {

@@ -13,10 +13,10 @@ import (
 // AssembleRecognition consumes validated source-linked semantics, never the
 // legacy cover/body/hymn parsers or provider-owned assets/layout proof.
 func AssembleRecognition(source GeometryDocument, pages []RecognitionPage, results []RecognitionResult, canonical CanonicalIssue, snapshot TemplateSettings, assets []Asset) (DocumentCandidate, []ReviewIssue, error) {
-	return assembleRecognition(source, pages, results, canonical, snapshot, assets, false)
+	return assembleRecognition(source, pages, results, canonical, snapshot, assets, "v11")
 }
 
-func assembleRecognition(source GeometryDocument, pages []RecognitionPage, results []RecognitionResult, canonical CanonicalIssue, snapshot TemplateSettings, assets []Asset, paperSourceLayout bool) (DocumentCandidate, []ReviewIssue, error) {
+func assembleRecognition(source GeometryDocument, pages []RecognitionPage, results []RecognitionResult, canonical CanonicalIssue, snapshot TemplateSettings, assets []Asset, rendererVersion string) (DocumentCandidate, []ReviewIssue, error) {
 	if uuid.Validate(canonical.IssueID) != nil || canonical.Series != "general" || canonical.ContentLocale != "zh-Hant" || !validManifestAssets(assets) || snapshot.Version < 1 {
 		return DocumentCandidate{}, nil, fmt.Errorf("%w: identity", ErrRecognition)
 	}
@@ -28,9 +28,15 @@ func assembleRecognition(source GeometryDocument, pages []RecognitionPage, resul
 		return DocumentCandidate{}, nil, fmt.Errorf("%w: privacy", ErrRecognition)
 	}
 	document := Document{IssueID: canonical.IssueID, Series: canonical.Series, ContentLocale: canonical.ContentLocale, SchemaVersion: "1", TemplateVersion: "v1", TemplateSnapshot: &snapshot, SourceAssetChecksum: source.SourceSHA256, SourcePageCount: len(pages), LayoutManifest: LayoutManifest{TemplateVersion: "v1", RendererVersion: "v11", RendererArtifactSha256: RendererV11SHA256, Assets: append([]Asset(nil), assets...)}}
-	if paperSourceLayout {
-		document.LayoutManifest.RendererVersion = "v12"
-		document.LayoutManifest.RendererArtifactSha256 = RendererV12SHA256
+	paperSourceLayout := supportsSourceLines(rendererVersion)
+	switch rendererVersion {
+	case "", "v11":
+	case "v12":
+		document.LayoutManifest.RendererVersion, document.LayoutManifest.RendererArtifactSha256 = "v12", RendererV12SHA256
+	case "v13":
+		document.LayoutManifest.RendererVersion, document.LayoutManifest.RendererArtifactSha256 = "v13", RendererV13SHA256
+	default:
+		return DocumentCandidate{}, nil, ErrRecognition
 	}
 	for _, page := range allowed.Pages {
 		id := fmt.Sprintf("page-%d", page.Number)
@@ -46,6 +52,7 @@ func assembleRecognition(source GeometryDocument, pages []RecognitionPage, resul
 	}
 	var bodies []Component
 	bodyGroups := map[string]int{}
+	citedArticles := map[string]bool{}
 	var issues []ReviewIssue
 	groups := map[string]string{}
 	hymnGroups := map[string]int{}
@@ -162,6 +169,7 @@ func assembleRecognition(source GeometryDocument, pages []RecognitionPage, resul
 				}
 				for _, part := range selected {
 					original := native[part.ID]
+					original.boldBytes = original.boldBytes[min(part.sourceByteStart, len(original.boldBytes)):min(part.sourceByteStart+len(part.Text), len(original.boldBytes))]
 					original.Text, original.Box = part.Text, part.Box
 					parts = append(parts, original)
 				}
@@ -187,6 +195,8 @@ func assembleRecognition(source GeometryDocument, pages []RecognitionPage, resul
 				if parts[i].FontSize > 48 {
 					parts[i].FontSize = 24
 				}
+				// Preserve native weight even when an unbundled family is normalized.
+				parts[i].boldFace = strings.Contains(strings.ToLower(parts[i].FontFamily), "bold")
 				if _, known := sourceFontRole(parts[i].FontFamily); !known && !isWingdingsFont(parts[i].FontFamily) {
 					parts[i].FontFamily = "MingLiU"
 				}
@@ -213,9 +223,16 @@ func assembleRecognition(source GeometryDocument, pages []RecognitionPage, resul
 				}
 			}
 			ordinal++
-			block, slots, blockIssues, err := buildParagraphBlock(componentID, ordinal, lines, preserveSourceLines)
+			scriptureRole := ""
+			if rendererVersion == "v13" && recognized.Mode == "native" {
+				scriptureRole = recognitionScriptureRole(role, lines, citedArticles[componentID])
+			}
+			block, slots, blockIssues, err := buildParagraphBlock(componentID, ordinal, lines, preserveSourceLines, scriptureRole)
 			if err != nil {
 				return DocumentCandidate{}, nil, err
+			}
+			if block.ScriptureQuote {
+				citedArticles[componentID] = true
 			}
 			block.Style.LetterSpacing = 0
 			if role == "body_topic" || role == "body_paragraph" || role == "body_subtitle" {
@@ -317,6 +334,45 @@ func assembleRecognition(source GeometryDocument, pages []RecognitionPage, resul
 	}
 	issues = append(issues, validation...)
 	return DocumentCandidate{Document: &document, Evidence: allowed}, issues, nil
+}
+
+var scriptureOrdinal = regexp.MustCompile(`第([一二三四五六七八九十百零〇廿卅卌0-9]+)([章篇節])`)
+var scriptureContinuation = regexp.MustCompile(`^(?:第)?[一二三四五六七八九十百零〇廿卅卌0-9]+(?:[-－–—至][一二三四五六七八九十百零〇廿卅卌0-9]+)?節[：:]`)
+
+// A verse-number-only continuation has meaning inside the same cited article.
+// Its native typography must corroborate the quotation across the entire block.
+func recognitionScriptureRole(role string, lines []geometryLine, citedArticle bool) string {
+	if role == "cover_verse" {
+		return role
+	}
+	if len(lines) == 0 || (role != "body_quote" && role != "body_paragraph") {
+		return ""
+	}
+	first := strings.Join(strings.Fields(lineText(lines[0])), "")
+	if scriptureParagraphStart.MatchString(first) {
+		return "body_scripture"
+	}
+	fullReference := scriptureParagraphStart.MatchString(scriptureOrdinal.ReplaceAllString(first, "${1}${2}"))
+	if !fullReference && !(citedArticle && scriptureContinuation.MatchString(first)) {
+		return ""
+	}
+	hasKai := false
+	for _, line := range lines {
+		for _, part := range line.parts {
+			font, _ := sourceFontRole(part.FontFamily)
+			switch font {
+			case "scripture":
+				hasKai = true
+			case "emphasis":
+			default:
+				return ""
+			}
+		}
+	}
+	if hasKai {
+		return "body_scripture"
+	}
+	return ""
 }
 
 // Wrapped headings may occupy several lines, but must fit the same source frame.
@@ -421,6 +477,7 @@ func recognitionContentParts(parts []GeometryText, role string) []GeometryText {
 			remaining -= len(parts[0].Text)
 			parts = parts[1:]
 		} else {
+			parts[0].boldBytes = parts[0].boldBytes[min(remaining, len(parts[0].boldBytes)):]
 			parts[0].Text = parts[0].Text[remaining:]
 			remaining = 0
 		}
