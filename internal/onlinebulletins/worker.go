@@ -129,6 +129,7 @@ func (w ExtractionWorker) runLayout(parent context.Context, job LayoutJob) error
 	ctx, cancel := context.WithDeadline(parent, deadline)
 	defer cancel()
 	processing, stop := context.WithDeadline(ctx, deadline.Add(-10*time.Second))
+	failureCode := "layout_validation_failed"
 	result, err := func() (result LayoutResult, err error) {
 		defer func() {
 			if recover() != nil {
@@ -142,7 +143,18 @@ func (w ExtractionWorker) runLayout(parent context.Context, job LayoutJob) error
 		if err := processing.Err(); err != nil {
 			return result, err
 		}
-		result, err = w.Validate(processing, job.Document, job.Canonical)
+		// A saved plan was bound to this immutable revision and its diagnosis.
+		// Spend the new lease on the candidate and its native verification.
+		if job.Automatic && w.RepairLayout != nil && job.Repair != nil && ValidLayoutRepairAttempt(job, *job.Repair) && job.Attempts > 1 {
+			issues := job.Repair.Issues
+			if len(job.RejectedIssues) > 0 {
+				issues = job.RejectedIssues
+				failureCode = "layout_repair_rejected"
+			}
+			err = &LayoutReviewError{Issues: issues}
+		} else {
+			result, err = w.Validate(processing, job.Document, job.Canonical)
+		}
 		if err == nil {
 			return result, nil
 		}
@@ -159,9 +171,20 @@ func (w ExtractionWorker) runLayout(parent context.Context, job LayoutJob) error
 		first := issues[0]
 		slog.Info("bulletin layout validation failed", "job", job.ID, "revision", job.Revision, "attempt", job.Attempts, "code", first.Code, "sourcePage", first.SourcePage, "component", first.ComponentID, "block", first.BlockID, "fixedElement", first.FixedElement, "findings", len(issues), "repairEligibility", reason)
 		if reason == "eligible" {
+			if job.Attempts >= w.MaxAttempts && failureCode != "layout_repair_rejected" {
+				failureCode = "layout_review_required"
+			}
 			repaired, repairErr := w.RepairLayout(processing, job, issues)
 			if repairErr == nil {
 				return repaired, nil
+			}
+			var latest *LayoutReviewError
+			if errors.As(repairErr, &latest) {
+				if job.Repair != nil && (len(job.RejectedIssues) > 0 || job.Repair.ErrorCode != "") {
+					job.RepairSteps = append(job.RepairSteps, LayoutRepairStep{Attempt: job.Attempts, Issues: issues})
+				}
+				failureCode = "layout_repair_rejected"
+				return LayoutResult{}, repairErr
 			}
 			if errors.Is(repairErr, ErrLayoutLease) {
 				return LayoutResult{}, repairErr
@@ -171,7 +194,7 @@ func (w ExtractionWorker) runLayout(parent context.Context, job LayoutJob) error
 	}()
 	stop()
 	if err != nil {
-		return w.Store.FailOnlineBulletinLayout(ctx, job, "layout_validation_failed", layoutReviewIssues(err), time.Now().UTC(), w.MaxAttempts)
+		return w.Store.FailOnlineBulletinLayout(ctx, job, failureCode, layoutReviewIssues(err), time.Now().UTC(), w.MaxAttempts)
 	}
 	return w.Store.CompleteOnlineBulletinLayout(ctx, job, result, time.Now().UTC())
 }

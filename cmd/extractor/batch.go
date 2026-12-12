@@ -207,7 +207,7 @@ func runBatch(ctx context.Context) error {
 					return onlinebulletins.LayoutResult{}, err
 				}
 			}
-			repaired, err := onlinebulletins.ApplyLayoutRepairEvidence(job, issues, evidence)
+			repaired, err := onlinebulletins.LayoutRepairCandidate(job, issues, evidence)
 			if err != nil {
 				return onlinebulletins.LayoutResult{}, err
 			}

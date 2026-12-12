@@ -147,6 +147,63 @@ func ApplyLayoutRepairEvidence(job LayoutJob, issues []ReviewIssue, evidence Lay
 	return ApplyLayoutRepair(job, issues, evidence.Plan)
 }
 
+// LayoutRepairCandidate resumes a saved plan after interruption. When native
+// measurement rejected it, keep its other changes and fit only the remaining
+// diagnosed blocks. Use the original revision for every readability bound.
+func LayoutRepairCandidate(job LayoutJob, issues []ReviewIssue, evidence LayoutRepairEvidence) (Document, error) {
+	if len(job.RejectedIssues) == 0 && evidence.ErrorCode == "" {
+		return ApplyLayoutRepairEvidence(job, issues, evidence)
+	}
+	if !ValidLayoutRepairAttempt(job, evidence) || !slices.Equal(issues, job.RejectedIssues) && !slices.Equal(issues, evidence.Issues) {
+		return Document{}, ErrLayoutRunner
+	}
+	// Keep earlier verified style choices, including blocks outside the new
+	// diagnosis. The final cross-revision check also bounds cumulative changes.
+	original := job.Document
+	if evidence.ErrorCode == "" {
+		var err error
+		job.Document, err = ApplyLayoutRepairEvidence(job, evidence.Issues, evidence)
+		if err != nil {
+			return Document{}, err
+		}
+	}
+	originalSizes := map[string]float64{}
+	for _, component := range original.Components {
+		for _, block := range componentBlocks(&component) {
+			originalSizes[block.ID] = block.Style.FontSize
+		}
+	}
+	steps := append(slices.Clone(job.RepairSteps), LayoutRepairStep{Attempt: job.Attempts, Issues: issues})
+	if len(steps) > 10 {
+		return Document{}, ErrLayoutRunner
+	}
+	last := 0
+	for _, step := range steps {
+		if step.Attempt <= last || step.Attempt > job.Attempts {
+			return Document{}, ErrLayoutRunner
+		}
+		last = step.Attempt
+		scale := .9
+		if step.Attempt >= 3 {
+			scale = .8
+		}
+		plan := LayoutRepairPlan{}
+		for _, block := range repairableBlocks(job, step.Issues) {
+			size := min(block.Style.FontSize, max(12, originalSizes[block.ID]*scale))
+			plan.Styles = append(plan.Styles, LayoutStyleDecision{BlockID: block.ID, FontSize: size, LineHeight: 1.25 * size})
+		}
+		var err error
+		job.Document, err = ApplyLayoutRepair(job, step.Issues, plan)
+		if err != nil {
+			return Document{}, err
+		}
+	}
+	if !validComposedPresentation(original, job.Document) {
+		return Document{}, ErrLayoutRunner
+	}
+	return job.Document, nil
+}
+
 func (c *AzureExtractor) PlanLayoutRepair(ctx context.Context, job LayoutJob, issues []ReviewIssue) (LayoutRepairEvidence, error) {
 	var evidence LayoutRepairEvidence
 	blocks := repairableBlocks(job, issues)
