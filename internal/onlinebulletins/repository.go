@@ -23,7 +23,13 @@ type ExtractionJob struct {
 	LearningRules                      []LearningRuleInput
 }
 
+type LayoutRepairStep struct {
+	Attempt int           `json:"attempt"`
+	Issues  []ReviewIssue `json:"issues"`
+}
+
 type LayoutJob struct {
+	RepairSteps                                                     []LayoutRepairStep
 	Automatic                                                       bool
 	Repair                                                          *LayoutRepairEvidence
 	RejectedIssues                                                  []ReviewIssue

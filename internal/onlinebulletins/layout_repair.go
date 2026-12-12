@@ -167,26 +167,41 @@ func LayoutRepairCandidate(job LayoutJob, issues []ReviewIssue, evidence LayoutR
 			return Document{}, err
 		}
 	}
-	scale := .9
-	if job.Attempts >= 3 {
-		scale = .8
-	}
 	originalSizes := map[string]float64{}
 	for _, component := range original.Components {
 		for _, block := range componentBlocks(&component) {
 			originalSizes[block.ID] = block.Style.FontSize
 		}
 	}
-	plan := LayoutRepairPlan{}
-	for _, block := range repairableBlocks(job, issues) {
-		size := min(block.Style.FontSize, max(12, originalSizes[block.ID]*scale))
-		plan.Styles = append(plan.Styles, LayoutStyleDecision{BlockID: block.ID, FontSize: size, LineHeight: 1.25 * size})
-	}
-	result, err := ApplyLayoutRepair(job, issues, plan)
-	if err != nil || !validComposedPresentation(original, result) {
+	steps := append(slices.Clone(job.RepairSteps), LayoutRepairStep{Attempt: job.Attempts, Issues: issues})
+	if len(steps) > 10 {
 		return Document{}, ErrLayoutRunner
 	}
-	return result, nil
+	last := 0
+	for _, step := range steps {
+		if step.Attempt <= last || step.Attempt > job.Attempts {
+			return Document{}, ErrLayoutRunner
+		}
+		last = step.Attempt
+		scale := .9
+		if step.Attempt >= 3 {
+			scale = .8
+		}
+		plan := LayoutRepairPlan{}
+		for _, block := range repairableBlocks(job, step.Issues) {
+			size := min(block.Style.FontSize, max(12, originalSizes[block.ID]*scale))
+			plan.Styles = append(plan.Styles, LayoutStyleDecision{BlockID: block.ID, FontSize: size, LineHeight: 1.25 * size})
+		}
+		var err error
+		job.Document, err = ApplyLayoutRepair(job, step.Issues, plan)
+		if err != nil {
+			return Document{}, err
+		}
+	}
+	if !validComposedPresentation(original, job.Document) {
+		return Document{}, ErrLayoutRunner
+	}
+	return job.Document, nil
 }
 
 func (c *AzureExtractor) PlanLayoutRepair(ctx context.Context, job LayoutJob, issues []ReviewIssue) (LayoutRepairEvidence, error) {

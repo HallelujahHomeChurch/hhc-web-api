@@ -445,7 +445,7 @@ func (r *Repository) resumeBulletinPublication(ctx context.Context, tx *sql.Tx, 
 		}
 		return enqueueOnlineBulletinWake(ctx, tx, state.update, now)
 	case "layout":
-		if err := productAffected(tx.ExecContext(ctx, `UPDATE hhc_web.online_bulletin_layout_job l SET status='queued',attempts=0,available_at=$2,last_error_code='',review_issues='[]',updated_at=$2 FROM hhc_web.online_bulletin_document d WHERE l.id=$1 AND l.status='failed' AND d.id=l.document_id AND d.local_revision=l.source_revision AND d.incoming_revision IS NULL AND (l.review_issues='[]' OR $3 AND l.last_error_code='layout_validation_failed' AND l.repair_json IS NOT NULL)`, state.layout, now, state.retryLocatedLayout)); err != nil {
+		if err := productAffected(tx.ExecContext(ctx, `UPDATE hhc_web.online_bulletin_layout_job l SET status='queued',attempts=0,available_at=$2,last_error_code='',review_issues='[]',repair_json=repair_json-'retrySteps',updated_at=$2 FROM hhc_web.online_bulletin_document d WHERE l.id=$1 AND l.status='failed' AND d.id=l.document_id AND d.local_revision=l.source_revision AND d.incoming_revision IS NULL AND (l.review_issues='[]' OR $3 AND l.last_error_code='layout_validation_failed' AND l.repair_json IS NOT NULL)`, state.layout, now, state.retryLocatedLayout)); err != nil {
 			return err
 		}
 		return enqueueOnlineBulletinWake(ctx, tx, state.layout, now)

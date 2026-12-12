@@ -180,6 +180,9 @@ func (w ExtractionWorker) runLayout(parent context.Context, job LayoutJob) error
 			}
 			var latest *LayoutReviewError
 			if errors.As(repairErr, &latest) {
+				if job.Repair != nil && (len(job.RejectedIssues) > 0 || job.Repair.ErrorCode != "") {
+					job.RepairSteps = append(job.RepairSteps, LayoutRepairStep{Attempt: job.Attempts, Issues: issues})
+				}
 				failureCode = "layout_repair_rejected"
 				return LayoutResult{}, repairErr
 			}

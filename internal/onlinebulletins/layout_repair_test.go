@@ -109,6 +109,14 @@ func TestWorkerResumesRejectedPlanFromMeasuredLocation(t *testing.T) {
 		t.Fatal(err)
 	}
 	job.Repair, job.RejectedIssues = &evidence, previous
+	third := job
+	third.Attempts = 3
+	third.RepairSteps = []LayoutRepairStep{{Attempt: 2, Issues: previous}}
+	third.RejectedIssues = []ReviewIssue{{Code: "layout_validation_failed", ComponentID: "cover", BlockID: "block-work", SourcePage: 1, Blocking: true}}
+	next, err := LayoutRepairCandidate(third, third.RejectedIssues, evidence)
+	if err != nil || next.Components[0].Cover.Welcome[0].Style.FontSize != 14.4 || next.Components[0].Cover.Work[0].Blocks[0].Style.FontSize != 12.8 || next.Components[1].BodySection.Blocks[0].Style.FontSize != 14 {
+		t.Fatal("later diagnosis reverted earlier successes", err)
+	}
 	latest := ReviewIssue{Code: "layout_validation_failed", SourcePage: 3, Blocking: true}
 	store := &extractionStoreStub{}
 	worker := ExtractionWorker{Store: store, MaxAttempts: 3, Timeout: 2 * time.Minute,

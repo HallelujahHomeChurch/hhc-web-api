@@ -14,7 +14,7 @@ import (
 )
 
 func TestLayoutRepairPersistsOnceAndIsFencedByCurrentAutomaticAuthority(t *testing.T) {
-	for _, scenario := range []string{"resume", "rejected", "legacy-release", "cancelled", "lease"} {
+	for _, scenario := range []string{"resume", "rejected", "revoked-after-claim", "legacy-release", "cancelled", "lease"} {
 		t.Run(scenario, func(t *testing.T) {
 			db := accessDB(t)
 			ctx, now := context.Background(), time.Now().UTC()
@@ -124,6 +124,7 @@ func TestLayoutRepairPersistsOnceAndIsFencedByCurrentAutomaticAuthority(t *testi
 				return
 			}
 			if scenario == "rejected" {
+				layout.RepairSteps = []onlinebulletins.LayoutRepairStep{{Attempt: 1, Issues: issues}}
 				if err = repo.FailOnlineBulletinLayout(ctx, *layout, "layout_repair_rejected", issues, now, 3); err != nil {
 					t.Fatal(err)
 				}
@@ -134,6 +135,21 @@ func TestLayoutRepairPersistsOnceAndIsFencedByCurrentAutomaticAuthority(t *testi
 			}
 			if scenario == "rejected" && !slices.Equal(reclaimed.RejectedIssues, issues) {
 				t.Fatal("lost native retry diagnosis")
+			}
+			if scenario == "rejected" && (len(reclaimed.RepairSteps) != 1 || !slices.Equal(reclaimed.RepairSteps[0].Issues, issues)) {
+				t.Fatal("lost previous applied repair")
+			}
+			if scenario == "revoked-after-claim" {
+				if _, err = db.Exec(`UPDATE hhc_web.bulletin_version SET auto_publish=false WHERE issue_id=$1`, source.Canonical.IssueID); err != nil {
+					t.Fatal(err)
+				}
+				if err = repo.CompleteOnlineBulletinLayout(ctx, *reclaimed, measuredLayout(t, *reclaimed), now.Add(62*time.Second)); err != nil {
+					t.Fatal(err)
+				}
+				var fenced bool
+				if err = db.QueryRow(`SELECT l.status='superseded' AND l.result_revision IS NULL AND d.local_revision=l.source_revision FROM hhc_web.online_bulletin_layout_job l JOIN hhc_web.online_bulletin_document d ON d.id=l.document_id WHERE l.id=$1`, layout.ID).Scan(&fenced); err != nil || !fenced {
+					t.Fatal("withdrawn work wrote a new draft", err)
+				}
 			}
 			if _, err = onlinebulletins.ApplyLayoutRepairEvidence(*reclaimed, issues, *reclaimed.Repair); err != nil {
 				t.Fatal("repair checkpoint lost its binding", err)
