@@ -890,6 +890,8 @@ func handleError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusBadRequest, "invalid_request", "The request is invalid.")
 	case errors.Is(err, bulletins.ErrNotFound):
 		writeError(w, http.StatusNotFound, "not_found", "The bulletin was not found.")
+	case errors.Is(err, bulletins.ErrPaperRendererChanged):
+		writeError(w, http.StatusConflict, "bulletin_renderer_changed", "Re-extract the current Traditional PDF and review the new layout before publishing.")
 	case errors.Is(err, bulletins.ErrConflict):
 		writeError(w, http.StatusConflict, "conflict", "The request conflicts with an existing resource.")
 	case errors.Is(err, bulletins.ErrDeletePublished):

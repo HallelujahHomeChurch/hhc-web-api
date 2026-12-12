@@ -24,7 +24,7 @@ func claimSimplifiedRelease(t *testing.T, db *sql.DB, id string, now time.Time) 
 }
 
 func TestPublishedSimplifiedReleaseUsesFrozenSourceAndPublishesOnce(t *testing.T) {
-	for _, scenario := range []string{"paired-withdrawal-in-flight", "paired-withdrawal", "clean", "llm-assessed", "explicit-republish-derived", "llm-missing-assessment", "reuploaded-before-assessment", "republished-source", "superseded-failure", "draft-edit", "metadata-edit", "unpublished", "layout-failed", "lease-fenced", "audit-failure", "source-withdrawn-before-conversion", "retagged-claim", "retry-conversion", "product-retry-conversion", "retry-layout", "target-metadata-edit"} {
+	for _, scenario := range []string{"paired-withdrawal-in-flight", "paired-withdrawal", "clean", "stale-renderer", "llm-assessed", "explicit-republish-derived", "llm-missing-assessment", "reuploaded-before-assessment", "republished-source", "superseded-failure", "draft-edit", "metadata-edit", "unpublished", "layout-failed", "lease-fenced", "audit-failure", "source-withdrawn-before-conversion", "retagged-claim", "retry-conversion", "product-retry-conversion", "retry-layout", "target-metadata-edit"} {
 		t.Run(scenario, func(t *testing.T) {
 			db := accessDB(t)
 			now := time.Now().UTC()
@@ -347,6 +347,9 @@ func TestPublishedSimplifiedReleaseUsesFrozenSourceAndPublishesOnce(t *testing.T
 				}
 				return
 			}
+			if scenario == "stale-renderer" {
+				repo.WithBulletinSourcePaperLayout("v13")
+			}
 			err = repo.CompleteSimplifiedRelease(ctx, e, now.Add(11*time.Second))
 			if scenario == "audit-failure" {
 				if err == nil {
@@ -364,7 +367,7 @@ func TestPublishedSimplifiedReleaseUsesFrozenSourceAndPublishesOnce(t *testing.T
 				t.Fatal(err)
 			}
 			want := 1
-			if scenario == "unpublished" || scenario == "layout-failed" || scenario == "audit-failure" || scenario == "target-metadata-edit" || scenario == "metadata-edit" {
+			if scenario == "stale-renderer" || scenario == "unpublished" || scenario == "layout-failed" || scenario == "audit-failure" || scenario == "target-metadata-edit" || scenario == "metadata-edit" {
 				want = 0
 			}
 			if count != want {
