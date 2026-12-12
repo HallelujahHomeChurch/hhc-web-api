@@ -1,10 +1,10 @@
 import {open} from 'node:fs/promises';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 
-import {fitMeasuredSourceHeadings} from './source-headings.mjs';
+import {fitMeasuredSourceLayout} from './source-headings.mjs';
 
 export async function composeWithDiagnostics(input, renderer) {
-  const fitted = await fitMeasuredSourceHeadings(input, renderer);
+  const fitted = await fitMeasuredSourceLayout(input, renderer);
   if (fitted) {
     try {
       return await renderer.composeBulletinLayout(fitted);

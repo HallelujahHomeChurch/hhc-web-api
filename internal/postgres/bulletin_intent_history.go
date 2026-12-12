@@ -130,12 +130,14 @@ func (r *Repository) recordBulletinJobFailure(ctx context.Context, tx *sql.Tx, e
 
 // Existing automatic reconciliation also closes epochs whose bounded job failed
 // during lease-expiry/attempt-limit maintenance. No new resident worker is added.
-func (r *Repository) reconcileFailedBulletinIntent(ctx context.Context, tx *sql.Tx, now time.Time) (bool, error) {
-	var extraction string
-	err := tx.QueryRowContext(ctx, `SELECT e.id::text FROM hhc_web.bulletin_issue i JOIN hhc_web.bulletin_version v ON v.issue_id=i.id AND v.series='general' AND v.locale='zh-Hant' JOIN hhc_web.online_bulletin_extraction_job e ON e.publication_intent_id=v.online_intent_id AND e.publication_intent_epoch=v.online_intent_epoch AND e.issue_id=i.id LEFT JOIN hhc_web.online_bulletin_document d ON d.id=e.document_id
+const failedBulletinIntentFrom = ` FROM hhc_web.bulletin_issue i JOIN hhc_web.bulletin_version v ON v.issue_id=i.id AND v.series='general' AND v.locale='zh-Hant' JOIN hhc_web.online_bulletin_extraction_job e ON e.publication_intent_id=v.online_intent_id AND e.publication_intent_epoch=v.online_intent_epoch AND e.issue_id=i.id LEFT JOIN hhc_web.online_bulletin_document d ON d.id=e.document_id
  WHERE v.online_intent_epoch>0 AND v.auto_publish AND e.auto_publish AND NOT e.superseded AND e.source_asset_id=v.pdf_asset_id AND e.source_asset_checksum=v.pdf_sha256
  AND (SELECT status IN('authorized','running') FROM hhc_web.online_bulletin_intent_transition WHERE intent_id=v.online_intent_id ORDER BY sequence DESC LIMIT 1)
- AND (e.status='failed' OR EXISTS(SELECT 1 FROM hhc_web.online_bulletin_update_job u WHERE u.extraction_job_id=e.id AND (u.status='failed' OR EXISTS(SELECT 1 FROM hhc_web.publication_workflow w WHERE w.id=u.pdf_workflow_id AND w.status='failed') OR EXISTS(SELECT 1 FROM hhc_web.online_bulletin_layout_job l WHERE l.document_id=u.document_id AND l.source_revision=u.result_revision AND l.status='failed'))))
+ AND (e.status='failed' OR EXISTS(SELECT 1 FROM hhc_web.online_bulletin_update_job u WHERE u.extraction_job_id=e.id AND (u.status='failed' OR EXISTS(SELECT 1 FROM hhc_web.publication_workflow w WHERE w.id=u.pdf_workflow_id AND w.status='failed') OR EXISTS(SELECT 1 FROM hhc_web.online_bulletin_layout_job l WHERE l.document_id=u.document_id AND l.source_revision=u.result_revision AND l.source_revision=d.local_revision AND l.status='failed' AND l.id=(SELECT latest.id FROM hhc_web.online_bulletin_layout_job latest WHERE latest.document_id=l.document_id AND latest.source_revision=l.source_revision ORDER BY latest.created_at DESC,latest.id DESC LIMIT 1)))))`
+
+func (r *Repository) reconcileFailedBulletinIntent(ctx context.Context, tx *sql.Tx, now time.Time) (bool, error) {
+	var extraction string
+	err := tx.QueryRowContext(ctx, `SELECT e.id::text`+failedBulletinIntentFrom+`
  ORDER BY i.id LIMIT 1 FOR UPDATE OF i,v,e SKIP LOCKED`).Scan(&extraction)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil

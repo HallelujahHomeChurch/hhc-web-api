@@ -97,3 +97,37 @@ func TestPageRepairTargetsExcludeCrossPageBlocks(t *testing.T) {
 		t.Fatal("page-wide repair included cross-page blocks")
 	}
 }
+
+func TestWorkerResumesRejectedPlanFromMeasuredLocation(t *testing.T) {
+	job := LayoutJob{Document: validDocument(4), Automatic: true, Attempts: 2, LeaseUntil: time.Now().Add(2 * time.Minute)}
+	initial := []ReviewIssue{{Code: "layout_validation_failed", ComponentID: "body", BlockID: "block-body", SourcePage: 2, Blocking: true}}
+	previous := []ReviewIssue{{Code: "layout_validation_failed", ComponentID: "cover", BlockID: "block-welcome", SourcePage: 1, Blocking: true}}
+	plan := LayoutRepairPlan{Styles: []LayoutStyleDecision{{BlockID: "block-body", FontSize: 14, LineHeight: 20}}}
+	client, calls := updateServer(t, []any{plan}, nil)
+	evidence, err := client.PlanLayoutRepair(context.Background(), job, initial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	job.Repair, job.RejectedIssues = &evidence, previous
+	latest := ReviewIssue{Code: "layout_validation_failed", SourcePage: 3, Blocking: true}
+	store := &extractionStoreStub{}
+	worker := ExtractionWorker{Store: store, MaxAttempts: 3, Timeout: 2 * time.Minute,
+		Validate: func(context.Context, Document, CanonicalMetadata) (LayoutResult, error) {
+			t.Fatal("repeated original compose")
+			return LayoutResult{}, nil
+		},
+		RepairLayout: func(ctx context.Context, job LayoutJob, issues []ReviewIssue) (LayoutResult, error) {
+			if !reflect.DeepEqual(issues, previous) {
+				t.Fatal("lost measured location")
+			}
+			doc, err := LayoutRepairCandidate(job, issues, *job.Repair)
+			if err != nil || !validComposedPresentation(job.Document, doc) || doc.Components[1].BodySection.Blocks[0].Style.FontSize != 14 {
+				t.Fatal("lost validated style plan", err)
+			}
+			return LayoutResult{}, &LayoutReviewError{Issues: []ReviewIssue{latest}}
+		},
+	}
+	if err = worker.runLayout(context.Background(), job); err != nil || *calls != 1 || !reflect.DeepEqual(store.layoutIssues, [][]ReviewIssue{{latest}}) || !reflect.DeepEqual(store.layoutFailed, []string{"layout_repair_rejected"}) {
+		t.Fatal("repair did not checkpoint latest findings", err, store.layoutFailed)
+	}
+}

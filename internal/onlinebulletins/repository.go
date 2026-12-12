@@ -26,6 +26,7 @@ type ExtractionJob struct {
 type LayoutJob struct {
 	Automatic                                                       bool
 	Repair                                                          *LayoutRepairEvidence
+	RejectedIssues                                                  []ReviewIssue
 	ID, DocumentID, LeaseToken, ContentHash, RendererArtifactSHA256 string
 	Revision                                                        int64
 	Attempts                                                        int

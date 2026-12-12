@@ -28,6 +28,7 @@ type bulletinProductState struct {
 	onlineVersion                                                   int64
 	traditionalRevision                                             sql.NullInt64
 	metadataMismatch, extractionBlocked, layoutBlocked              bool
+	retryLocatedLayout                                              bool
 	stage                                                           string
 }
 
@@ -66,6 +67,8 @@ func (r *Repository) loadBulletinProductStates(ctx context.Context, query bullet
  COALESCE(e.snapshot_json->'issues' @> '[{"code":"canonical_source_mismatch"}]',false),
  COALESCE(e.status='review_ready' AND e.result_revision IS NULL,false),
  COALESCE(l.review_issues<>'[]'::jsonb OR l.status='ready' AND lr.review_issues<>'[]'::jsonb,false),
+ COALESCE(l.status='failed' AND l.last_error_code='layout_validation_failed' AND l.has_repair AND d.local_revision=u.result_revision AND d.incoming_revision IS NULL
+ AND l.canonical_metadata=m.value AND NOT EXISTS(SELECT 1 FROM jsonb_array_elements(l.review_issues) finding WHERE finding->>'code' IS DISTINCT FROM 'layout_validation_failed'),false),
  mc.metadata_json,COALESCE(ml.id::text,''),COALESCE(ml.status,''),COALESCE(ml.review_issues<>'[]'::jsonb,false),
  COALESCE(dc.last_error_code IN('derived_content_not_ready','conversion_source_changed') OR dl.review_issues<>'[]'::jsonb,false)
  FROM hhc_web.bulletin_issue i JOIN hhc_web.bulletin_version v ON v.issue_id=i.id AND v.series='general' AND v.locale='zh-Hant'
@@ -83,7 +86,7 @@ func (r *Repository) loadBulletinProductStates(ctx context.Context, query bullet
  LEFT JOIN LATERAL(SELECT status,last_error FROM hhc_web.outbox_event WHERE aggregate_id=i.id AND event_type='bulletin.online.ensure_extraction' AND payload_json->>'assetId'=v.pdf_asset_id AND payload_json->>'requestId'=v.auto_publish_request ORDER BY created_at DESC,id DESC LIMIT 1) upload ON v.auto_publish
  LEFT JOIN LATERAL(SELECT * FROM hhc_web.online_bulletin_extraction_job WHERE document_id=d.id AND source_asset_id=v.pdf_asset_id AND source_asset_checksum=v.pdf_sha256 AND extractor_version=$2 AND NOT superseded AND auto_publish AND authorizer_request_id=v.auto_publish_request AND COALESCE(snapshot_json->'canonicalMetadata',requested_metadata)=m.value ORDER BY created_at DESC,id DESC LIMIT 1) e ON v.auto_publish
  LEFT JOIN hhc_web.online_bulletin_update_job u ON u.extraction_job_id=e.id AND u.protocol_sha256=$3
- LEFT JOIN LATERAL(SELECT id,status,result_revision,last_error_code,review_issues FROM hhc_web.online_bulletin_layout_job WHERE document_id=d.id AND source_revision=u.result_revision ORDER BY created_at DESC,id DESC LIMIT 1) l ON true
+ LEFT JOIN LATERAL(SELECT id,status,result_revision,last_error_code,review_issues,repair_json IS NOT NULL AS has_repair,canonical_metadata FROM hhc_web.online_bulletin_layout_job WHERE document_id=d.id AND source_revision=u.result_revision ORDER BY created_at DESC,id DESC LIMIT 1) l ON true
  LEFT JOIN hhc_web.online_bulletin_revision lr ON lr.document_id=d.id AND lr.revision=l.result_revision
  LEFT JOIN hhc_web.bulletin_independent_release b ON b.intent_id=v.online_intent_id
  LEFT JOIN hhc_web.publication_workflow w ON w.id=COALESCE(b.pdf_workflow_id,u.pdf_workflow_id)
@@ -104,7 +107,7 @@ func (r *Repository) loadBulletinProductStates(ctx context.Context, query bullet
 			&a.PDF, &a.Traditional, &a.Simplified, &c.PDF, &c.Traditional, &c.Simplified,
 			&p.uploadStatus, &p.uploadError, &p.extraction, &p.extractionStatus, &p.extractionError,
 			&p.update, &p.updateStatus, &p.updateError, &p.sourceAssessment, &p.layout, &p.layoutStatus, &p.layoutError,
-			&p.pdfStatus, &p.derived, &p.derivedStatus, &p.derivedError, &p.metadataMismatch, &p.extractionBlocked, &p.layoutBlocked, &pending, &p.correction, &p.correctionStatus, &p.correctionBlocked, &p.derivedBlocked); err != nil {
+			&p.pdfStatus, &p.derived, &p.derivedStatus, &p.derivedError, &p.metadataMismatch, &p.extractionBlocked, &p.layoutBlocked, &p.retryLocatedLayout, &pending, &p.correction, &p.correctionStatus, &p.correctionBlocked, &p.derivedBlocked); err != nil {
 			return nil, err
 		}
 		if len(pending) > 0 && json.Unmarshal(pending, &p.outcome.PendingMetadata) != nil {
@@ -210,6 +213,8 @@ func (p *bulletinProductState) classify(productEnabled bool) {
 		} else {
 			attention("review_required", "review", "")
 		}
+	case p.automatic && p.retryLocatedLayout:
+		attention("processing_failed", "resume", "layout")
 	case p.automatic && p.layoutBlocked && p.layoutStatus != "queued" && p.layoutStatus != "validating":
 		attention("review_required", "review", "")
 	case p.automatic && p.layoutStatus == "failed":
@@ -440,7 +445,7 @@ func (r *Repository) resumeBulletinPublication(ctx context.Context, tx *sql.Tx, 
 		}
 		return enqueueOnlineBulletinWake(ctx, tx, state.update, now)
 	case "layout":
-		if err := productAffected(tx.ExecContext(ctx, `UPDATE hhc_web.online_bulletin_layout_job l SET status='queued',attempts=0,available_at=$2,last_error_code='',updated_at=$2 FROM hhc_web.online_bulletin_document d WHERE l.id=$1 AND l.status='failed' AND d.id=l.document_id AND d.local_revision=l.source_revision AND d.incoming_revision IS NULL AND l.review_issues='[]'`, state.layout, now)); err != nil {
+		if err := productAffected(tx.ExecContext(ctx, `UPDATE hhc_web.online_bulletin_layout_job l SET status='queued',attempts=0,available_at=$2,last_error_code='',review_issues='[]',updated_at=$2 FROM hhc_web.online_bulletin_document d WHERE l.id=$1 AND l.status='failed' AND d.id=l.document_id AND d.local_revision=l.source_revision AND d.incoming_revision IS NULL AND (l.review_issues='[]' OR $3 AND l.last_error_code='layout_validation_failed' AND l.repair_json IS NOT NULL)`, state.layout, now, state.retryLocatedLayout)); err != nil {
 			return err
 		}
 		return enqueueOnlineBulletinWake(ctx, tx, state.layout, now)

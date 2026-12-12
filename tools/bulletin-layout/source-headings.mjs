@@ -54,8 +54,52 @@ function fitAttribution(page, title, component, measurements, pageWidth) {
   return true;
 }
 
-// Measure source-positioned V12 headings before the expensive full compose.
-export async function fitMeasuredSourceHeadings(input, renderer) {
+function inkBounds(slot) {
+  let bounds;
+  for (const fragment of slot?.fragments ?? []) {
+    for (const {x, y, width, height} of fragment.lines) {
+      if (width <= 0) continue;
+      if (!bounds) bounds = {left: x, right: x + width, y, height};
+      if (Math.abs(y - bounds.y) > 1) return;
+      bounds.left = Math.min(bounds.left, x);
+      bounds.right = Math.max(bounds.right, x + width);
+    }
+  }
+  return bounds;
+}
+
+// Repair only two diagnosed source runs sharing a baseline and a body section.
+// Use rendered ink rather than the source allocation (which can span the row).
+function fitSourcePairs(page, measured, findings, bodyBlocks) {
+  const rows = new Map();
+  const metrics = new Map(measured.slots.map(slot => [slot.slotId, slot]));
+  for (const slot of page.slots) {
+    if (!slot.sourceLine || !bodyBlocks.has(slot.blockId)) continue;
+    const row = rows.get(slot.box.y) ?? [];
+    row.push(slot);
+    rows.set(slot.box.y, row);
+  }
+  let changed = false;
+  for (const row of rows.values()) {
+    if (row.length !== 2 || !row.every(slot => findings.has(slot.id))) continue;
+    const [left, right] = row.sort((a, b) => a.box.x - b.box.x);
+    if (left.componentId !== right.componentId || left.box.x >= right.box.x) continue;
+    const first = inkBounds(metrics.get(left.id));
+    const second = inkBounds(metrics.get(right.id));
+    if (!first || !second || Math.abs(first.y - second.y) > 1) continue;
+    const overlap = first.right - second.left;
+    const shift = overlap + 1;
+    const room = (right.box.x + right.box.width) * measured.width - second.right;
+    if (!(overlap > 0 && shift <= first.height / 2 && room >= shift + 1)) continue;
+    right.box.x += shift / measured.width;
+    right.box.width -= shift / measured.width;
+    changed = true;
+  }
+  return changed;
+}
+
+// Fit diagnosed source-positioned runs before full composition and validation.
+export async function fitMeasuredSourceLayout(input, renderer) {
   const submission = JSON.parse(input.submissionJSON);
   const {document} = submission;
   if (!['v12', 'v13'].includes(document.layoutManifest.rendererVersion)) return;
@@ -73,7 +117,8 @@ export async function fitMeasuredSourceHeadings(input, renderer) {
       }
     }
   }
-  if (!targets.length) return;
+  const bodyBlocks = new Set(document.components.flatMap(c => (c.bodySection?.blocks ?? []).map(b => b.id)));
+  if (!targets.length && !bodyBlocks.size) return;
   const measurement = await renderer.measureBulletinLayout(input);
   const overflow = new Map();
   for (const {pageId, slotId} of measurement.overflow) {
@@ -90,6 +135,12 @@ export async function fitMeasuredSourceHeadings(input, renderer) {
       ? fitSubtitle(subtitle, slots.get(subtitle.id), measured.width)
       : fitAttribution(page, title, component, slots, measured.width);
     changed ||= fitted;
+  }
+  for (const measured of measurement.pages) {
+    const findings = overflow.get(measured.pageId);
+    if (!findings || findings.size < 2) continue;
+    const page = document.layoutManifest.pages.find(p => p.pageId === measured.pageId);
+    if (page && fitSourcePairs(page, measured, findings, bodyBlocks)) changed = true;
   }
   if (changed) {
     const submissionJSON = JSON.stringify(submission);

@@ -90,3 +90,42 @@ for (const rendererVersion of ['v12', 'v13']) test(`fits a wrapped ${rendererVer
   assert.deepEqual(cramped.failure.locations,findings);
   assert.equal(calls,1);
 });
+
+for (const [rendererVersion, contentLocale] of [['v12','zh-Hant'], ['v13','zh-Hans']]) {
+  test(`fits only measured same-row body collisions in ${rendererVersion} ${contentLocale}`, async () => {
+    const slots = ['left', 'right'].map((id, i) => ({
+      id, componentId: 'body', blockId: id, sourceLine: true,
+      box: {x: i ? .5 : .2, y: .3, width: i ? .4 : .5, height: .02},
+    }));
+    const page = {pageId:'page', slots};
+    const document = {contentLocale, pages:[{id:'page'}],
+      components:[{id:'body',bodySection:{blocks:slots.map(s => ({id:s.id}))}}],
+      layoutManifest:{rendererVersion,pages:[page]}};
+    const lines = [[{x:120,y:240,width:181.3,height:16}],[{x:300,y:240,width:100,height:16}]];
+    const measurement = {pages:[{pageId:'page',width:600,slots:slots.map((s,i) => ({
+      slotId:s.id,fragments:[{lines:lines[i]}],
+    }))}], overflow:slots.map(s => ({pageId:'page',slotId:s.id}))};
+    const compose = () => composeWithDiagnostics({submissionJSON:JSON.stringify({document})}, {
+      measureBulletinLayout:async () => measurement, composeBulletinLayout:async candidate => candidate,
+    });
+    const fitted = await compose();
+    const expected = structuredClone(document);
+    expected.layoutManifest.pages[0].slots[1].box.x += 2.3/600;
+    expected.layoutManifest.pages[0].slots[1].box.width -= 2.3/600;
+    const actual = JSON.parse(fitted.submissionJSON).document;
+    const box = actual.layoutManifest.pages[0].slots[1].box;
+    assert.ok(Math.abs(box.x - expected.layoutManifest.pages[0].slots[1].box.x) < 1e-12);
+    assert.ok(Math.abs(box.x + box.width - .9) < 1e-12);
+    expected.layoutManifest.pages[0].slots[1].box = box;
+    assert.deepEqual(actual, expected);
+    assert.equal(fitted.expectedContentHash, createHash('sha256').update(fitted.submissionJSON).digest('hex'));
+    for (const [x, width] of [[290,100], [300,240], [302,100]]) {
+      // Excessive overlap, insufficient room, and already fitting.
+      lines[1][0].x = x;
+      lines[1][0].width = width;
+      assert.equal((await compose()).submissionJSON, JSON.stringify({document}));
+    }
+    lines[1][0] = {x:300,y:243,width:100,height:16};
+    assert.equal((await compose()).submissionJSON, JSON.stringify({document}));
+  });
+}

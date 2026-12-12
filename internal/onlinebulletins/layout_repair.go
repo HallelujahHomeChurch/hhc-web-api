@@ -147,6 +147,48 @@ func ApplyLayoutRepairEvidence(job LayoutJob, issues []ReviewIssue, evidence Lay
 	return ApplyLayoutRepair(job, issues, evidence.Plan)
 }
 
+// LayoutRepairCandidate resumes a saved plan after interruption. When native
+// measurement rejected it, keep its other changes and fit only the remaining
+// diagnosed blocks. Use the original revision for every readability bound.
+func LayoutRepairCandidate(job LayoutJob, issues []ReviewIssue, evidence LayoutRepairEvidence) (Document, error) {
+	if len(job.RejectedIssues) == 0 && evidence.ErrorCode == "" {
+		return ApplyLayoutRepairEvidence(job, issues, evidence)
+	}
+	if !ValidLayoutRepairAttempt(job, evidence) || !slices.Equal(issues, job.RejectedIssues) && !slices.Equal(issues, evidence.Issues) {
+		return Document{}, ErrLayoutRunner
+	}
+	// Keep earlier verified style choices, including blocks outside the new
+	// diagnosis. The final cross-revision check also bounds cumulative changes.
+	original := job.Document
+	if evidence.ErrorCode == "" {
+		var err error
+		job.Document, err = ApplyLayoutRepairEvidence(job, evidence.Issues, evidence)
+		if err != nil {
+			return Document{}, err
+		}
+	}
+	scale := .9
+	if job.Attempts >= 3 {
+		scale = .8
+	}
+	originalSizes := map[string]float64{}
+	for _, component := range original.Components {
+		for _, block := range componentBlocks(&component) {
+			originalSizes[block.ID] = block.Style.FontSize
+		}
+	}
+	plan := LayoutRepairPlan{}
+	for _, block := range repairableBlocks(job, issues) {
+		size := min(block.Style.FontSize, max(12, originalSizes[block.ID]*scale))
+		plan.Styles = append(plan.Styles, LayoutStyleDecision{BlockID: block.ID, FontSize: size, LineHeight: 1.25 * size})
+	}
+	result, err := ApplyLayoutRepair(job, issues, plan)
+	if err != nil || !validComposedPresentation(original, result) {
+		return Document{}, ErrLayoutRunner
+	}
+	return result, nil
+}
+
 func (c *AzureExtractor) PlanLayoutRepair(ctx context.Context, job LayoutJob, issues []ReviewIssue) (LayoutRepairEvidence, error) {
 	var evidence LayoutRepairEvidence
 	blocks := repairableBlocks(job, issues)
