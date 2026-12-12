@@ -209,6 +209,14 @@ the same PDF can stage a V13 candidate for a completed V11/V12 issue. Review
 the measured layout before publishing a new revision. Older publications and
 the issue-specific V12 approved-layout imports retain their original renderer.
 
+When source paper layout is enabled, new online publications require the
+configured renderer and its pinned digest, even for previously measured drafts.
+A `409 bulletin_renderer_changed` or an automatic update with that code requires
+staff review. Extract the current Traditional PDF again, reconcile any edits
+against the live revision, check the measured pages, then publish Traditional
+and verify the derived Simplified edition. Retrying the old proof cannot upgrade
+it. Existing member reads and exact approved historical imports are unchanged.
+
 The database owns work state. The message stays invisible for 180 seconds while
 an execution runs (120-second work budget, 150-second replica timeout). Remaining
 work, delayed retries or live leases defer the same wake; no remaining work

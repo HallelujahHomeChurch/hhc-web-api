@@ -42,12 +42,14 @@ type RecognitionEvidence struct {
 	Pages          []RecognitionPageEvidence `json:"pages"`
 }
 
-func ValidRecognitionEvidence(evidence *RecognitionEvidence, document Document) bool {
-	manifest := document.LayoutManifest
-	matchesRenderer := (manifest.RendererVersion == "v11" && manifest.RendererArtifactSha256 == RendererV11SHA256) ||
+func (manifest LayoutManifest) ValidRecognitionRenderer() bool {
+	return (manifest.RendererVersion == "v11" && manifest.RendererArtifactSha256 == RendererV11SHA256) ||
 		(manifest.RendererVersion == "v12" && manifest.RendererArtifactSha256 == RendererV12SHA256) ||
 		(manifest.RendererVersion == "v13" && manifest.RendererArtifactSha256 == RendererV13SHA256)
-	if evidence == nil || evidence.ProtocolSHA256 != RecognitionProtocolSHA256() || evidence.Deployment != RecognitionDeployment || evidence.ModelVersion != RecognitionModelVersion || evidence.SourceSHA256 != document.SourceAssetChecksum || !matchesRenderer || len(evidence.Pages) != document.SourcePageCount {
+}
+
+func ValidRecognitionEvidence(evidence *RecognitionEvidence, document Document) bool {
+	if evidence == nil || evidence.ProtocolSHA256 != RecognitionProtocolSHA256() || evidence.Deployment != RecognitionDeployment || evidence.ModelVersion != RecognitionModelVersion || evidence.SourceSHA256 != document.SourceAssetChecksum || !document.LayoutManifest.ValidRecognitionRenderer() || len(evidence.Pages) != document.SourcePageCount {
 		return false
 	}
 	for i, page := range evidence.Pages {

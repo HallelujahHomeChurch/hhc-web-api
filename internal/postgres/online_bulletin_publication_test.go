@@ -190,6 +190,12 @@ func TestOnlinePublicationGatesAndPublishedCheckpoint(t *testing.T) {
 	if _, err = db.Exec(`ALTER TABLE hhc_web.outbox_event DROP CONSTRAINT test_online_publish_audit_failure`); err != nil {
 		t.Fatal(err)
 	}
+	// Activation between confirmation and publication must fence the saved proof.
+	repo.WithBulletinSourcePaperLayout("v13")
+	if _, err = repo.PublishOnlineBulletin(ctx, source.Canonical.IssueID, "general", "zh-Hant", input, postgresBulletinAuditActor, now); !errors.Is(err, bulletins.ErrConflict) {
+		t.Fatal("stale renderer published after activation", err)
+	}
+	repo.WithBulletinSourcePaperLayout("")
 	result, err := repo.PublishOnlineBulletin(ctx, source.Canonical.IssueID, "general", "zh-Hant", input, postgresBulletinAuditActor, now)
 	if err != nil || result.Version != input.OnlineVersion+1 {
 		t.Fatal("publish", err)
@@ -244,6 +250,7 @@ func TestOnlinePublicationGatesAndPublishedCheckpoint(t *testing.T) {
 		t.Fatal("republish lost immutable revision", err)
 	}
 	input.OnlineVersion = republished.Version
+	repo.WithBulletinSourcePaperLayout("v13")
 	repeated, err := repo.PublishOnlineBulletin(ctx, source.Canonical.IssueID, "general", "zh-Hant", input, postgresBulletinAuditActor, now)
 	if err != nil || repeated.Version != republished.Version {
 		t.Fatal("duplicate publish mutated", err)

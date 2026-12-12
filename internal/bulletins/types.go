@@ -3,6 +3,7 @@ package bulletins
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 )
 
@@ -10,6 +11,7 @@ var (
 	ErrInvalid              = errors.New("invalid input")
 	ErrNotFound             = errors.New("not found")
 	ErrConflict             = errors.New("conflict")
+	ErrPaperRendererChanged = fmt.Errorf("paper renderer changed: %w", ErrConflict)
 	ErrPrecondition         = errors.New("precondition failed")
 	ErrNotPublishable       = errors.New("not publishable")
 	ErrAuditUnavailable     = errors.New("audit recording unavailable")

@@ -186,7 +186,7 @@ func (r *Repository) CompleteSimplifiedRelease(ctx context.Context, event public
 	if currentMetadata != metadata {
 		return finish("failed", "stale_metadata")
 	}
-	if len(issues) != 0 {
+	if len(issues) != 0 || r.stalePaperLayout(document.LayoutManifest) {
 		return finish("failed", "simplified_review_required")
 	}
 	mappings, err := simplifiedReleaseMappings(ctx, tx, targetID, event.AggregateID, p.SourceRevision, document)

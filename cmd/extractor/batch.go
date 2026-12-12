@@ -89,7 +89,7 @@ func runBatch(ctx context.Context) error {
 		return renderer.Compose(ctx, document, metadata)
 	}
 	converter := onlinebulletins.SimplifiedRunner{NodePath: "/usr/local/bin/node", ScriptPath: "/opt/bulletin-conversion/convert.mjs"}
-	repository := postgres.New(db).WithAudit(postgres.NewAuditOutbox(db)).WithLLMBulletinExtraction(cfg.LLMEnabled)
+	repository := postgres.New(db).WithAudit(postgres.NewAuditOutbox(db)).WithLLMBulletinExtraction(cfg.LLMEnabled).WithBulletinSourcePaperLayout(cfg.PaperRendererVersion)
 	if _, err := db.ExecContext(ctx, `DELETE FROM hhc_web.online_bulletin_recognition_checkpoint c USING hhc_web.online_bulletin_extraction_job j WHERE c.job_id=j.id AND (j.superseded OR j.status='failed') AND j.updated_at<now()-interval '7 days'`); err != nil {
 		return err
 	}

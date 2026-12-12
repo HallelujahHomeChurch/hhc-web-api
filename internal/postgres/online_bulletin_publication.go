@@ -11,6 +11,13 @@ import (
 	"github.com/HallelujahHomeChurch/hhc-web-api/internal/onlinebulletins"
 )
 
+// The layout proof pins what was measured, even if the configured renderer
+// changed while the draft was waiting for review.
+func (r *Repository) stalePaperLayout(manifest onlinebulletins.LayoutManifest) bool {
+	return r.bulletinSourcePaperRenderer != "" &&
+		(manifest.RendererVersion != r.bulletinSourcePaperRenderer || !manifest.ValidRecognitionRenderer())
+}
+
 func (r *Repository) PublishOnlineBulletin(ctx context.Context, issueID, series, locale string, input onlinebulletins.PublishInput, actor string, now time.Time) (onlinebulletins.ConfirmedRevision, error) {
 	if err := r.validatePublishOnlineBulletinInput(ctx, input, actor, now); err != nil {
 		return onlinebulletins.ConfirmedRevision{}, err
@@ -117,6 +124,12 @@ func (r *Repository) publishOnlineBulletinTx(ctx context.Context, tx *sql.Tx, is
 		if automaticRelease {
 			return result, bulletins.ErrConflict
 		}
+		deriveSimplified = false
+	} else if r.stalePaperLayout(document.LayoutManifest) {
+		if !published.Valid || published.Int64 != result.Revision {
+			return result, bulletins.ErrPaperRendererChanged
+		}
+		// Idempotent replay must not start a new stale Simplified conversion.
 		deriveSimplified = false
 	}
 	if published.Valid && published.Int64 == result.Revision {

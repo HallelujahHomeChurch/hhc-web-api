@@ -81,6 +81,17 @@ func (r *Repository) AutoPublishNextRecognition(ctx context.Context, now time.Ti
 		return false, bulletins.ErrConflict
 	}
 	ctx = auditclient.WithProvenance(ctx, actor, request)
+	// An obsolete proof cannot succeed on retry. Route it to staff review
+	// and let the next queued issue progress without changing the live edition.
+	if r.stalePaperLayout(document.LayoutManifest) {
+		if _, err = tx.ExecContext(ctx, `UPDATE hhc_web.online_bulletin_update_job SET status='failed',last_error_code='bulletin_renderer_changed',updated_at=$2 WHERE id=$1`, id, now); err != nil {
+			return false, err
+		}
+		if err = r.changeBulletinIntent(ctx, tx, issue, "general", "zh-Hant", "failed", "processing_failed", actor, now, ""); err != nil {
+			return false, err
+		}
+		return true, tx.Commit()
+	}
 	if !independent && pdfStatus == "draft" {
 		if err = r.changeBulletinIntent(ctx, tx, issue, "general", "zh-Hant", "running", "automatic_running", actor, now, ""); err != nil {
 			return false, err

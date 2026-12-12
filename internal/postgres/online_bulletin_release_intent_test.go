@@ -129,11 +129,18 @@ func TestPendingRecognitionRenewalKeepsCurrentPublisherAuthority(t *testing.T) {
 }
 
 func TestVerifiedAutomaticUpdatePublishesOnlyExactMeasuredRevision(t *testing.T) {
-	for _, scenario := range []string{"published-pdf", "draft-pdf", "cancelled", "authored-after-layout", "unpublish-before-first-online"} {
+	for _, scenario := range []string{"published-pdf", "stale-renderer", "current-renderer", "draft-pdf", "cancelled", "authored-after-layout", "unpublish-before-first-online"} {
 		t.Run(scenario, func(t *testing.T) {
 			db := accessDB(t)
 			ctx, now := context.Background(), time.Now().UTC()
-			repo, source := seedAutomaticUpdate(t, db, now)
+			version, digest := "v11", onlinebulletins.RendererV11SHA256
+			switch scenario {
+			case "stale-renderer":
+				version, digest = "v12", onlinebulletins.RendererV12SHA256
+			case "current-renderer":
+				version, digest = "v13", onlinebulletins.RendererV13SHA256
+			}
+			repo, source := seedAutomaticUpdateWithRenderer(t, db, now, version, digest)
 			if scenario == "draft-pdf" {
 				if _, err := db.Exec(`UPDATE hhc_web.bulletin_version SET auto_notify=true WHERE issue_id=$1`, source.Canonical.IssueID); err != nil {
 					t.Fatal(err)
@@ -194,6 +201,9 @@ func TestVerifiedAutomaticUpdatePublishesOnlyExactMeasuredRevision(t *testing.T)
 			if err != nil {
 				t.Fatal(err)
 			}
+			if scenario == "stale-renderer" || scenario == "current-renderer" {
+				repo.WithBulletinSourcePaperLayout("v13")
+			}
 			progress, err := repo.AutoPublishNextRecognition(ctx, now)
 			if err != nil {
 				t.Fatal(err)
@@ -208,14 +218,27 @@ func TestVerifiedAutomaticUpdatePublishesOnlyExactMeasuredRevision(t *testing.T)
 				t.Fatal("authorized automatic release did not progress")
 			}
 			state, err := repo.OnlineBulletinState(ctx, source.Canonical.IssueID, "general", "zh-Hant")
-			if err != nil || state.Automation == nil || state.Automation.Summary != "核對完成" || state.Automation.AutoPublish != (scenario == "draft-pdf") {
+			if err != nil || state.Automation == nil || state.Automation.Summary != "核對完成" || state.Automation.AutoPublish != (scenario == "draft-pdf" || scenario == "stale-renderer") {
 				t.Fatal("missing operator progress", err)
 			}
 			var publications, workflows int
 			if err = db.QueryRow(`SELECT (SELECT count(*) FROM hhc_web.online_bulletin_publication WHERE document_id=$1),(SELECT count(*) FROM hhc_web.publication_workflow WHERE resource_id=$2)`, source.DocumentID, source.Canonical.IssueID).Scan(&publications, &workflows); err != nil {
 				t.Fatal(err)
 			}
-			if scenario == "published-pdf" && (publications != 1 || workflows != 0) {
+			if scenario == "stale-renderer" {
+				if publications != 0 || workflows != 0 || state.PublishedRevision != nil {
+					t.Fatal("old paper layout became visible")
+				}
+				outcome, err := repo.BulletinPublicationOutcome(ctx, source.Canonical.IssueID)
+				if err != nil || outcome == nil || outcome.NextAction != "review" {
+					t.Fatal("missing review action", outcome, err)
+				}
+				if again, err := repo.AutoPublishNextRecognition(ctx, now); err != nil || again {
+					t.Fatal("stale draft blocked the queue", again, err)
+				}
+				return
+			}
+			if (scenario == "published-pdf" || scenario == "current-renderer") && (publications != 1 || workflows != 0) {
 				t.Fatal("online release", publications, workflows)
 			}
 			if scenario == "draft-pdf" && (publications != 0 || workflows != 1) {

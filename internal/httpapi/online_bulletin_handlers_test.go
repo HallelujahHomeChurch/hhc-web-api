@@ -145,7 +145,7 @@ func TestOnlinePublicationRequiresPublishScopeAndCAS(t *testing.T) {
 		for _, scenario := range []struct {
 			name   string
 			status int
-		}{{"valid", 200}, {"write-only", 403}, {"missing-cas", 428}, {"stale", 409}, {"gate", 409}, {"audit", 503}, {"invalid", 400}, {"injected", 400}, {"locale", 404}} {
+		}{{"valid", 200}, {"write-only", 403}, {"missing-cas", 428}, {"stale", 409}, {"gate", 409}, {"renderer", 409}, {"audit", 503}, {"invalid", 400}, {"injected", 400}, {"locale", 404}} {
 			t.Run(action+"/"+scenario.name, func(t *testing.T) {
 				repo := &onlineStateRepository{state: onlinebulletins.AdminState{IssueID: "018f47d2-e5d1-4f3f-8f18-6c8e32621f73", DocumentID: "018f47d2-e5d1-4f3f-8f18-6c8e32621f74", Version: 3, CanonicalVersion: 5, Local: &onlinebulletins.AdminRevision{Revision: 2}}}
 				body, locale := `{"canonicalVersion":5}`, "zh-Hant"
@@ -157,6 +157,8 @@ func TestOnlinePublicationRequiresPublishScopeAndCAS(t *testing.T) {
 					repo.queueErr = bulletins.ErrPrecondition
 				case "gate":
 					repo.queueErr = bulletins.ErrConflict
+				case "renderer":
+					repo.queueErr = bulletins.ErrPaperRendererChanged
 				case "audit":
 					repo.queueErr = bulletins.ErrAuditUnavailable
 				case "invalid":
@@ -179,6 +181,9 @@ func TestOnlinePublicationRequiresPublishScopeAndCAS(t *testing.T) {
 				NewWithContent(bulletins.NewService(repo, time.Now), nil, nil, nil, "api-gateway", "", true).WithAuditOutbox(&bulletinAuditOutbox{}, time.Now).Routes().ServeHTTP(response, request)
 				if response.Code != scenario.status {
 					t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+				}
+				if scenario.name == "renderer" && !strings.Contains(response.Body.String(), "bulletin_renderer_changed") {
+					t.Fatal("missing recovery code", response.Body.String())
 				}
 				if scenario.name == "valid" && (repo.publishInput.CanonicalVersion != 5 || repo.publishInput.OnlineVersion != 3 || response.Header().Get("ETag") != `"4"` || response.Header().Get("Cache-Control") != "private, no-store") {
 					t.Fatal("lost CAS/no-store")
