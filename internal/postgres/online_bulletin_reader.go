@@ -33,7 +33,7 @@ func (r *Repository) DiscoverOnlineBulletins(ctx context.Context, series string,
 	const from = ` FROM hhc_web.bulletin_issue i JOIN hhc_web.bulletin_version v ON v.issue_id=i.id
  LEFT JOIN hhc_web.bulletin_published_version p ON p.issue_id=v.issue_id AND p.series=v.series AND p.locale=v.locale
  LEFT JOIN hhc_web.online_bulletin_document d ON d.issue_id=v.issue_id AND d.series=v.series AND d.content_locale=v.locale
- LEFT JOIN hhc_web.online_bulletin_publication o ON o.document_id=d.id AND o.revision=d.published_revision AND i.issue_number>=1739
+ LEFT JOIN hhc_web.online_bulletin_publication o ON o.document_id=d.id AND o.revision=d.published_revision AND (i.issue_number>=1739 OR EXISTS(SELECT 1 FROM hhc_web.bulletin_history_current h WHERE h.document_id=d.id))
  WHERE v.series=$1 AND v.locale=ANY($2::text[]) AND (p.issue_id IS NOT NULL OR o.document_id IS NOT NULL) AND ($3::integer IS NULL OR i.issue_number=$3 OR EXISTS(SELECT 1 FROM hhc_web.bulletin_issue_number_alias a WHERE a.issue_id=i.id AND a.issue_number=$3))`
 	if err = tx.QueryRowContext(ctx, `SELECT count(DISTINCT i.id)`+from, series, locales, issueNumber).Scan(&result.Total); err != nil {
 		return result, err
@@ -94,8 +94,9 @@ func (r *Repository) OpenOnlineBulletin(ctx context.Context, issue, series, loca
 		return result, bulletins.ErrNotFound
 	}
 	result.Document.IssueID, result.Document.Series, result.Document.ContentLocale = issue, series, locale
+	var historical bool
 	var current int64
-	err = tx.QueryRowContext(ctx, `SELECT d.id::text,d.published_revision,d.metadata_sync_pending,EXISTS(SELECT 1 FROM hhc_web.bulletin_published_version p WHERE p.issue_id=d.issue_id AND p.series=d.series AND p.locale=d.content_locale) FROM hhc_web.online_bulletin_document d JOIN hhc_web.bulletin_issue i ON i.id=d.issue_id WHERE d.issue_id=$1 AND d.series=$2 AND d.content_locale=$3 AND d.published_revision IS NOT NULL AND i.issue_number>=1739 FOR SHARE OF i,d`, issue, series, locale).Scan(&result.Document.DocumentID, &current, &result.Document.MetadataSyncPending, &result.Document.PDFPublished)
+	err = tx.QueryRowContext(ctx, `SELECT i.issue_number<1739,d.id::text,d.published_revision,d.metadata_sync_pending,EXISTS(SELECT 1 FROM hhc_web.bulletin_published_version p WHERE p.issue_id=d.issue_id AND p.series=d.series AND p.locale=d.content_locale) FROM hhc_web.online_bulletin_document d JOIN hhc_web.bulletin_issue i ON i.id=d.issue_id WHERE d.issue_id=$1 AND d.series=$2 AND d.content_locale=$3 AND d.published_revision IS NOT NULL AND (i.issue_number>=1739 OR EXISTS(SELECT 1 FROM hhc_web.bulletin_history_current h WHERE h.document_id=d.id)) FOR SHARE OF i,d`, issue, series, locale).Scan(&historical, &result.Document.DocumentID, &current, &result.Document.MetadataSyncPending, &result.Document.PDFPublished)
 	if errors.Is(err, sql.ErrNoRows) {
 		return result, bulletins.ErrNotFound
 	}
@@ -121,6 +122,9 @@ func (r *Repository) OpenOnlineBulletin(ctx context.Context, issue, series, loca
 	}
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return result, err
+	}
+	if historical && revision != current {
+		return result, bulletins.ErrNotFound
 	}
 	var documentJSON, metadataJSON []byte
 	var proof string

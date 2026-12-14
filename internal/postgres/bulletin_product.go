@@ -75,10 +75,10 @@ func (r *Repository) loadBulletinProductStates(ctx context.Context, query bullet
  CROSS JOIN LATERAL(SELECT jsonb_build_object('title',v.title,'subtitle',v.subtitle,'issueNumber',i.issue_number,'date',i.issue_date::text)) m(value)
  LEFT JOIN hhc_web.bulletin_published_version pdf ON pdf.issue_id=i.id AND pdf.series=v.series AND pdf.locale=v.locale
  LEFT JOIN hhc_web.online_bulletin_document d ON d.issue_id=i.id AND d.series=v.series AND d.content_locale=v.locale
- LEFT JOIN hhc_web.online_bulletin_publication hp ON hp.document_id=d.id AND hp.revision=d.published_revision AND i.issue_number>=1739
+ LEFT JOIN hhc_web.online_bulletin_publication hp ON hp.document_id=d.id AND hp.revision=d.published_revision AND (i.issue_number>=1739 OR EXISTS(SELECT 1 FROM hhc_web.bulletin_history_current h WHERE h.document_id=d.id))
  LEFT JOIN hhc_web.online_bulletin_revision hr ON hr.document_id=hp.document_id AND hr.revision=hp.revision
  LEFT JOIN hhc_web.online_bulletin_document sd ON sd.issue_id=i.id AND sd.series=v.series AND sd.content_locale='zh-Hans'
- LEFT JOIN hhc_web.online_bulletin_publication sp ON sp.document_id=sd.id AND sp.revision=sd.published_revision AND i.issue_number>=1739
+ LEFT JOIN hhc_web.online_bulletin_publication sp ON sp.document_id=sd.id AND sp.revision=sd.published_revision AND (i.issue_number>=1739 OR EXISTS(SELECT 1 FROM hhc_web.bulletin_history_current h WHERE h.document_id=sd.id))
  LEFT JOIN hhc_web.online_bulletin_revision sr ON sr.document_id=sp.document_id AND sr.revision=sp.revision
  LEFT JOIN LATERAL(SELECT id,status,last_error,payload_json FROM hhc_web.outbox_event WHERE aggregate_id=d.id AND aggregate_version=d.published_revision AND event_type='bulletin.online.publish_simplified' ORDER BY created_at DESC,id DESC LIMIT 1) derived ON true
  LEFT JOIN hhc_web.online_bulletin_conversion_job dc ON dc.publication_event_id=derived.id AND dc.id::text=derived.payload_json->>'jobId'
