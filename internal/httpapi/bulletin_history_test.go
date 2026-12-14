@@ -16,15 +16,25 @@ func TestHistorySourcePublish(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		status int
-	}{{"match", 202}, {"scan", 409}, {"checksum", 409}, {"date", 409}, {"existing", 409}, {"notify", 400}, {"auto", 400}} {
+	}{{"match", 202}, {"original", 202}, {"processing", 409}, {"unscanned", 409}, {"visibility", 409}, {"scan", 409}, {"checksum", 409}, {"date", 409}, {"existing", 409}, {"notify", 400}, {"auto", 400}} {
 		t.Run(tc.name, func(t *testing.T) {
 			i := bulletinIssue()
 			i.IssueNumber = &n
 			i.Version = 2
 			i.Versions = []bulletins.Version{{Series: "general", Locale: "zh-Hant", PDFAssetID: "asset-1", PDFFileName: "1730.pdf", Status: "draft"}}
-			a := assetclient.Asset{ID: "asset-1", Namespace: "cms.weekly.pdf", OwnerService: "hhc-web-api", OwnerType: "bulletin_issue", OwnerID: i.ID, Locale: "zh-Hant", ChecksumSHA256: sha, UploadStatus: "completed", ScanStatus: "clean", ProcessingStatus: "ready", DetectedMIMEType: "application/pdf"}
+			a := assetclient.Asset{ID: "asset-1", Namespace: "cms.weekly.pdf", Purpose: "weekly_bulletin", Visibility: "private", OwnerService: "hhc-web-api", OwnerType: "bulletin_issue", OwnerID: i.ID, Locale: "zh-Hant", ChecksumSHA256: sha, UploadStatus: "completed", ScanStatus: "clean", ProcessingStatus: "ready", DetectedMIMEType: "application/pdf"}
 			body := map[string]any{"series": "general", "locale": "zh-Hant", "historySource": historySource{n, i.IssueDate, sha}}
 			switch tc.name {
+			case "original":
+				a.ProcessingStatus = "not_required"
+				a.ProcessingReadiness = &assetclient.ProcessingReadiness{Version: 1, State: "ready"}
+				a.SafetyEvidence = &assetclient.SafetyEvidence{Kind: "scanned"}
+			case "processing":
+				a.ProcessingStatus = "pending"
+			case "unscanned":
+				a.ScanSignature = "trusted-bulletin-watermark-v1"
+			case "visibility":
+				a.Visibility = "public"
 			case "scan":
 				a.ScanStatus = "pending"
 			case "checksum":
