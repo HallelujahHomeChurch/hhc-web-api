@@ -5,7 +5,7 @@ info:
   description: |-
     Website API owns CMS records and publication state; asset-api owns file bytes, scanning, derivatives, and grants.
     Campaign routes are authorization-preserving proxies to engagement-api, which owns campaign and consent state.
-    Structured online bulletins start at issue 1739. Earlier issues retain PDF discovery/downloads and private immutable revision history, but online reader access, new extraction, Simplified conversion and online publication return 404. Discovery omits only their online projections, not their PDFs. Existing offline receipts are neither rewritten nor extended.
+    Structured online reading starts at issue 1739 by default. Earlier general issues require approval of the current language revision bound to the issue version and verified published Traditional PDF. Unapproved online editions remain absent from discovery and return 404 on open. PDF discovery and existing offline expiry remain unchanged. Ordinary historical extraction, conversion and publication remain unavailable.
 tags:
   - name: Public
     description: Published website projections exposed through api-gateway.
