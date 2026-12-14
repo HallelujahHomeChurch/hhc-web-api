@@ -19,3 +19,11 @@ func TestPreviewOnly(t *testing.T) {
 		}
 	}
 }
+
+func TestRehearsalNeverAssumesApprovalFromMissingRecords(t *testing.T) {
+	var out bytes.Buffer
+	input := `{"Sources":[{"Name":"1750.pdf","Number":1750,"Series":"general","Locale":"zh-Hant","Kind":"complete","SHA256":"` + strings.Repeat("c", 64) + `"}],"Editions":[],"Evidence":[]}`
+	if err := run(strings.NewReader(input), &out); err != nil || !strings.Contains(out.String(), `"Action":"hold"`) {
+		t.Fatal(err, out.String())
+	}
+}

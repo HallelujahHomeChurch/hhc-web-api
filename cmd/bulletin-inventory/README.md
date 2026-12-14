@@ -49,3 +49,19 @@ drafts, withdrawal, alias collisions, late jobs or changed source bytes.
   require investigation. Enumerate gaps and Word-only holdings separately.
 - Revalidate the authoritative CMS snapshot, source and permission scope before
   preparing any separate operational plan. This preview is not executable.
+
+## Optional rehearsal
+
+Add an Evidence array to request a second, stricter preview. An empty array
+holds every issue. For each source use Number, Checksum (SHA-256), Version
+(CMS issue version), Traditional and Simplified (published revision numbers),
+Checked (completed source and content review), and AbsenceVerified (independent
+confirmation that no existing or removed edition would be overwritten).
+Zero revisions denote absent revisions. Never derive AbsenceVerified from
+a listing alone. A missing row, incomplete review, alias conflict, draft,
+withdrawal or source mismatch blocks the affected action.
+
+The result contains stable comparison keys for eligible preview steps.
+These keys are not grants. Recompute the plan and validate current source,
+authorization and CMS state before any future execution. The command has
+no production connection, upload, publish or notification path.

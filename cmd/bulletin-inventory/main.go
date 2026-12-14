@@ -14,6 +14,7 @@ import (
 
 func run(in io.Reader, out io.Writer) error {
 	var request struct {
+		Evidence []inventory.Evidence
 		Sources  []inventory.Source
 		Editions []inventory.Edition
 	}
@@ -26,6 +27,13 @@ func run(in io.Reader, out io.Writer) error {
 	rows, err := inventory.Plan(request.Sources, request.Editions)
 	if err != nil {
 		return err
+	}
+	if request.Evidence != nil {
+		steps, err := inventory.Rehearse(rows, request.Evidence)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(out).Encode(steps)
 	}
 	return json.NewEncoder(out).Encode(rows)
 }
