@@ -14503,6 +14503,16 @@ components:
       required: [canonicalVersion]
       properties:
         canonicalVersion: { type: integer, format: int64, minimum: 1 }
+        historySource:
+          type: object
+          description: Stage only a missing historical general zh-Hant draft from a verified published PDF. Requires If-Match "0" and retry, autoPublish and notifySubscribers false.
+          additionalProperties: false
+          required: [issueNumber, issueDate, checksumSha256, assetId]
+          properties:
+            issueNumber: { type: integer, minimum: 1, maximum: 1738 }
+            issueDate: { type: string, format: date }
+            checksumSha256: { type: string, pattern: '^[0-9a-f]{64}$' }
+            assetId: { type: string, pattern: '^[0-9a-f]{32}$' }
         retry: { type: boolean, default: false }
         autoPublish: { type: boolean, default: false, description: Authorize verified current-source PDF and online publication; requires cms:bulletins:publish in addition to write. Explicit draft or unpublish cancels this intent. }
         notifySubscribers: { type: boolean, default: false, description: Requires autoPublish; retains existing once-per-issue notification policy. }

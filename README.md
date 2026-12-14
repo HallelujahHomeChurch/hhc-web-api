@@ -1560,3 +1560,15 @@ PDF filename. Publication requires its version-2 draft and a matching clean,
 ready asset. Both steps use If-Match. Leave notifications and automation off.
 Read back the published edition and asset ID after HTTP 202. A conflict requires
 reconciliation. This operation does not approve historical online text.
+
+After the PDF is verified and published, an editor with `cms:bulletins:write`
+can stage one private recognition draft. POST to
+`/api/admin/bulletins/{issueId}/online/general/zh-Hant/extractions` with
+`If-Match: "0"`, the current `canonicalVersion` and `historySource` containing
+the same three pins plus the published `assetId` (32 lowercase hex digits).
+Leave retry, automatic publication and notifications off. An existing Chinese
+document, pending workflow, changed source or mismatched version blocks staging.
+Read back the job and draft after 202. Recognition and layout validation do
+not grant publication approval. Apply migration 127 and roll out the API and
+worker together before issuing any staging request. Drain historical jobs
+before reverting to a worker without revision checks.

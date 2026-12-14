@@ -672,3 +672,65 @@ func TestOnlineSourcePreviewUsesCurrentEditionAndRevokesGrant(t *testing.T) {
 		})
 	}
 }
+
+func TestStageHistoricalExtractionRequest(t *testing.T) {
+	const assetID = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	const body = `{"canonicalVersion":5,"historySource":{"assetId":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","checksumSha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","issueNumber":1730,"issueDate":"2026-07-19"}}`
+	for _, tc := range []struct {
+		name, from, to string
+		status         int
+	}{
+		{"success", "", "", 202},
+		{"ordinary floor", "1730", "1739", 400},
+		{"wrong issue", "1730", "1731", 409},
+		{"wrong date", "07-19", "07-20", 409},
+		{"invalid date", "07-19", "07-44", 400},
+		{"invalid asset", assetID, "invalid", 400},
+		{"wrong asset", assetID, strings.Repeat("e", 32), 409},
+		{"wrong hash", "aaaa", "bbbb", 409},
+		{"invalid hash", "aaaa", "ABCD", 400},
+		{"retry", `"historySource"`, `"retry":true,"historySource"`, 400},
+		{"publisher", `"historySource"`, `"autoPublish":true,"historySource"`, 400},
+		{"notify", `"historySource"`, `"notifySubscribers":true,"historySource"`, 400},
+		{"injection", `"assetId"`, `"title":"x","assetId"`, 400},
+		{"read only", "", "", 403}, {"unscanned", "", "", 404}, {"existing", "", "", 400}, {"draft", "", "", 409},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			issue := bulletinIssue()
+			number := 1730
+			issue.ID, issue.Version, issue.IssueNumber, issue.IssueDate, issue.Status = "018f47d2-e5d1-4f3f-8f18-6c8e32621f73", 5, &number, "2026-07-19", "published"
+			if tc.name == "draft" {
+				issue.Status = "draft"
+			}
+			issue.Versions = []bulletins.Version{{Series: "general", Locale: "zh-Hant", PDFAssetID: assetID}}
+			repo := &onlineStateRepository{apiRepository: apiRepository{issue: issue}}
+			uploads := &apiUploads{completed: assetclient.Asset{ID: assetID, OwnerID: issue.ID, OwnerService: "hhc-web-api", OwnerType: "bulletin_issue", Namespace: "cms.weekly.pdf", Purpose: "weekly_bulletin", Locale: "zh-Hant", Visibility: "private", UploadStatus: "completed", ScanStatus: "clean", ProcessingStatus: "not_required", DetectedMIMEType: "application/pdf", ChecksumSHA256: strings.Repeat("a", 64)}}
+			if tc.name == "unscanned" {
+				uploads.completed.ScanStatus = "pending"
+			}
+			handler := NewWithContent(bulletins.NewService(repo, time.Now), nil, nil, uploads, "api-gateway", "", true).WithAuditOutbox(&bulletinAuditOutbox{}, time.Now).Routes()
+			request := httptest.NewRequest("POST", "/api/admin/bulletins/"+issue.ID+"/online/general/zh-Hant/extractions", strings.NewReader(strings.Replace(body, tc.from, tc.to, 1)))
+			request.Header.Set("If-Match", `"0"`)
+			if tc.name == "existing" {
+				request.Header.Set("If-Match", `"1"`)
+			}
+			trustedBulletinAudit(request, "cms:bulletins:write")
+			if tc.name == "read only" {
+				trustedBulletinAudit(request, "cms:bulletins:read")
+			}
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			if response.Code != tc.status {
+				t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+			}
+			if tc.status == 202 {
+				in := repo.queueInput
+				if repo.queueCalls != 1 || in.HistorySource == nil || in.HistorySource.Number != 1730 || in.OnlineVersion != 0 || in.CanonicalVersion != 5 || in.SourceAssetID != assetID || in.SourceChecksum != uploads.completed.ChecksumSHA256 {
+					t.Fatal("missing source pins")
+				}
+			} else if repo.queueCalls != 0 {
+				t.Fatal("queued rejected input")
+			}
+		})
+	}
+}
