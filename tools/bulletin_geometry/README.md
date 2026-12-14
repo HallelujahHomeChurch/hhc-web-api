@@ -96,3 +96,31 @@ To reproduce locally, call `fixtures.generate(source, issue, legal_font_path,
 output_directory)` with the controlled originals and font below. Record goldens
 only in the pinned image via `fixtures.py /fixtures --record-goldens`, after its
 privacy scan, then review the geometry diff. CI never re-records goldens.
+
+## Historical source review
+
+Use `history.py` inside the private, offline source preparation process. Keep
+the SHA-256 of the original complete Traditional PDF and verify its issue,
+page count and page order before using the results. Never send input lines,
+names, song lyrics or back-page content to logs.
+
+* Pass ordered physical lines in PDF points to `split_sections` on the hymn
+  page. Keep the preceding lines with the article and exclude the heading
+  itself from the lyric lines. Ambiguous or overlapping headings raise
+  `LayoutError`.
+* Pass the ordered body regions, starting on page 2, to `article_index`.
+  Strip only identified page furniture. Keep line numbers from the original
+  source. Each title and its body are returned as page and line references.
+  Retain the input checksum alongside the output. Treat exceptions and
+  discrepancies with the independent text extraction as review items.
+* Pass the complete last page and all its image spans to `locate_back`.
+  A located marker is only a review coordinate. Never use it as permission
+  to retain text, crop a raster or release private content. Keep the original
+  back page quarantined. The live extractor's exclusion checks still apply.
+
+This library has no CMS write path. It does not issue a publication approval
+or change the live renderer. Run its tests using Python 3.12 or later:
+
+```sh
+python3 -m unittest discover -s tools/bulletin_geometry -p test_history.py
+```
