@@ -118,3 +118,56 @@ func TestOnlineReaderWaitsForIssueWithoutLockingDocument(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestHistoricalReaderEvidence(t *testing.T) {
+	db := accessDB(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	repo, source, _ := seedReaderPublication(t, db, now)
+	id := source.DocumentID
+	run := func(q string) {
+		t.Helper()
+		if _, err := db.Exec(q, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run("UPDATE hhc_web.bulletin_issue SET issue_number=1738 WHERE id=(SELECT issue_id FROM hhc_web.online_bulletin_document WHERE id=$1)")
+	run(`INSERT INTO hhc_web.online_bulletin_revision SELECT (jsonb_populate_record(r,jsonb_build_object('revision',r.revision+1))).* FROM hhc_web.online_bulletin_revision r WHERE document_id=$1 ORDER BY revision DESC LIMIT 1`)
+	run(`INSERT INTO hhc_web.online_bulletin_publication(document_id,revision,canonical_metadata,created_by) SELECT document_id,revision+1,jsonb_set(canonical_metadata,'{issueNumber}','1738'),'fixture' FROM hhc_web.online_bulletin_publication WHERE document_id=$1`)
+	run("UPDATE hhc_web.online_bulletin_document SET published_revision=published_revision+1 WHERE id=$1")
+	run("UPDATE hhc_web.bulletin_version SET verified_pdf_asset_id=pdf_asset_id,pdf_sha256=(SELECT source_asset_checksum FROM hhc_web.online_bulletin_revision WHERE document_id=$1 ORDER BY revision DESC LIMIT 1) WHERE issue_id=(SELECT issue_id FROM hhc_web.online_bulletin_document WHERE id=$1)")
+	check := func(allowed bool) {
+		t.Helper()
+		number := 1738
+		list, err := repo.DiscoverOnlineBulletins(ctx, "general", []string{"zh-Hant"}, 0, 10, &number)
+		if err != nil || len(list.Items) != 1 || list.Items[0].Download == nil || (list.Items[0].DocumentID == id) != allowed {
+			t.Fatal("discovery", allowed, err)
+		}
+		_, err = repo.OpenOnlineBulletin(ctx, source.Canonical.IssueID, "general", "zh-Hant", uuid.NewString(), "privacy-v1", onlinebulletins.ReaderAccessInput{ClientRequestID: uuid.NewString()}, now)
+		if allowed && err != nil || !allowed && !errors.Is(err, bulletins.ErrNotFound) {
+			t.Fatal("open", allowed, err)
+		}
+	}
+	check(false)
+	run(`INSERT INTO hhc_web.bulletin_history_approval(document_id,revision,issue_number,issue_version,source_checksum,plan_checksum,approved_by)
+ SELECT d.id,d.published_revision,i.issue_number,i.version,r.source_asset_checksum,repeat('a',64),'reviewer' FROM hhc_web.online_bulletin_document d JOIN hhc_web.bulletin_issue i ON i.id=d.issue_id JOIN hhc_web.online_bulletin_revision r ON r.document_id=d.id AND r.revision=d.published_revision WHERE d.id=$1`)
+	t.Cleanup(func() { run("DELETE FROM hhc_web.bulletin_history_approval WHERE document_id=$1") })
+	check(true)
+	var prior int64
+	if err := db.QueryRow("SELECT min(revision) FROM hhc_web.online_bulletin_publication WHERE document_id=$1", id).Scan(&prior); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.OpenOnlineBulletin(ctx, source.Canonical.IssueID, "general", "zh-Hant", uuid.NewString(), "privacy-v1", onlinebulletins.ReaderAccessInput{ClientRequestID: uuid.NewString(), Revision: &prior}, now); !errors.Is(err, bulletins.ErrNotFound) {
+		t.Fatal("unapproved historical revision", err)
+	}
+	run("UPDATE hhc_web.bulletin_history_approval SET source_checksum=repeat('b',64) WHERE document_id=$1")
+	check(false)
+	run("UPDATE hhc_web.bulletin_history_approval a SET source_checksum=r.source_asset_checksum FROM hhc_web.online_bulletin_revision r WHERE a.document_id=$1 AND r.document_id=a.document_id AND r.revision=a.revision")
+	check(true)
+	run("UPDATE hhc_web.online_bulletin_document SET metadata_sync_pending=true WHERE id=$1")
+	check(false)
+	run("UPDATE hhc_web.online_bulletin_document SET metadata_sync_pending=false WHERE id=$1")
+	check(true)
+	run("UPDATE hhc_web.bulletin_history_approval SET revoked_at=now() WHERE document_id=$1")
+	check(false)
+}
