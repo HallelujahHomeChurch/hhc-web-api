@@ -339,11 +339,21 @@ and retries (including a parser upgrade) retain the original nullable snapshot.
 V9 renders the frozen configurable values; nullable legacy jobs retain their
 original renderer. Consumer and immutable renderer release gates still apply.
 
-Structured online reading starts at issue 1739. Earlier online projections are
-retired from member discovery/access and cannot be extracted, converted or
-published again. PDF discovery/downloads and private immutable revisions remain
-unchanged and available for recovery. No archive table, deletion or rewrite of
-existing seven-day offline receipts is performed.
+Issue 1739 remains the default start of structured reading. An earlier
+general issue stays PDF-only unless the exact current language publication has
+active historical approval for this issue version and the verified, published
+Traditional original. The ordinary upload, conversion and publication paths
+retain their issue floor. No approval is seeded by the schema migrations.
+A withdrawal or source mismatch hides the historical projection. Existing
+offline receipts retain their original expiry.
+
+The invoker-rights views `bulletin_current_article`, `bulletin_current_paragraph`
+and `bulletin_current_sentence` in `hhc_web` follow the same approved
+publication, omitting pending metadata and limiting content to sermons,
+teaching and reflection. Join by document, revision and component, then
+block and sentence ids for source positions. Preserve component, paragraph
+and sentence order. A database row does not authorize a member request.
+Keep these projections internal and check current access before serving text.
 
 Weekly bulletin uploads are orchestrated here, while `asset-api` owns the upload target, private object, ClamAV status, and owner-authorized byte stream. The browser never chooses an asset namespace or owner. PDF uploads are limited to 20 MiB.
 
