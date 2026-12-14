@@ -1,16 +1,37 @@
 package onlinebulletins
 
 import (
+	"encoding/hex"
 	"encoding/json"
+	"strings"
 	"time"
 )
 
 // Bump the parser/template rule revision when extraction semantics change.
 const ExtractorVersion = "poppler-" + PopplerVersion + "-weekly-v1.23"
 
+// HistoryExtractionSource pins an editor's expectations. The Asset lookup and
+// published CMS snapshot must independently match every field.
+type HistoryExtractionSource struct {
+	Number  int    `json:"issueNumber"`
+	Date    string `json:"issueDate"`
+	SHA     string `json:"checksumSha256"`
+	AssetID string `json:"assetId"`
+}
+
+func (h HistoryExtractionSource) Valid() bool {
+	_, dateErr := time.Parse(time.DateOnly, h.Date)
+	digest, hashErr := hex.DecodeString(h.SHA)
+	asset, assetErr := hex.DecodeString(h.AssetID)
+	return h.Number >= 1 && h.Number < 1739 && dateErr == nil &&
+		hashErr == nil && len(digest) == 32 && h.SHA == strings.ToLower(h.SHA) &&
+		assetErr == nil && len(asset) == 16 && h.AssetID == strings.ToLower(h.AssetID)
+}
+
 // Source fields are verified by the API's Asset lookup, never decoded from an
 // Admin request body. Canonical and Online versions are independent CAS values.
 type QueueExtractionInput struct {
+	HistorySource                   *HistoryExtractionSource
 	AutoPublish, NotifySubscribers  bool
 	CanonicalVersion, OnlineVersion int64
 	SourceAssetID, SourceChecksum   string

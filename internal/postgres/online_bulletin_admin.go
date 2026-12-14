@@ -277,6 +277,13 @@ func (r *Repository) QueueOnlineBulletinExtraction(ctx context.Context, issueID 
 		return result, err
 	}
 	defer tx.Rollback()
+	if input.HistorySource != nil {
+		result, err = r.stageHistoricalRecognition(ctx, tx, issueID, input, actor, now)
+		if err != nil {
+			return result, err
+		}
+		return result, tx.Commit()
+	}
 	var failedUpload bool
 	if input.Retry {
 		err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM hhc_web.outbox_event WHERE aggregate_id=$1 AND event_type='bulletin.online.ensure_extraction' AND status='failed' AND payload_json->>'assetId'=$2) AND NOT EXISTS(SELECT 1 FROM hhc_web.online_bulletin_extraction_job WHERE issue_id=$1 AND source_asset_id=$2 AND source_asset_checksum=$3 AND extractor_version=$4 AND status='failed' AND snapshot_json IS NULL AND NOT superseded)`, issueID, input.SourceAssetID, input.SourceChecksum, r.bulletinExtractorVersion()).Scan(&failedUpload)
