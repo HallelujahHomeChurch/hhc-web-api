@@ -39,7 +39,7 @@ func (h *Handler) checkHistoryPublication(ctx context.Context, id string, expect
 	if err != nil {
 		return err
 	}
-	if !ownedBulletinAsset(a, id, v.PDFAssetID, v.Locale) || a.ChecksumSHA256 != s.SHA || a.UploadStatus != "completed" || a.ScanStatus != "clean" || a.ProcessingStatus != "ready" || a.DetectedMIMEType != "application/pdf" {
+	if !ownedBulletinAsset(a, id, v.PDFAssetID, v.Locale) || a.ChecksumSHA256 != s.SHA || a.UploadStatus != "completed" || !a.Scanned() || (a.ProcessingStatus != "ready" && a.ProcessingStatus != "not_required") || a.Purpose != "weekly_bulletin" || a.Visibility != "private" || a.DetectedMIMEType != "application/pdf" {
 		return bulletins.ErrConflict
 	}
 	in.VerifiedHistory = &bulletins.VerifiedHistoryPDF{AssetID: a.ID, SHA: a.ChecksumSHA256, Number: s.Number, Date: s.Date}
