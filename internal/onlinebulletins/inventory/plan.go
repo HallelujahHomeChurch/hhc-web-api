@@ -41,8 +41,8 @@ type Row struct {
 
 var (
 	digest       = regexp.MustCompile("^[a-f0-9]{64}$")
-	updatePrefix = regexp.MustCompile(`^(?:最新(?:更新|更正)?|更新|更正)(?:版)?[-_]*(?:繁體)?[-_]*(?:([0-9]{1,2})[-_]+)?(?:第)?([0-9]{3,})(?:期|[-_~.]|$)`)
-	plainPrefix  = regexp.MustCompile(`^(?:[0-9]{4}[.][0-9]{2}[.][0-9]{2}[-_])?(?:繁體版?[-_]*)?(?:第)?([0-9]{3,4})(?:期|[-_~.]|$)`)
+	updatePrefix = regexp.MustCompile(`^(?:最新(?:更新|更正)?|更新|更正)(?:版)?[-_]*(?:繁體)?[-_]*(?:([0-9]{1,2})[-_]+)?(?:第)?([0-9]{3,})(?:[^0-9]|$)`)
+	plainPrefix  = regexp.MustCompile(`^(?:[0-9]{4}[.][0-9]{2}[.][0-9]{2}[-_])?(?:繁體版?[-_]*)?(?:第)?([0-9]{3,4})(?:[^0-9]|$)`)
 	updateSuffix = regexp.MustCompile(`[(](?:更新|更正)(?:版)?([0-9]{0,2})[)]$`)
 	errSnapshot  = errors.New("invalid inventory snapshot")
 )
@@ -64,18 +64,29 @@ func rank(s Source) (int, bool) {
 	if base := plainPrefix.FindStringSubmatch(name); base != nil && base[1] != strconv.Itoa(s.Number) {
 		return 0, false
 	}
-	m := updatePrefix.FindStringSubmatch(name)
-	if m != nil && m[2] != strconv.Itoa(s.Number) {
+	prefix := updatePrefix.FindStringSubmatch(name)
+	suffix := updateSuffix.FindStringSubmatch(name)
+	if prefix == nil && (strings.HasPrefix(name, "更新") || strings.HasPrefix(name, "更正") || strings.HasPrefix(name, "最新")) {
 		return 0, false
 	}
-	if m == nil {
-		m = updateSuffix.FindStringSubmatch(name)
+	if prefix == nil && suffix == nil {
+		return 0, true
 	}
-	if m == nil {
-		return 0, !strings.HasPrefix(name, "更新") && !strings.HasPrefix(name, "更正") && !strings.HasPrefix(name, "最新")
+	if prefix != nil && prefix[2] != strconv.Itoa(s.Number) {
+		return 0, false
 	}
-	n, _ := strconv.Atoi(m[1])
-	return max(1, n), true
+	rank := 0
+	for _, marker := range [][]string{prefix, suffix} {
+		if marker == nil || marker[1] == "" {
+			continue
+		}
+		n, err := strconv.Atoi(marker[1])
+		if err != nil || n < 1 || (rank != 0 && rank != n) {
+			return 0, false
+		}
+		rank = n
+	}
+	return max(1, rank), true
 }
 
 // Distinct variants with an equal rank require explicit dates on every
@@ -83,6 +94,7 @@ func rank(s Source) (int, bool) {
 func selectFile(number int, files []Source) Row {
 	r := Row{Number: number, Action: "no-source"}
 	best, unresolved := -1, -1
+	latestUpdate := ""
 	candidates := map[string]string{}
 	for _, s := range files {
 		if s.Kind == "part" {
@@ -95,6 +107,9 @@ func selectFile(number int, files []Source) Row {
 		}
 		if !ok || s.Kind != "complete" || !digest.MatchString(s.SHA256) {
 			return Row{Number: number, Action: "check-source"}
+		}
+		if level > 0 {
+			latestUpdate = max(latestUpdate, s.RevisionDate)
 		}
 		if level < best {
 			continue
@@ -114,6 +129,9 @@ func selectFile(number int, files []Source) Row {
 	latest := ""
 	for _, date := range candidates {
 		latest = max(latest, date)
+	}
+	if latest != "" && latestUpdate > latest {
+		return Row{Number: number, Action: "conflict"}
 	}
 	for hash, date := range candidates {
 		if len(candidates) > 1 && date == "" {

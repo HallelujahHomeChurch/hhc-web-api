@@ -143,3 +143,22 @@ func TestLatestPrefixAndDistractors(t *testing.T) {
 		}
 	}
 }
+func TestAmbiguousNumberAndRevisionMarkers(t *testing.T) {
+	for _, name := range []string{"1239繁體.pdf", "1239生命的題目.pdf", "更新2-1238期（更新版3）.pdf"} {
+		if r := only(t, []Source{source(1238, name, "a")}, nil); r.Action != "check-source" {
+			t.Errorf("%s: %+v", name, r)
+		}
+	}
+	a := source(1238, "更新2-1238期.pdf", "a")
+	b := source(1238, "更新1238期（更新版3）.pdf", "b")
+	if r := only(t, []Source{a, b}, nil); r.SHA256 != b.SHA256 {
+		t.Error("ignored suffix", r)
+	}
+	a.RevisionDate = "2026-01-02"
+	b.RevisionDate = "2026-01-01"
+	for _, s := range [][]Source{{a, b}, {b, a}} {
+		if r := only(t, s, nil); r.Action != "conflict" {
+			t.Error("date contradicts sequence", r)
+		}
+	}
+}
