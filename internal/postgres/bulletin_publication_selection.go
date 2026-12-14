@@ -44,6 +44,21 @@ func (r *Repository) StartPublishSelection(ctx context.Context, issue string, in
 	if enabled && input.OnlinePublication == "" {
 		return bulletins.Workflow{}, bulletins.ErrAutomaticPublicationActive
 	}
+	if proof := input.VerifiedHistory; proof != nil {
+		if expected != 2 || input.Series != "general" || input.Locale != "zh-Hant" || input.NotifySubscribers || input.OnlinePublication != "" || proof.AssetID == "" {
+			return bulletins.Workflow{}, bulletins.ErrInvalid
+		}
+		// Persist the verified original only if the locked draft is still the exact reviewed issue.
+		if err = productAffected(tx.ExecContext(ctx, `UPDATE hhc_web.bulletin_version v
+ SET verified_pdf_asset_id=v.pdf_asset_id,pdf_sha256=$3
+ FROM hhc_web.bulletin_issue i WHERE i.id=$1 AND v.issue_id=i.id
+ AND v.series='general' AND v.locale='zh-Hant' AND v.pdf_asset_id=$2
+ AND i.issue_number=$4 AND i.issue_number BETWEEN 1 AND 1738 AND i.issue_date::text=$5
+ AND i.status='draft' AND v.status='draft' AND $3::text ~ '^[0-9a-f]{64}$'
+ AND (v.pdf_sha256='' OR v.pdf_sha256=$3)`, issue, proof.AssetID, proof.SHA, proof.Number, proof.Date)); err != nil {
+			return bulletins.Workflow{}, err
+		}
+	}
 	if enabled && input.OnlinePublication == "continue_automatic" {
 		if err = r.preflightEarlyBulletinPDF(ctx, tx, issue, input.Series, input.Locale); err != nil {
 			return bulletins.Workflow{}, err

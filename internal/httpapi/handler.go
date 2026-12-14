@@ -411,16 +411,17 @@ type createUploadInput struct {
 	SizeBytes int64  `json:"sizeBytes"`
 }
 type completeUploadInput struct {
-	AutoPublish       bool   `json:"autoPublish,omitempty"`
-	NotifySubscribers bool   `json:"notifySubscribers,omitempty"`
-	Series            string `json:"series,omitempty"`
-	Locale            string `json:"locale"`
-	Title             string `json:"title"`
-	Subtitle          string `json:"subtitle"`
-	FileName          string `json:"fileName"`
-	MIMEType          string `json:"mimeType"`
-	SizeBytes         int64  `json:"sizeBytes"`
-	ChecksumSHA256    string `json:"checksumSha256"`
+	History           *historySource `json:"historySource,omitempty"`
+	AutoPublish       bool           `json:"autoPublish,omitempty"`
+	NotifySubscribers bool           `json:"notifySubscribers,omitempty"`
+	Series            string         `json:"series,omitempty"`
+	Locale            string         `json:"locale"`
+	Title             string         `json:"title"`
+	Subtitle          string         `json:"subtitle"`
+	FileName          string         `json:"fileName"`
+	MIMEType          string         `json:"mimeType"`
+	SizeBytes         int64          `json:"sizeBytes"`
+	ChecksumSHA256    string         `json:"checksumSha256"`
 }
 type updateVersionInput struct {
 	Title    string `json:"title"`
@@ -515,10 +516,20 @@ func (h *Handler) adminCompleteUpload(w http.ResponseWriter, r *http.Request) {
 		writeData(w, http.StatusOK, prior, nil)
 		return
 	}
-	_, err = h.service.GetIssue(r.Context(), r.PathValue("issueID"))
+	issue, err := h.service.GetIssue(r.Context(), r.PathValue("issueID"))
 	if err != nil {
 		handleError(w, err)
 		return
+	}
+	if source := input.History; source != nil {
+		if input.Series != "general" || input.Locale != "zh-Hant" || input.AutoPublish || input.NotifySubscribers || command.Key == "" || input.FileName != fmt.Sprintf("%d.pdf", source.Number) || input.ChecksumSHA256 != source.SHA {
+			handleError(w, bulletins.ErrInvalid)
+			return
+		}
+		if !source.matches(issue, expected) || expected != 1 || len(issue.Versions) != 0 {
+			handleError(w, bulletins.ErrConflict)
+			return
+		}
 	}
 	asset, err := h.uploads.Get(r.Context(), assetID)
 	if errors.Is(err, assetclient.ErrUnavailable) {
@@ -685,11 +696,20 @@ func (h *Handler) adminPublish(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var input bulletins.PublishInput
+	var input struct {
+		bulletins.PublishInput
+		History *historySource `json:"historySource,omitempty"`
+	}
 	if !decode(w, r, &input) {
 		return
 	}
-	value, err := h.service.PublishSelection(r.Context(), r.PathValue("issueID"), input, expected, actor(r))
+	if input.History != nil {
+		if err := h.checkHistoryPublication(r.Context(), r.PathValue("issueID"), expected, &input.PublishInput, *input.History); err != nil {
+			handleError(w, err)
+			return
+		}
+	}
+	value, err := h.service.PublishSelection(r.Context(), r.PathValue("issueID"), input.PublishInput, expected, actor(r))
 	if err != nil {
 		handleError(w, err)
 		return

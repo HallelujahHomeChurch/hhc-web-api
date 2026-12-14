@@ -511,3 +511,37 @@ func TestLegacySuccessfulPublicationRecordsCompletionWithoutInventedAuthorizatio
 		})
 	}
 }
+
+func TestHistoryPDFProofAtPublication(t *testing.T) {
+	db := accessDB(t)
+	now := time.Now().UTC()
+	ctx := bulletinAuditContext()
+	repo := New(db).WithAudit(NewAuditOutbox(db)).WithExplicitOnlinePublication(true)
+	issue, err := repo.CreateIssue(ctx, 1391, "2019-12-29", postgresBulletinAuditActor, platform.NewID(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = db.Exec(`DELETE FROM hhc_web.publication_workflow WHERE resource_id=$1`, issue.ID)
+		_, _ = db.Exec(`DELETE FROM hhc_web.bulletin_issue WHERE id=$1`, issue.ID)
+	})
+	issue, err = repo.PutVersion(ctx, issue.ID, issue.Version, bulletins.PutVersionInput{Series: "general", Locale: "zh-Hant", Title: "Synthetic", PDFAssetID: "synthetic", PDFFileName: "1391.pdf"}, postgresBulletinAuditActor, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	proof := &bulletins.VerifiedHistoryPDF{AssetID: "wrong", SHA: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Number: 1391, Date: issue.IssueDate}
+	input := bulletins.PublishInput{Series: "general", Locale: "zh-Hant", VerifiedHistory: proof}
+	if _, err = repo.StartPublishSelection(ctx, issue.ID, input, issue.Version, postgresBulletinAuditActor, now); err == nil {
+		t.Fatal("accepted different asset")
+	}
+	proof.AssetID = "synthetic"
+	if _, err = repo.StartPublishSelection(ctx, issue.ID, input, issue.Version, postgresBulletinAuditActor, now); err != nil {
+		t.Fatal(err)
+	}
+	var matched bool
+	err = db.QueryRow(`SELECT verified_pdf_asset_id=pdf_asset_id AND pdf_sha256=$2 FROM hhc_web.bulletin_version WHERE issue_id=$1`, issue.ID, proof.SHA).Scan(&matched)
+	if err != nil || !matched {
+		t.Fatal("missing history proof", err)
+	}
+}

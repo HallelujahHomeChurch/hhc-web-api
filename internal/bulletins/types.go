@@ -141,12 +141,20 @@ type UpdateVersionInput struct {
 	Title    string `json:"title"`
 	Subtitle string `json:"subtitle"`
 }
+
+// VerifiedHistoryPDF is populated from the owned, scanned asset by the CMS.
+type VerifiedHistoryPDF struct {
+	AssetID, SHA, Date string
+	Number             int
+}
+
 type PublishInput struct {
-	OnlinePublication string `json:"onlinePublication,omitempty"`
-	OnlineVersion     *int64 `json:"onlineVersion,omitempty"`
-	Series            string `json:"series,omitempty"`
-	Locale            string `json:"locale"`
-	NotifySubscribers bool   `json:"notifySubscribers,omitempty"`
+	VerifiedHistory   *VerifiedHistoryPDF `json:"-"`
+	OnlinePublication string              `json:"onlinePublication,omitempty"`
+	OnlineVersion     *int64              `json:"onlineVersion,omitempty"`
+	Series            string              `json:"series,omitempty"`
+	Locale            string              `json:"locale"`
+	NotifySubscribers bool                `json:"notifySubscribers,omitempty"`
 }
 
 type UnpublishInput struct {

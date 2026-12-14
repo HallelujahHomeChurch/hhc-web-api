@@ -1549,3 +1549,14 @@ package shape. Enable retention writes once the compatible revisions serve
 traffic. During a CMS rollback, Asset must retain the negotiated contract.
 Old CMS revisions can continue listing ordinary recordings while Asset
 withholds incompatible override projections from their ready lists.
+
+### Historical PDF import
+
+Create a missing issue with a stable idempotency key. For a reviewed general
+zh-Hant PDF before issue 1739, include the same historySource (issueNumber,
+issueDate, lowercase checksumSha256) on upload completion and publication.
+Completion requires an empty version-1 draft, a completion key and a numeric
+PDF filename. Publication requires its version-2 draft and a matching clean,
+ready asset. Both steps use If-Match. Leave notifications and automation off.
+Read back the published edition and asset ID after HTTP 202. A conflict requires
+reconciliation. This operation does not approve historical online text.
