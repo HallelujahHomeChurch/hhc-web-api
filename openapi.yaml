@@ -16858,11 +16858,21 @@ components:
       properties:
         title: { type: string, minLength: 1, maxLength: 200 }
         subtitle: { type: string, maxLength: 300 }
+    BulletinHistorySource:
+      type: object
+      description: Pins a new general zh-Hant historical PDF. No auto publication, notifications or online authority.
+      additionalProperties: false
+      required: [issueNumber, issueDate, checksumSha256]
+      properties:
+        issueNumber: { type: integer, minimum: 1, maximum: 1738 }
+        issueDate: { type: string, format: date }
+        checksumSha256: { type: string, pattern: '^[a-f0-9]{64}$' }
     CompleteBulletinUploadInput:
       type: object
       additionalProperties: false
       required: [locale, title, subtitle, fileName, mimeType, sizeBytes, checksumSha256]
       properties:
+        historySource: { $ref: '#/components/schemas/BulletinHistorySource' }
         autoPublish: { type: boolean, default: false, description: General Traditional bulletin only; requires publisher capability. Process and publish only after source and layout verification. }
         notifySubscribers: { type: boolean, default: false, description: Requires autoPublish; retains existing notification deduplication. }
         series: { $ref: '#/components/schemas/BulletinSeries', default: general }
@@ -17049,6 +17059,7 @@ components:
       properties:
         series: { $ref: '#/components/schemas/BulletinSeries', default: general }
         locale: { $ref: '#/components/schemas/BulletinLocale' }
+        historySource: { $ref: '#/components/schemas/BulletinHistorySource' }
         onlinePublication:
           type: string
           enum: [continue_automatic, pdf_only]
