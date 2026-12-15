@@ -39,6 +39,27 @@ function fitSubtitle(slot, measured, pageWidth, pageHeight) {
   return true;
 }
 
+// Printed hymn columns can leave a narrow gutter. Grow only a diagnosed
+// one-line lyric frame into empty space, never move text or narrow a column.
+function fitHymnLines(page, measured, findings, lyricIds) {
+  const metrics = new Map(measured.slots.map(s => [s.slotId, s]));
+  let changed = false;
+  for (const slot of page.slots) {
+    if (!slot.sourceLine || !lyricIds.has(slot.blockId) || !findings.has(slot.id)) continue;
+    const ink = inkBounds(metrics.get(slot.id));
+    if (!ink || Math.abs(ink.left - slot.box.x * measured.width) > 1) continue;
+    const extra = ink.right - (slot.box.x + slot.box.width) * measured.width;
+    if (!(extra > .9 && extra <= 2 && ink.right <= measured.width)) continue;
+    const occupied = [...page.slots, ...page.fixedSlots ?? []].some(({box}) =>
+      box.x > slot.box.x && box.x * measured.width < ink.right + 1 &&
+      box.y < slot.box.y + slot.box.height && box.y + box.height > slot.box.y);
+    if (occupied) continue;
+    slot.box.width = ink.right / measured.width - slot.box.x;
+    changed = true;
+  }
+  return changed;
+}
+
 function fitAttribution(page, title, component, measurements, pageWidth) {
   const separator = page.fixedSlots?.find(s => s.id === `fixed-${component.id}-speakerSeparator` && s.element === 'speakerSeparator');
   const speakers = component.bodySection.contributors?.filter(c => c.role === 'speaker') ?? [];
@@ -59,6 +80,20 @@ function fitAttribution(page, title, component, measurements, pageWidth) {
   const nameStart = Math.max(author.box.x + shift, separator.box.x + shift + (separatorWidths[0] + 1) / pageWidth);
   const nameShift = nameStart - author.box.x;
   if (shift <= 0 || (author.box.width - nameShift) * pageWidth < authorWidths[0] + 1) return false;
+  // A source subtitle may follow the speaker on the same line. Keep its
+  // trailing edge fixed when moving the name would otherwise cover it.
+  const trailing = page.slots.filter(s => s.sourceLine && s.componentId === title.componentId &&
+    s.blockId === component.bodySection.subtitle?.id && s.box.x > author.box.x && s.box.y === author.box.y);
+  if (trailing.length === 1) {
+    const [subtitle] = trailing;
+    const widths = lineWidths(measurements.get(subtitle.id));
+    const offset = nameStart + (authorWidths[0] + 1) / pageWidth - subtitle.box.x;
+    if (offset > 0) {
+      if (widths.length !== 1 || (subtitle.box.width - offset) * pageWidth < widths[0] + 1) return false;
+      subtitle.box.x += offset;
+      subtitle.box.width -= offset;
+    }
+  }
   title.box.width = width;
   separator.box.x += shift;
   author.box.x = nameStart;
@@ -204,10 +239,14 @@ export async function fitMeasuredSourceLayout(input, renderer) {
   const {document} = submission;
   if (!['v12', 'v13'].includes(document.layoutManifest.rendererVersion)) return;
   const components = new Map(document.components.map(c => [c.id, c]));
+  const bodyBlocks = new Set(document.components.flatMap(c => (c.bodySection?.blocks ?? []).map(b => b.id)));
   const targets = [];
   for (const page of document.layoutManifest.pages) {
     if (page.pageId === document.pages[1]?.id) {
-      const subtitle = page.fixedSlots?.find(s => s.element === 'subtitle' && s.sourcePosition);
+      // A source body retains its page slots during composition, including
+      // a canonical subtitle without printed coordinates (issue 1658).
+      const sourceBody = page.slots.some(slot => slot.sourceLine && bodyBlocks.has(slot.blockId));
+      const subtitle = page.fixedSlots?.find(s => s.element === 'subtitle' && (s.sourcePosition || sourceBody));
       if (subtitle) targets.push({page, subtitle});
     }
     for (const title of page.slots) {
@@ -217,8 +256,9 @@ export async function fitMeasuredSourceLayout(input, renderer) {
       }
     }
   }
-  const bodyBlocks = new Set(document.components.flatMap(c => (c.bodySection?.blocks ?? []).map(b => b.id)));
-  if (!targets.length && !bodyBlocks.size) return;
+  const lyricIds = new Set(document.components.flatMap(c => (c.hymnLyrics?.hymns ?? [])
+    .flatMap(h => h.sections.flatMap(section => section.lines.map(line => line.id)))));
+  if (!targets.length && !bodyBlocks.size && !lyricIds.size) return;
   const measurement = await renderer.measureBulletinLayout(input);
   const overflow = new Map();
   for (const {pageId, slotId} of measurement.overflow) {
@@ -238,9 +278,10 @@ export async function fitMeasuredSourceLayout(input, renderer) {
   }
   for (const measured of measurement.pages) {
     const findings = overflow.get(measured.pageId);
-    if (!findings || findings.size < 2) continue;
+    if (!findings) continue;
     const page = document.layoutManifest.pages.find(p => p.pageId === measured.pageId);
-    if (page && fitSourcePairs(page, measured, findings, bodyBlocks)) changed = true;
+    if (page && lyricIds.size && fitHymnLines(page, measured, findings, lyricIds)) changed = true;
+    if (page && findings.size >= 2 && fitSourcePairs(page, measured, findings, bodyBlocks)) changed = true;
   }
   const cover = document.layoutManifest.pages.find(p => p.pageId === document.pages[0]?.id);
   if (cover && overflow.has(cover.pageId) && fitCoverHeadings(cover, overflow.get(cover.pageId))) changed = true;

@@ -77,8 +77,35 @@ for (const rendererVersion of ['v12', 'v13']) {
     subtitle.sourcePosition=false;
     subtitle.box.y=.25;
     assert.deepEqual(await fit(), subtitle);
+    document.components.push({id:'body',bodySection:{blocks:[{id:'paragraph'}]}});
+    page.slots.push({id:'row',componentId:'body',blockId:'paragraph',sourceLine:true});
+    assert.equal((await fit()).box.height, 25/800);
+    page.slots[0].sourceLine=false;
+    assert.deepEqual(await fit(), subtitle);
   });
 }
+
+test('a diagnosed lyric line can use a two-point gutter only if it is clear', async () => {
+  const slot = {id:'line', blockId:'verse', sourceLine:true, box:{x:.1,y:.2,width:.4,height:.03}};
+  const page = {pageId:'p', slots:[slot], fixedSlots:[]};
+  const document = {pages:[{id:'p'}], components:[{hymnLyrics:{hymns:[{sections:[{lines:[{id:'verse'}]}]}]}}],
+    layoutManifest:{rendererVersion:'v13',pages:[page]}};
+  const line = {x:60, y:160, width:241.5, height:14};
+  async function fit() {
+    const result = await composeWithDiagnostics({submissionJSON:JSON.stringify({document})}, {
+      measureBulletinLayout:async () => ({pages:[{pageId:'p',width:600,height:800,
+        slots:[{slotId:'line', fragments:[{lines:[line]}]}]}],overflow:[{pageId:'p',slotId:'line'}]}),
+      composeBulletinLayout:async candidate => candidate,
+    });
+    return JSON.parse(result.submissionJSON).document.layoutManifest.pages[0].slots[0];
+  }
+  assert.ok(Math.abs((await fit()).box.width - 241.5/600) < 1e-12);
+  page.fixedSlots.push({box:{x:.502, y:.2, width:.2, height:.03}});
+  assert.deepEqual(await fit(), slot);
+  page.fixedSlots.length = 0;
+  line.width = 243;
+  assert.deepEqual(await fit(), slot);
+});
 
 for (const rendererVersion of ['v12', 'v13']) test(`fits a wrapped ${rendererVersion} paper subtitle and an attributed source line using measured ink`, async () => {
   const box = (x, y, width) => ({x, y, width, height: .02});
@@ -86,15 +113,16 @@ for (const rendererVersion of ['v12', 'v13']) test(`fits a wrapped ${rendererVer
   const heading = {id:'title',componentId:'body',blockId:'heading', sourceLine:true,box:box(.15,.3,.2)};
   const separator = {id:'fixed-body-speakerSeparator',element:'speakerSeparator',box:box(.35,.3,.02)};
   const speaker = {id:'name',componentId:'body',blockId:'speaker', sourceLine:true,box:box(.37,.3,.5)};
-  const doc = {pages:[{id:'cover',width:600},{id:'p2',width:600}],components:[{id:'body',bodySection:{title:{id:'heading'},contributors:[{role:'speaker',name:{id:'speaker'}}]}}],layoutManifest:{rendererVersion,pages:[
-    {pageId:'cover',slots:[]},{pageId:'p2',slots:[heading,speaker],fixedSlots:[subtitle,separator]}]}};
+  const trailing = {id:'tail',componentId:'body',blockId:'tail',sourceLine:true,box:box(.42,.3,.45)};
+  const doc = {pages:[{id:'cover',width:600},{id:'p2',width:600}],components:[{id:'body',bodySection:{title:{id:'heading'},subtitle:{id:'tail'},contributors:[{role:'speaker',name:{id:'speaker'}}]}}],layoutManifest:{rendererVersion,pages:[
+    {pageId:'cover',slots:[]},{pageId:'p2',slots:[heading,speaker,trailing],fixedSlots:[subtitle,separator]}]}};
   const original=JSON.stringify({document:doc});
   const findings=[subtitle,heading,separator,speaker].map(slot=>({pageId:'p2',slotId:slot.id}));
   const line=(x,y,width)=>({x,y,width,height:16});
   const measured=(slot,lines)=>({slotId:slot.id,box:line(slot.box.x*600,slot.box.y*800,slot.box.width*600),fragments:[{lines}]});
   const measurement={pages:[{pageId:'p2',width:600,slots:[
     measured(subtitle,[line(60,120,400),line(60,145,60),line(60,120,400),line(60,145,60)]),
-    measured(heading,[line(90,240,146)]),measured(separator,[line(210,240,12.2)]),measured(speaker,[line(222,240,28)])]}],overflow:findings};
+    measured(heading,[line(90,240,146)]),measured(separator,[line(210,240,12.2)]),measured(speaker,[line(222,240,28)]),measured(trailing,[line(252,240,70)])]}],overflow:findings};
   let calls=0, crampedInput;
   const renderer={measureBulletinLayout:async()=>measurement,composeBulletinLayout:async candidate=>{
     calls++;
@@ -102,6 +130,8 @@ for (const rendererVersion of ['v12', 'v13']) test(`fits a wrapped ${rendererVer
     const page=JSON.parse(candidate.submissionJSON).document.layoutManifest.pages[1];
     assert.ok(page.fixedSlots[0].style.fontSize>17 && page.fixedSlots[0].style.fontSize<19);
     assert.equal(page.slots[0].box.x,heading.box.x);
+    assert.ok((page.slots[2].box.x - page.slots[1].box.x)*600 >= 28.99);
+    assert.ok(Math.abs(page.slots[2].box.x + page.slots[2].box.width - .87) < 1e-12);
     assert.ok(page.slots[0].box.width*600>=146);
     assert.ok(page.fixedSlots[1].box.x>=heading.box.x+146/600);
     assert.ok((page.slots[1].box.x-page.fixedSlots[1].box.x)*600 >= 13.19);
