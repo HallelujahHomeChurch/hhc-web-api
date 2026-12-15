@@ -170,7 +170,7 @@ func TestPublishedMetadataIsStagedAndOldIssueNumberResolvesAfterCommit(t *testin
 	if err = repo.CompleteOnlineBulletinLayout(ctx, *corrected, measuredLayout(t, *corrected), now.Add(2*time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	oldLink, err := repo.DiscoverOnlineBulletins(ctx, "general", []string{"zh-Hant"}, 0, 5, &oldNumber)
+	oldLink, err := repo.DiscoverOnlineBulletins(ctx, "general", []string{"zh-Hant"}, 0, 5, onlinebulletins.DiscoveryFilter{Mode: "online", Year: 2099, IssueNumber: &oldNumber})
 	if err != nil || len(oldLink.Items) != 1 || oldLink.Items[0].IssueID != issue || oldLink.Items[0].CanonicalMetadata.Title != input.Metadata.Title {
 		t.Fatal("old reader link lost", oldLink, err)
 	}
@@ -212,7 +212,7 @@ func TestPublishedMetadataIsStagedAndOldIssueNumberResolvesAfterCommit(t *testin
 	if _, err = repo.Unpublish(ctx, issue, "general", "zh-Hant", final.CanonicalVersion, postgresBulletinAuditActor, now.Add(3*time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	hidden, err := repo.DiscoverOnlineBulletins(ctx, "general", []string{"zh-Hant"}, 0, 5, &oldNumber)
+	hidden, err := repo.DiscoverOnlineBulletins(ctx, "general", []string{"zh-Hant"}, 0, 5, onlinebulletins.DiscoveryFilter{IssueNumber: &oldNumber})
 	if err != nil || len(hidden.Items) != 0 {
 		t.Fatal("old alias exposed withdrawn publication", hidden, err)
 	}

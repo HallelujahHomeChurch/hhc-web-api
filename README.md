@@ -1112,6 +1112,20 @@ image in `scripts/extractor-producer.json`; after compatible readers deploy,
 select that same immutable image as the production release input. The previous-issue pilot is isolated;
 latest/other-issue reconversion and live publication require separate acceptance.
 
+### Member archive filters
+
+`GET /api/member/bulletins/online` checks every requested edition before discovery.
+Pass `mode=pdf` or `mode=online` to filter each language edition by publication
+availability before counting and paging distinct issues. Without a mode the
+existing union applies. An optional four-digit `year` selects the current
+issue date and intersects with `issueNumber`, including number aliases.
+
+With either filter, `data.availableYears` lists distinct matching years newest
+first for the requested series, authorized locales and mode. It ignores year,
+issue number and page bounds so an empty search can still offer other years.
+No matching years yields an empty array. The field is absent on legacy queries.
+The same history approval requirement governs online items, totals and years.
+
 ### Bulletin query and verification cost
 
 Source repair catalogs read only current repair authority and matching immutable

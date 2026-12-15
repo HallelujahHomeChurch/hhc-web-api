@@ -2680,8 +2680,8 @@ paths:
   /member/bulletins/online:
     get:
       operationId: discoverOnlineBulletins
-      summary: Discover the authorized union of published PDF and Online editions
-      description: Pages distinct issues once across the requested authorized languages, then returns every matching edition for those issues. Total, offset and limit count issues, not edition rows. Either locale (default zh-Hant) or locales may be supplied, never both. Every requested edition is authorized before any content lookup; one denial fails the entire request without partial disclosure.
+      summary: Discover authorized published bulletin editions
+      description: Pages distinct issues once across the requested authorized languages, then returns every matching edition for those issues. Total, offset and limit count issues, not edition rows. Either locale (default zh-Hant) or locales may be supplied, never both. Every requested edition is authorized before any content lookup; one denial fails the entire request without partial disclosure. Filter editions by mode before paging issues. Omitting mode keeps the union. Year and exact issue number (including aliases) intersect.
       tags: [Authenticated]
       x-hhc-visibility: authenticated
       x-hhc-callers: [api-gateway, hhc-line-function-bot]
@@ -2694,6 +2694,8 @@ paths:
         - { name: offset, in: query, schema: { type: integer, minimum: 0, maximum: 1000000, default: 0 } }
         - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
         - { name: issueNumber, in: query, schema: { type: integer, minimum: 1, maximum: 2147483647 } }
+        - { name: mode, in: query, description: 'Select editions with a published PDF or a readable online revision.', schema: { type: string, enum: [pdf, online] } }
+        - { name: year, in: query, description: 'Four-digit year of the current issue date.', schema: { type: integer, minimum: 1000, maximum: 9999 } }
       responses:
         '200': { description: One authoritative union page, content: { application/json: { schema: { $ref: '#/components/schemas/ReaderDiscoveryEnvelope' } } } }
         '400': { $ref: '#/components/responses/Error' }
@@ -14316,6 +14318,11 @@ components:
           required: [items, total, offset, limit]
           properties:
             items: { type: array, maxItems: 300, items: { $ref: '#/components/schemas/ReaderDiscoveryItem' } }
+            availableYears:
+              description: Present when mode or year is supplied. Distinct years in descending order for the requested series, authorized locales and mode, independent of year, issueNumber and paging.
+              type: array
+              uniqueItems: true
+              items: { type: integer, minimum: 1000, maximum: 9999 }
             total: { type: integer, minimum: 0 }
             offset: { type: integer, minimum: 0, maximum: 1000000 }
             limit: { type: integer, minimum: 1, maximum: 100 }

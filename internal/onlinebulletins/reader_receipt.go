@@ -136,11 +136,24 @@ type DiscoveryItem struct {
 	Download          *PDFAction        `json:"download,omitempty"`
 }
 
+type DiscoveryFilter struct {
+	IssueNumber *int
+	Mode        string
+	Year        int // Zero means all years.
+}
+
+func (f DiscoveryFilter) Valid() bool {
+	return (f.Mode == "" || f.Mode == "pdf" || f.Mode == "online") &&
+		(f.Year == 0 || f.Year >= 1000 && f.Year <= 9999) &&
+		(f.IssueNumber == nil || *f.IssueNumber > 0 && *f.IssueNumber <= 2147483647)
+}
+
 type DiscoveryPage struct {
-	Items  []DiscoveryItem `json:"items"`
-	Total  int64           `json:"total"`
-	Offset int             `json:"offset"`
-	Limit  int             `json:"limit"`
+	AvailableYears []int           `json:"availableYears,omitzero"`
+	Items          []DiscoveryItem `json:"items"`
+	Total          int64           `json:"total"`
+	Offset         int             `json:"offset"`
+	Limit          int             `json:"limit"`
 }
 
 // Only the known source mapping can turn article-level attribution into a

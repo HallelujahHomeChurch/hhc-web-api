@@ -87,8 +87,9 @@ func memberOnlineError(w http.ResponseWriter, r *http.Request, err error) {
 
 func (h *Handler) memberOnlineDiscovery(w http.ResponseWriter, r *http.Request) {
 	request := protectedBulletinFrom(r)
+	query := r.URL.Query()
 	integer := func(key string, fallback int) (int, error) {
-		raw := r.URL.Query().Get(key)
+		raw := query.Get(key)
 		if raw == "" {
 			return fallback, nil
 		}
@@ -100,21 +101,33 @@ func (h *Handler) memberOnlineDiscovery(w http.ResponseWriter, r *http.Request) 
 	}
 	offset, e1 := integer("offset", 0)
 	limit, e2 := integer("limit", 20)
-	var issue *int
-	if r.URL.Query().Has("issueNumber") {
-		v, err := integer("issueNumber", 0)
-		if err != nil || v < 1 {
+	filter := onlinebulletins.DiscoveryFilter{Mode: query.Get("mode")}
+	if query.Has("mode") && (len(query["mode"]) != 1 || filter.Mode == "") {
+		memberOnlineError(w, r, bulletins.ErrInvalid)
+		return
+	}
+	if query.Has("year") {
+		year, err := integer("year", 0)
+		if err != nil || year == 0 || len(query["year"]) != 1 {
 			memberOnlineError(w, r, bulletins.ErrInvalid)
 			return
 		}
-		issue = &v
+		filter.Year = year
+	}
+	if query.Has("issueNumber") {
+		v, err := integer("issueNumber", 0)
+		if err != nil || v < 1 || len(query["issueNumber"]) != 1 {
+			memberOnlineError(w, r, bulletins.ErrInvalid)
+			return
+		}
+		filter.IssueNumber = &v
 	}
 	if e1 != nil || e2 != nil {
 		memberOnlineError(w, r, bulletins.ErrInvalid)
 		return
 	}
 	locales, _ := r.Context().Value(onlineDiscoveryLocalesKey{}).([]string)
-	value, err := h.service.DiscoverOnline(r.Context(), request.series, locales, offset, limit, issue)
+	value, err := h.service.DiscoverOnline(r.Context(), request.series, locales, offset, limit, filter)
 	if err != nil {
 		memberOnlineError(w, r, err)
 		return
