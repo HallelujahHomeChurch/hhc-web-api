@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/HallelujahHomeChurch/hhc-web-api/internal/auditclient"
 	"github.com/HallelujahHomeChurch/hhc-web-api/internal/bulletins"
 	"github.com/HallelujahHomeChurch/hhc-web-api/internal/onlinebulletins"
 	"github.com/HallelujahHomeChurch/hhc-web-api/internal/platform"
@@ -14,11 +15,13 @@ import (
 )
 
 func TestStageHistoricalRecognition(t *testing.T) {
-	t.Run("stale", func(t *testing.T) { stageHistoryFixture(t, true) })
-	t.Run("private", func(t *testing.T) { stageHistoryFixture(t, false) })
+	t.Run("stale", func(t *testing.T) { stageHistoryFixture(t, true, false, false) })
+	t.Run("private", func(t *testing.T) { stageHistoryFixture(t, false, false, false) })
+	t.Run("retry", func(t *testing.T) { stageHistoryFixture(t, false, true, false) })
+	t.Run("failure after retry", func(t *testing.T) { stageHistoryFixture(t, false, true, true) })
 }
 
-func stageHistoryFixture(t *testing.T, stale bool) {
+func stageHistoryFixture(t *testing.T, stale, retry, failAgain bool) {
 	db := accessDB(t)
 	ctx := bulletinAuditContext()
 	repo := New(db).WithAudit(NewAuditOutbox(db)).WithAutomaticBulletinExtraction(true).WithLLMBulletinExtraction(true).WithExplicitOnlinePublication(true)
@@ -120,6 +123,104 @@ func stageHistoryFixture(t *testing.T, stale bool) {
 	if job == nil || job.ID != staged.Job.ID || job.ExtractorVersion != onlinebulletins.RecognitionExtractorVersion() || job.SourceAssetChecksum != src.SHA {
 		t.Fatal("no private recognition lease")
 	}
+	retryInput := input
+	retryInput.OnlineVersion, retryInput.Retry, retryInput.HistoryFailedJobID = staged.Version, true, job.ID
+	if retry {
+		assertEligible := func(want bool) {
+			t.Helper()
+			state, err := repo.OnlineBulletinState(ctx, id, "general", "zh-Hant")
+			check(err)
+			if state.Extraction == nil || state.Extraction.HistoryRetryEligible != want || state.PDFStatus != "published" || state.Version != 1 || state.Local != nil || state.PublishedRevision != nil || (want && state.DraftStatus != "extractionFailed") {
+				t.Fatal("incorrect historical retry eligibility")
+			}
+		}
+		if !errors.Is(queue(retryInput), bulletins.ErrConflict) {
+			t.Fatal("accepted parsing job")
+		}
+		check(repo.FailOnlineBulletinExtraction(ctx, *job, "recognition_failed", now, 3))
+		assertEligible(true)
+		other := platform.NewID()
+		if _, err = repo.QueueOnlineBulletinExtraction(auditclient.WithProvenance(context.Background(), other, platform.NewID()), id, retryInput, other, now); !errors.Is(err, bulletins.ErrConflict) {
+			t.Fatalf("wrong actor: %v", err)
+		}
+		bad := retryInput
+		bad.HistoryFailedJobID = platform.NewID()
+		if !errors.Is(queue(bad), bulletins.ErrConflict) {
+			t.Fatal("accepted unrelated job")
+		}
+		bad = retryInput
+		bad.HistorySource = &wrong
+		bad.SourceChecksum = wrong.SHA
+		if !errors.Is(queue(bad), bulletins.ErrPrecondition) {
+			t.Fatal("accepted changed checksum")
+		}
+		bad = retryInput
+		bad.CanonicalVersion--
+		if !errors.Is(queue(bad), bulletins.ErrPrecondition) {
+			t.Fatal("accepted stale issue")
+		}
+		bad = retryInput
+		bad.HistorySource = nil
+		if !errors.Is(queue(bad), bulletins.ErrInvalid) {
+			t.Fatal("accepted ordinary retry with historical job")
+		}
+		_, err = db.Exec(`UPDATE hhc_web.online_bulletin_extraction_job SET last_error_code='history_source_changed' WHERE id=$1`, job.ID)
+		check(err)
+		assertEligible(false)
+		if !errors.Is(queue(retryInput), bulletins.ErrConflict) {
+			t.Fatal("accepted terminal source failure")
+		}
+		_, err = db.Exec(`UPDATE hhc_web.online_bulletin_extraction_job SET last_error_code='recognition_failed' WHERE id=$1`, job.ID)
+		check(err)
+
+		type response struct {
+			result onlinebulletins.QueuedExtraction
+			err    error
+		}
+		results := make(chan response, 2)
+		for range 2 {
+			go func() {
+				item, err := repo.QueueOnlineBulletinExtraction(auditclient.WithProvenance(context.Background(), actor, platform.NewID()), id, retryInput, actor, now)
+				results <- response{item, err}
+			}()
+		}
+		a, b := <-results, <-results
+		check(a.err)
+		check(b.err)
+		if a.result.Job.ID == job.ID || a.result.Job.ID != b.result.Job.ID || a.result.Job.Status != "queued" || a.result.Version != 1 || a.result.DocumentID != staged.DocumentID {
+			t.Fatal("retry did not converge")
+		}
+		assertEligible(false)
+		check(db.QueryRow(`SELECT j.status='failed' AND j.superseded AND j.attempts=1 AND j.last_error_code='recognition_failed'
+ AND (SELECT count(*) FROM hhc_web.online_bulletin_extraction_job WHERE document_id=j.document_id)=2
+ AND (SELECT count(*) FROM hhc_web.outbox_event WHERE event_type='bulletin.online.wake' AND aggregate_id=$2)=1
+ AND (SELECT count(*) FROM hhc_web.outbox_event WHERE event_type='audit.append' AND payload_json->>'action'='cms.bulletin.online.extract' AND payload_json->>'resourceId'=j.document_id::text)=2
+ AND EXISTS (SELECT FROM hhc_web.online_bulletin_extraction_job n WHERE n.id=$2 AND n.authorizer_id=j.authorizer_id AND n.history_issue_version=j.history_issue_version AND NOT n.auto_publish AND n.publication_intent_id IS NULL)
+ FROM hhc_web.online_bulletin_extraction_job j WHERE j.id=$1`, job.ID, a.result.Job.ID).Scan(&private))
+		if !private {
+			t.Fatal("lost history, audit, wake or private intent")
+		}
+		job, err = repo.ClaimOnlineBulletinExtraction(ctx, now, time.Minute, 3)
+		check(err)
+		if job == nil || job.ID != a.result.Job.ID {
+			t.Fatal("no replacement lease")
+		}
+		if failAgain {
+			check(repo.FailOnlineBulletinExtraction(ctx, *job, "recognition_failed", now, 3))
+			assertEligible(false)
+			bad = retryInput
+			bad.HistoryFailedJobID = job.ID
+			if !errors.Is(queue(bad), bulletins.ErrConflict) {
+				t.Fatal("accepted second retry")
+			}
+			replay, err := repo.QueueOnlineBulletinExtraction(ctx, id, retryInput, actor, now)
+			check(err)
+			if replay.Job.ID != job.ID || replay.Job.Status != "failed" {
+				t.Fatal("lost replay identity")
+			}
+			return
+		}
+	}
 	candidate := extractionCandidate(*job)
 	if !errors.Is(repo.CompleteOnlineBulletinExtraction(ctx, *job, candidate, nil, now), onlinebulletins.ErrExtractionJob) {
 		t.Fatal("accepted unverified candidate")
@@ -135,7 +236,7 @@ func stageHistoryFixture(t *testing.T, stale bool) {
 	if !stale {
 		check(repo.CompleteOnlineBulletinExtraction(ctx, *job, candidate, nil, now))
 		check(db.QueryRow(`SELECT d.local_revision=1 AND d.published_revision IS NULL AND d.incoming_revision IS NULL AND NOT EXISTS (SELECT FROM hhc_web.online_bulletin_update_job WHERE document_id=d.id) FROM hhc_web.online_bulletin_document d WHERE d.id=$1`, staged.DocumentID).Scan(&private))
-		if !private || !errors.Is(queue(input), bulletins.ErrConflict) {
+		if !private || !errors.Is(queue(input), bulletins.ErrConflict) || !errors.Is(queue(retryInput), bulletins.ErrConflict) {
 			t.Fatal("draft not preserved")
 		}
 		return
