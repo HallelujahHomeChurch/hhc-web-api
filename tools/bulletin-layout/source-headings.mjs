@@ -16,24 +16,26 @@ function lineWidths(slot) {
 
 function fitSubtitle(slot, measured, pageWidth, pageHeight) {
   const widths = lineWidths(measured);
-  // A single subtitle can fit horizontally yet exceed its printed frame
-  // by a point after font substitution. Preserve its position and type size.
-  if (widths.length === 1 && widths[0] <= slot.box.width * pageWidth) {
-    const bottom = Math.max(...measured.fragments.flatMap(fragment =>
-      fragment.lines.filter(line => line.width > 0).map(line => line.y + line.height)));
-    const extra = bottom - (slot.box.y + slot.box.height) * pageHeight;
-    if (!(extra > .9 && extra <= 2 && bottom <= pageHeight)) return false;
-    slot.box.height = bottom / pageHeight - slot.box.y;
-    return true;
-  }
-  if (widths.length < 2) return false;
   const available = slot.box.width * pageWidth;
   const required = widths.reduce((sum, width) => sum + width, 0);
   // Allow one point for rounding and retain a readable source heading.
   const ratio = (available - 1) / required;
-  if (!(ratio >= .8 && ratio < 1 && slot.style.fontSize * ratio >= 12)) return false;
-  slot.style.fontSize *= ratio;
-  slot.style.lineHeight *= ratio;
+  const shrink = widths.length >= 2 && ratio >= .8 && ratio < 1 && slot.style.fontSize * ratio >= 12;
+  if (shrink) {
+    slot.style.fontSize *= ratio;
+    slot.style.lineHeight *= ratio;
+  }
+  // A printed frame can be shorter than the replacement font. Allocate
+  // at most two lines and two points of ink overhang. Composition must
+  // still reject any collision with the following text.
+  if (!widths.length || widths.length > 2 || widths.some(w => w > available)) return shrink;
+  const top = slot.box.y * pageHeight;
+  const bottom = Math.max(...measured.fragments.flatMap(fragment =>
+    fragment.lines.filter(line => line.width > 0).map(line => line.y + line.height)));
+  const height = shrink ? slot.style.lineHeight + 1 : bottom - top;
+  const limit = slot.style.lineHeight * (shrink ? 1 : widths.length) + 2;
+  if (!(height > slot.box.height * pageHeight + .9 && height <= limit && top + height <= pageHeight)) return shrink;
+  slot.box.height = height / pageHeight;
   return true;
 }
 
@@ -111,9 +113,11 @@ function fitSourcePairs(page, measured, findings, bodyBlocks) {
       if (Math.abs(first.y - second.y) > 1) continue;
     } else if (!alignedRuns(left.box, right.box) || !alignedRuns(first, second)) continue;
     const overlap = first.right - second.left;
-    const shift = overlap + 1;
+    // Prefer one point of clearance. Keep the half-line displacement cap
+    // even when the two runs can only be separated by a fraction of a point.
+    const shift = Math.min(overlap + 1, first.height / 2);
     const room = (right.box.x + right.box.width) * measured.width - second.right;
-    if (!(overlap > 0 && shift <= first.height / 2 && room >= shift + 1)) continue;
+    if (!(overlap > 0 && shift >= overlap + .2 && room >= shift + 1)) continue;
     right.box.x += shift / measured.width;
     right.box.width -= shift / measured.width;
     changed = true;
@@ -126,7 +130,8 @@ function fitSourcePairs(page, measured, findings, bodyBlocks) {
 // rows together instead of restoring the printed offsets after composition.
 function fitCoverHeadings(page, findings) {
   const headings = page.fixedSlots?.filter(slot =>
-    slot.sourcePosition && ['title', 'subtitle'].includes(slot.element)) ?? [];
+    ['title', 'subtitle'].includes(slot.element)) ?? [];
+  if (!headings.some(slot => slot.sourcePosition)) return false;
   if (!headings.some(slot => findings.has(slot.id))) return false;
   for (const slot of headings) delete slot.sourcePosition;
   return true;

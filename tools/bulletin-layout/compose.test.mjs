@@ -43,18 +43,18 @@ test('preserves actionable evidence across repeated measurements of the same blo
 });
 
 for (const rendererVersion of ['v12', 'v13']) {
-  test(`only extends a diagnosed single-line source subtitle within two points (${rendererVersion})`, async () => {
+  test(`fits only a diagnosed subtitle within its line-height allowance (${rendererVersion})`, async () => {
     const subtitle = {id:'sub', element:'subtitle', sourcePosition:true,
-      box:{x:.2, y:.25, width:.6, height:.03}, style:{fontSize:18, lineHeight:22.5}};
+      box:{x:.2, y:.25, width:.6, height:.03}, style:{fontSize:18, lineHeight:23}};
     const page = {pageId:'second', slots:[], fixedSlots:[subtitle]};
     const document = {pages:[{id:'first'}, {id:page.pageId}], components:[],
       layoutManifest:{rendererVersion, pages:[{pageId:'first', slots:[]}, page]}};
 
     const location = {pageId:page.pageId, slotId:subtitle.id};
-    async function fit({height=24, width=350, overflow=[location], y=201}={}) {
+    async function fit({height=24, width=350, overflow=[location], y=201, rows=1}={}) {
       const submissionJSON = JSON.stringify({document});
       const line = {x:120, y, width, height};
-      const slot = {slotId:subtitle.id, fragments:[{lines:[line]}]};
+      const slot = {slotId:subtitle.id, fragments:[{lines:Array.from({length:rows}, (_, i) => ({...line, y:y+i*23}))}]};
       const measured = {pageId:page.pageId, width:600, height:800, slots:[slot]};
       const result = await composeWithDiagnostics({submissionJSON}, {
         measureBulletinLayout: async () => ({pages:[measured], overflow}),
@@ -68,6 +68,10 @@ for (const rendererVersion of ['v12', 'v13']) {
     for (const options of [{height:26}, {height:20}, {width:361}, {overflow:[]}]) {
       assert.deepEqual(await fit(options), subtitle);
     }
+    const twoLines = await fit({height:23, rows:2});
+    assert.equal(twoLines.box.height, 47/800);
+    assert.deepEqual(twoLines.style, subtitle.style);
+    assert.deepEqual(await fit({height:23, rows:3}), subtitle);
     subtitle.box.y=.97;
     assert.deepEqual(await fit({y:777}), subtitle);
     subtitle.sourcePosition=false;
@@ -197,6 +201,15 @@ test('fits a mixed-size source pair only when the measured lines share a baselin
   });
   assert.deepEqual(attempts, [fitted.submissionJSON, JSON.stringify({document})]);
   assert.deepEqual(rejected.failure.locations, overflow);
+  // A 6.5-point collision can be cleared without moving the run
+  // more than half of its 13.5-point height.
+  const width = left.width;
+  left.width = right.x - left.x + 6.5;
+  const tight = JSON.parse((await compose()).submissionJSON).document.layoutManifest.pages[0].slots[0];
+  assert.ok(Math.abs(tight.box.x - slots[0].box.x - 6.75/595.313) < 1e-12);
+  left.width += .2;
+  assert.equal((await compose()).submissionJSON, JSON.stringify({document}));
+  left.width = width;
   right.y -= 2;
   assert.equal((await compose()).submissionJSON, JSON.stringify({document}));
   right.y += 2;
@@ -217,6 +230,8 @@ test('recomposes the printed title and subtitle together only on diagnosed cover
     components:[{id:'body',bodySection:{blocks:[{id:'text'}]}}],
     layoutManifest:{rendererVersion:'v13',pages:[
       {pageId:'cover',slots:[],fixedSlots}, {pageId:'body',slots:[]}]}};
+  // A flowing subtitle can also be obscured by a restored title.
+  delete fixedSlots[1].sourcePosition;
   const original = JSON.stringify({document});
   const compose = slotId => composeWithDiagnostics({submissionJSON:original}, {
     measureBulletinLayout: async () => ({overflow:[{pageId:'cover',slotId}],pages:[]}),
