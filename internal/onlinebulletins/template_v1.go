@@ -86,6 +86,13 @@ func filterTemplateV1Geometry(source GeometryDocument) (GeometryDocument, []Revi
 			// Mask above the heading as well: XML top is below the ink edge.
 			boundary, foundAnchor = top-4, true
 		}
+		// Some A4 exports place non-Wingdings ornaments just above
+		// this roster heading. Only move the mask up, never down.
+		if foundAnchor && math.Abs(boundary-477.32) <= .02 {
+			if top, ok := historicalRosterTop(page); ok {
+				boundary = math.Min(boundary, top-4)
+			}
+		}
 		if foundAnchor {
 			anchorTop := boundary
 			for _, text := range page.Texts {

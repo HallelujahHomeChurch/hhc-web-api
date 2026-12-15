@@ -239,6 +239,7 @@ func parsePDFContext(parent context.Context, path string, consumeImages func(Geo
 		}
 	}
 	imageFiles := map[string]string{}
+	var budget pdfImageBudget
 	for index := range result.Pages {
 		for n := range result.Pages[index].Images {
 			image := &result.Pages[index].Images[n]
@@ -246,6 +247,10 @@ func parsePDFContext(parent context.Context, path string, consumeImages func(Geo
 			if err := imageEvidence(directory, image); err != nil {
 				return GeometryDocument{}, err
 			}
+			if !budget.accept(*image) {
+				return GeometryDocument{}, ErrGeometryLimits
+			}
+			image.legacyTile = false
 			if consumeImages != nil {
 				imageFiles[image.SHA256] = filepath.Join(directory, filepath.Base(name))
 			}

@@ -49,6 +49,7 @@ type GeometryImage struct {
 	Width, Height int
 	SHA256        string
 	source        string
+	legacyTile    bool
 }
 
 type xmlFont struct {
@@ -163,11 +164,15 @@ func parseGeometryXMLForRecognition(reader io.Reader, sourcePages []Page, recogn
 	if len(sourcePages) < 1 || len(sourcePages) > 40 {
 		return result, ErrGeometryLimits
 	}
-	decoder := xml.NewDecoder(io.LimitReader(reader, (100<<20)+1))
+	reader = io.LimitReader(reader, (100<<20)+1)
+	if recognition && len(sourcePages) == 12 && sourcePages[11].Width == 595.32 && sourcePages[11].Height == 841.92 {
+		reader = legacyFontReader(reader)
+	}
+	decoder := xml.NewDecoder(reader)
 	fonts := map[string]xmlFont{}
 	var page *GeometryPage
 	var root, closed bool
-	textCount, imageCount := 0, 0
+	textCount, imageCount, tileCount := 0, 0, 0
 	for {
 		token, err := decoder.Token()
 		if err == io.EOF {
@@ -262,14 +267,25 @@ func parseGeometryXMLForRecognition(reader io.Reader, sourcePages []Page, recogn
 					box.Y = (image.Top + image.Height) / page.Height
 					box.Height = -box.Height
 				}
+				// Some second-page header images start 0.24 pt above the
+				// old A4 media box. Record only their visible rectangle.
+				if recognition && page.Number == 2 && len(sourcePages) >= 4 && historicalA4(*page) &&
+					math.Abs(image.Top+.24) < .001 && image.Height >= 100 && image.Width >= 100 {
+					box.Y = 0
+					box.Height = (image.Top + image.Height) / page.Height
+				}
 				if !geometryBox(box) || image.Source == "" {
 					return GeometryDocument{}, ErrInvalidGeometry
 				}
 				imageCount++
-				if imageCount > 200 {
+				tile := recognition && historicalA4(*page) && math.Abs(image.Width-3.84) < .00001 && math.Abs(image.Height+3.84) < .00001
+				if tile {
+					tileCount++
+				}
+				if imageCount > 200+maxRepeatTiles || imageCount-tileCount > 200 {
 					return GeometryDocument{}, ErrGeometryLimits
 				}
-				page.Images = append(page.Images, GeometryImage{Box: box, source: image.Source})
+				page.Images = append(page.Images, GeometryImage{Box: box, source: image.Source, legacyTile: tile})
 			case "outline":
 				if !root || page != nil || decoder.Skip() != nil {
 					return GeometryDocument{}, ErrInvalidGeometry
@@ -286,9 +302,12 @@ func parseGeometryXMLForRecognition(reader io.Reader, sourcePages []Page, recogn
 				var sidebar map[GeometryText]Box
 				retained := make([]GeometryText, 0, len(page.Texts))
 				for _, text := range page.Texts {
-					if text.Box.Width <= 0 && page.Number == len(sourcePages) {
+					if (text.Box.Width <= 0 || splitTitleRun(*page, text)) && page.Number == len(sourcePages) {
 						if sidebar == nil {
 							sidebar = legacySidebarBoxes(*page)
+							if recognition && sidebar == nil {
+								sidebar = singleGlyphSidebar(*page)
+							}
 						}
 						if corrected, ok := sidebar[text]; ok {
 							text.Box = corrected
@@ -328,7 +347,7 @@ func parseGeometryXMLForRecognition(reader io.Reader, sourcePages []Page, recogn
 // discard horizontal overflow wholly inside the verified, excluded back band.
 func excludedBackOverflow(page GeometryPage, box Box) bool {
 	if !((math.Abs(page.Width-templateV1Width) <= .02 && math.Abs(page.Height-templateV1Height) <= .02) || (page.Width == 612 && page.Height == 792)) ||
-		!finitePositive(box.Width) || box.X < 0 || box.X >= 1 || box.Y*page.Height < 474 ||
+		!excludedBackWidth(page, box) || box.X < 0 || box.X >= 1 || box.Y*page.Height < 474 ||
 		!geometryBox(Box{X: 0, Y: box.Y, Width: 1, Height: box.Height}) {
 		return false
 	}
@@ -339,6 +358,12 @@ func excludedBackOverflow(page GeometryPage, box Box) bool {
 		}
 	}
 	return false
+}
+
+// Two zero-advance vertical glyphs occur in the excluded footer.
+// The caller separately proves that this is a final page with a roster.
+func excludedBackWidth(page GeometryPage, box Box) bool {
+	return finitePositive(box.Width) || (box.Width == 0 && math.Abs(box.X*page.Width-471.34) <= .01 && math.Abs(box.Height*page.Height-9.96) <= .01 && box.Y*page.Height >= 768 && box.Y*page.Height < 775)
 }
 
 func finitePositive(value float64) bool {
