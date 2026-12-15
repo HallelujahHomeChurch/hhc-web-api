@@ -74,18 +74,23 @@ func templateOwnedHeaderArtwork(page GeometryPage, slots []FixedSlot, metadata C
 	if len(want) != 0 {
 		return false
 	}
-	title, subtitle := false, metadata.Subtitle == ""
+	return matchesBodyArtworkLayers(page.Images, page.Height, metadata.Subtitle != "")
+}
+
+// Geometry alone can prioritize capture, never authorize omitting an image.
+func matchesBodyArtworkLayers(images []GeometryImage, heightPoints float64, hasSubtitle bool) bool {
+	title, subtitle := false, !hasSubtitle
 	var titleLayers, subtitleLayers []Box
-	for _, image := range page.Images {
+	for _, image := range images {
 		if !validBox(image.Box) {
 			return false
 		}
-		top, bottom, height := image.Box.Y*page.Height, (image.Box.Y+image.Box.Height)*page.Height, image.Box.Height*page.Height
+		top, bottom, height := image.Box.Y*heightPoints, (image.Box.Y+image.Box.Height)*heightPoints, image.Box.Height*heightPoints
 		switch {
 		case top >= 55 && top <= 135 && bottom <= 180 && height >= 20 && height <= 80:
 			title = title || top <= 100 && height >= 35 && image.Box.Width >= .2
 			titleLayers = append(titleLayers, image.Box)
-		case metadata.Subtitle != "" && top >= 160 && top <= 200 && bottom <= 245 && height >= 20 && height <= 45:
+		case hasSubtitle && top >= 160 && top <= 200 && bottom <= 245 && height >= 20 && height <= 45:
 			subtitle = subtitle || image.Box.Width >= .2
 			subtitleLayers = append(subtitleLayers, image.Box)
 		default:
