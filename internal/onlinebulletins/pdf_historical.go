@@ -2,6 +2,7 @@ package onlinebulletins
 
 import (
 	"math"
+	"sort"
 	"strings"
 	"unicode/utf8"
 )
@@ -22,14 +23,18 @@ func legacySidebarBoxes(page GeometryPage) map[GeometryText]Box {
 	// only malformed vertical runs, leaving all page content untouched.
 	var runs []GeometryText
 	for _, part := range page.Texts {
-		if part.Box.Width <= 0 {
-			if len(runs) >= 5 {
+		if part.Box.Width <= 0 || splitTitleRun(page, part) {
+			if len(runs) >= 6 {
 				return nil
 			}
 			runs = append(runs, part)
 		}
 	}
 	page.Texts = runs
+	split := splitSidebarLayout(page)
+	if len(runs) > 5 && !split {
+		return nil
+	}
 	// Six verified earlier exports have a different complete tagline, with
 	// exactly two runs and a measured 15 by 21.6 point separation.
 	const oldTagline = "一看再看、百看不厭"
@@ -71,7 +76,7 @@ func legacySidebarBoxes(page GeometryPage) map[GeometryText]Box {
 			b := part.Box
 			w := b.Width * page.Width
 			if x < 30 || x > 70 || math.Abs(b.X*page.Width-x) > .02 || math.Abs(b.Y*page.Height-y-float64(offset)*10.8) > 4.2 ||
-				part.FontSize != 11 || math.Abs(b.Height*page.Height-10.97) > .02 || (w != 0 && math.Abs(w+.18) > .015) {
+				part.FontSize != 11 || math.Abs(b.Height*page.Height-10.97) > .02 || (w != 0 && math.Abs(w+.18) > .015 && !split) {
 				return nil
 			}
 			// These two vertical columns use the same 10.98 pt em cell. XML
@@ -111,7 +116,7 @@ func legacyPaddedRow(page GeometryPage, t GeometryText) bool {
 func resolveLegacyPaddedRows(page *GeometryPage) error {
 	seen := false
 	for i, t := range page.Texts {
-		if geometryBox(t.Box) || !legacyPaddedRow(*page, t) {
+		if validBox(t.Box) || !legacyPaddedRow(*page, t) {
 			continue
 		}
 		if seen {
@@ -165,7 +170,7 @@ func historicalRosterTop(page GeometryPage) (float64, bool) {
 		top = b.Y * page.Height
 	}
 	match := false
-	for _, observed := range []float64{427.33, 428.29, 501.46, 505.24, 505.35, 506.08, 509.08, 518.50, 544.06} {
+	for _, observed := range []float64{427.33, 428.29, 477.32, 501.46, 505.24, 505.35, 505.40, 506.08, 509.08, 518.50, 544.06} {
 		if math.Abs(top-observed) <= .02 {
 			match = true
 			break
@@ -188,4 +193,104 @@ func historicalRosterTop(page GeometryPage) (float64, bool) {
 		}
 	}
 	return top, date && service
+}
+
+func splitTitleRun(p GeometryPage, t GeometryText) bool {
+	return (t.Text == "家教會週" || t.Text == "報") && math.Abs(t.Box.Width*p.Width-.240462) < .00001
+}
+
+// Two archives have rotated titles whose positive residual is the
+// positive tracking, not a horizontal run width. Require all six pieces.
+func splitSidebarLayout(p GeometryPage) bool {
+	if len(p.Texts) != 6 {
+		return false
+	}
+	parts := append([]GeometryText(nil), p.Texts...)
+	sort.Slice(parts, func(i, j int) bool {
+		if parts[i].Box.X != parts[j].Box.X {
+			return parts[i].Box.X < parts[j].Box.X
+		}
+		return parts[i].Box.Y < parts[j].Box.Y
+	})
+	for i, t := range parts {
+		dx := (t.Box.X - parts[0].Box.X) * p.Width
+		dy := (t.Box.Y - parts[0].Box.Y) * p.Height
+		if t.Text != [6]string{"一看再看", "、", "百", "看不厭的", "家教會週", "報"}[i] ||
+			t.FontFamily != parts[0].FontFamily ||
+			math.Abs(dx-[6]float64{0, 0, 0, 0, 15.06, 15.06}[i]) > .01 ||
+			math.Abs(dy-[6]float64{0, 41.40, 49.86, 60.90, 24.42, 69.24}[i]) > .01 ||
+			(i < 4 && t.Box.Width != 0) || (i >= 4 && !splitTitleRun(p, t)) {
+			return false
+		}
+	}
+	return true
+}
+
+// A distinct A4 producer emits a separate zero-width run for every
+// vertical character; match all 15 measured cells, without changing text.
+func singleGlyphSidebar(p GeometryPage) map[GeometryText]Box {
+	if p.Number != 12 || p.Width != 595.32 || p.Height != 841.92 {
+		return nil
+	}
+	boxes := map[GeometryText]Box{}
+	var seen [15]bool
+	for _, t := range p.Texts {
+		if t.Box.Width > 0 {
+			continue
+		}
+		if t.Box.Width != 0 || t.FontSize != 11 || t.FontFamily != "JRDWLQ+DFGirl-W5-HK-BF" || math.Abs(t.Box.Height*p.Height-11.04) > .001 {
+			return nil
+		}
+		b := t.Box
+		x, y, expected := 40.26, 20.43696, "一看再看、百看不厭的"
+		if math.Abs(b.X*p.Width-55.26) < .001 {
+			x, y, expected = 55.26, 47.43696, "家教會週報"
+		}
+		i := math.Round((b.Y*p.Height - y) / 10.8)
+		chars := []rune(expected)
+		if math.Abs(b.X*p.Width-x) > .001 || i < 0 || i >= float64(len(chars)) || math.Abs(b.Y*p.Height-y-i*10.8) > .001 || t.Text != string(chars[int(i)]) {
+			return nil
+		}
+		slot := int(i)
+		if x > 50 {
+			slot += 10
+		}
+		if seen[slot] {
+			return nil
+		}
+		seen[slot] = true
+		box := Box{X: b.X - 5.52/p.Width, Y: b.Y + 17.686/p.Height, Width: 11.04 / p.Width, Height: b.Height}
+		if !geometryBox(box) {
+			return nil
+		}
+		boxes[t] = box
+	}
+	if len(boxes) != 15 {
+		return nil
+	}
+	return boxes
+}
+
+// Keep the 200-image budget. Two exports draw the same 16x16 ornament
+// repeatedly. Reserve at most 32 extra placements for byte-identical tiles.
+// Every placement is retained at its own coordinates after verification.
+const maxRepeatTiles = 32
+
+type pdfImageBudget struct {
+	total, repeats int
+	seen           map[string]bool
+}
+
+func (b *pdfImageBudget) accept(image GeometryImage) bool {
+	b.total++
+	if image.legacyTile && image.Width == 16 && image.Height == 16 && hashPattern.MatchString(image.SHA256) {
+		if b.seen == nil {
+			b.seen = make(map[string]bool)
+		}
+		if b.seen[image.SHA256] && b.repeats < maxRepeatTiles {
+			b.repeats++
+		}
+		b.seen[image.SHA256] = true
+	}
+	return b.total-b.repeats <= 200
 }

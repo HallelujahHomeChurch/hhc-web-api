@@ -247,7 +247,7 @@ func TestHistoricalRosterMaskNeedsHeadingAndColumnLabels(t *testing.T) {
 		y                      float64
 		missing, duplicate, ok bool
 	}{
-		{427.33, false, false, true}, {506.08, false, false, true}, {544.06, false, false, true}, {520, false, false, false}, {506.08, true, false, false}, {506.08, false, true, false},
+		{477.32, false, false, true}, {427.33, false, false, true}, {506.08, false, false, true}, {544.06, false, false, true}, {520, false, false, false}, {506.08, true, false, false}, {506.08, false, true, false},
 	} {
 		pages := make([]GeometryPage, 4)
 		for i := range pages {
@@ -280,5 +280,92 @@ func TestHistoricalRosterMaskNeedsHeadingAndColumnLabels(t *testing.T) {
 		if len(back.Texts) != 1 || back.Texts[0].Text != "保留" || len(back.Glyphs) != 0 || len(back.Images) != 0 || math.Abs(backContentBottom(back)-(tc.y-4)) > .01 {
 			t.Fatal("roster mask failed")
 		}
+	}
+}
+
+func TestOnlyVerifiedFooterCanDiscardZeroAdvance(t *testing.T) {
+	p := GeometryPage{Width: 595.32, Height: 841.92, Number: 18}
+	b := Box{X: 471.34 / p.Width, Y: 768.878 / p.Height, Height: 9.96 / p.Height}
+	if excludedBackOverflow(p, b) {
+		t.Fatal("footer not proven")
+	}
+	p.Texts = []GeometryText{{Text: "主日敬拜服事表", Box: Box{X: .25, Y: 464.91 / p.Height, Width: .15, Height: .015}}}
+	if !excludedBackOverflow(p, b) {
+		t.Fatal("excluded vertical marker rejected")
+	}
+	b.Y = 460 / p.Height
+	if excludedBackOverflow(p, b) {
+		t.Fatal("content above roster discarded")
+	}
+}
+
+func TestHistoricalSecondPageHeader(t *testing.T) {
+	for _, tc := range []struct {
+		page int
+		top  string
+		want bool
+	}{{2, "-0.24", true}, {1, "-0.24", false}, {2, "-0.37", false}} {
+		var src strings.Builder
+		src.WriteString("<pdf2xml>")
+		pages := make([]Page, 4)
+		for i := range pages {
+			pages[i] = Page{Width: 595.22, Height: 842}
+			fmt.Fprintf(&src, `<page number="%d" width="595" height="842">`, i+1)
+			if i+1 == tc.page {
+				fmt.Fprintf(&src, `<image top="%s" left="12.48" width="454.08" height="109.44" src="img.png"/>`, tc.top)
+			}
+			src.WriteString("</page>")
+		}
+		src.WriteString("</pdf2xml>")
+		doc, err := parseGeometryXMLForRecognition(strings.NewReader(src.String()), pages, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b := doc.Pages[tc.page-1].Images[0].Box
+		if validBox(b) != tc.want || tc.want && math.Abs(b.Height*842-109.2) > .0001 {
+			t.Fatal("unexpected header bounds")
+		}
+	}
+}
+
+func TestHistoricalTileReferencesKeepImageBudget(t *testing.T) {
+	tile := GeometryImage{Width: 16, Height: 16, legacyTile: true, SHA256: strings.Repeat("a", 64)}
+	for _, tc := range []struct {
+		name  string
+		kind  string
+		extra int
+	}{{"known tile", "tile", 32}, {"unverified", "normal", 0}, {"different pixels", "size", 0}, {"different bytes", "distinct", 0}} {
+		t.Run(tc.name, func(t *testing.T) {
+			var b pdfImageBudget
+			for i := 0; i < 233; i++ {
+				v := tile
+				switch tc.kind {
+				case "normal":
+					v.legacyTile = false
+				case "size":
+					v.Width = 32
+				case "distinct":
+					v.SHA256 = fmt.Sprintf("%064x", i)
+				}
+				if b.accept(v) != (i < 200+tc.extra) {
+					t.Fatalf("wrong budget at placement %d", i)
+				}
+			}
+		})
+	}
+}
+
+func TestHistoricalPaddingInsideXMLToleranceStillNeedsGlyphs(t *testing.T) {
+	row := GeometryText{Text: "字        ", FontSize: 13, Box: Box{X: .92, Y: .3, Width: .081, Height: .016}}
+	page := GeometryPage{Width: 595.22, Height: 842, Texts: []GeometryText{row}}
+	if !geometryBox(row.Box) || validBox(row.Box) {
+		t.Fatal("test did not exercise tolerance gap")
+	}
+	if !errors.Is(resolveLegacyPaddedRows(&page), ErrInvalidGeometry) {
+		t.Fatal("unverified padding")
+	}
+	page.Glyphs = []GeometryGlyph{{Text: "字", Box: Box{X: .92, Y: .3, Width: .022, Height: .016}}}
+	if err := resolveLegacyPaddedRows(&page); err != nil || page.Texts[0].Text != row.Text || !validBox(page.Texts[0].Box) {
+		t.Fatal("failed to preserve padded text")
 	}
 }
