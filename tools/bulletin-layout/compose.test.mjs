@@ -42,6 +42,40 @@ test('preserves actionable evidence across repeated measurements of the same blo
   await assert.rejects(composeWithDiagnostics(input, renderer), /page_requires_edit/);
 });
 
+for (const rendererVersion of ['v12', 'v13']) {
+  test(`only extends a diagnosed single-line source subtitle within two points (${rendererVersion})`, async () => {
+    const subtitle = {id:'sub', element:'subtitle', sourcePosition:true,
+      box:{x:.2, y:.25, width:.6, height:.03}, style:{fontSize:18, lineHeight:22.5}};
+    const page = {pageId:'second', slots:[], fixedSlots:[subtitle]};
+    const document = {pages:[{id:'first'}, {id:page.pageId}], components:[],
+      layoutManifest:{rendererVersion, pages:[{pageId:'first', slots:[]}, page]}};
+
+    const location = {pageId:page.pageId, slotId:subtitle.id};
+    async function fit({height=24, width=350, overflow=[location], y=201}={}) {
+      const submissionJSON = JSON.stringify({document});
+      const line = {x:120, y, width, height};
+      const slot = {slotId:subtitle.id, fragments:[{lines:[line]}]};
+      const measured = {pageId:page.pageId, width:600, height:800, slots:[slot]};
+      const result = await composeWithDiagnostics({submissionJSON}, {
+        measureBulletinLayout: async () => ({pages:[measured], overflow}),
+        composeBulletinLayout: async input => input,
+      });
+      return JSON.parse(result.submissionJSON).document.layoutManifest.pages[1].fixedSlots[0];
+    }
+    const fitted = await fit();
+    assert.equal(fitted.box.height, 25/800);
+    assert.deepEqual({...fitted, box:{...fitted.box, height:subtitle.box.height}}, subtitle);
+    for (const options of [{height:26}, {height:20}, {width:361}, {overflow:[]}]) {
+      assert.deepEqual(await fit(options), subtitle);
+    }
+    subtitle.box.y=.97;
+    assert.deepEqual(await fit({y:777}), subtitle);
+    subtitle.sourcePosition=false;
+    subtitle.box.y=.25;
+    assert.deepEqual(await fit(), subtitle);
+  });
+}
+
 for (const rendererVersion of ['v12', 'v13']) test(`fits a wrapped ${rendererVersion} paper subtitle and an attributed source line using measured ink`, async () => {
   const box = (x, y, width) => ({x, y, width, height: .02});
   const subtitle = {id:'subtitle', element:'subtitle', sourcePosition:true, box:box(.1,.15,.7), style:{fontSize:20,lineHeight:25}};
@@ -174,4 +208,61 @@ test('fits a mixed-size source pair only when the measured lines share a baselin
   slots[0].box.height -= .003;
   slots[1].box.y = .125;
   assert.equal((await compose()).submissionJSON, JSON.stringify({document}));
+});
+
+test('recomposes the printed title and subtitle together only on diagnosed cover overflow', async () => {
+  const fixedSlots = ['title', 'subtitle', 'visionMission'].map(element =>
+    ({id:element, element, sourcePosition:true}));
+  const document = {pages:[{id:'cover'}, {id:'body'}],
+    components:[{id:'body',bodySection:{blocks:[{id:'text'}]}}],
+    layoutManifest:{rendererVersion:'v13',pages:[
+      {pageId:'cover',slots:[],fixedSlots}, {pageId:'body',slots:[]}]}};
+  const original = JSON.stringify({document});
+  const compose = slotId => composeWithDiagnostics({submissionJSON:original}, {
+    measureBulletinLayout: async () => ({overflow:[{pageId:'cover',slotId}],pages:[]}),
+    composeBulletinLayout: async candidate => candidate,
+  });
+  for (const id of ['title','subtitle']) {
+    const result = await compose(id);
+    const page = JSON.parse(result.submissionJSON).document.layoutManifest.pages[0];
+    assert.deepEqual(page.fixedSlots, [{id:'title',element:'title'},
+      {id:'subtitle',element:'subtitle'}, fixedSlots[2]]);
+    assert.equal(result.expectedContentHash, createHash('sha256').update(result.submissionJSON).digest('hex'));
+  }
+  assert.equal((await compose('visionMission')).submissionJSON, original);
+});
+
+test('fits only diagnosed source rows while preserving page, text and proportional emphasis', async () => {
+  const slots = ['line1','line2'].map((id, i) => ({id, blockId:'text', componentId:'body',
+    sourceLine:true, box:{x:.1,y:.2 + i*.03,width:.8,height:14/800}}));
+  const block = {id:'text',style:{fontSize:14,lineHeight:18},sentences:[
+    {spans:[{text:'內文'}, {text:'重點',fontSize:15}]}]};
+  const document = {pages:[{id:'cover'}, {id:'p17'}],
+    components:[{id:'body',bodySection:{blocks:[block]}}],
+    layoutManifest:{rendererVersion:'v13',pages:[
+      {pageId:'cover',slots:[]}, {pageId:'p17',slots}]}};
+  const lines = [[{x:60,y:160,width:490,height:13.5}, {x:550,y:161.5,width:14,height:12}],
+    [{x:60,y:185.5,width:510,height:13.5}]];
+  const measureBulletinLayout = async () => ({
+    overflow:slots.map(s => ({pageId:'p17',slotId:s.id})),
+    pages:[{pageId:'p17',width:600,height:800,slots:slots.map((s,i) =>
+      ({slotId:s.id,fragments:[{lines:lines[i]}]}))}]});
+  const compose = async () => JSON.parse((await composeWithDiagnostics(
+    {submissionJSON:JSON.stringify({document})},
+    {measureBulletinLayout, composeBulletinLayout:async candidate => candidate})).submissionJSON).document;
+  const expected = structuredClone(document);
+  const fitted = expected.components[0].bodySection.blocks[0];
+  fitted.style.fontSize *= 478/510;
+  fitted.sentences[0].spans[1].fontSize *= 478/510;
+  expected.layoutManifest.pages[1].slots[1].box.height = 15.25/800;
+  assert.deepEqual(await compose(), expected);
+  lines[1][0].y = 184;
+  block.style.fontSize = 12;
+  assert.deepEqual(await compose(), document);
+  block.style.fontSize = 14;
+  lines[1][0].width = 570;
+  assert.deepEqual(await compose(), document);
+  slots[1].sourceLine = false;
+  slots[0].sourceLine = false;
+  assert.deepEqual(await compose(), document);
 });

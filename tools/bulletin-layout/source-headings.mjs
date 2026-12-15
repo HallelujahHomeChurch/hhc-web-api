@@ -14,8 +14,18 @@ function lineWidths(slot) {
   return [...bounds.values()].map(([left, right]) => right - left);
 }
 
-function fitSubtitle(slot, measured, pageWidth) {
+function fitSubtitle(slot, measured, pageWidth, pageHeight) {
   const widths = lineWidths(measured);
+  // A single subtitle can fit horizontally yet exceed its printed frame
+  // by a point after font substitution. Preserve its position and type size.
+  if (widths.length === 1 && widths[0] <= slot.box.width * pageWidth) {
+    const bottom = Math.max(...measured.fragments.flatMap(fragment =>
+      fragment.lines.filter(line => line.width > 0).map(line => line.y + line.height)));
+    const extra = bottom - (slot.box.y + slot.box.height) * pageHeight;
+    if (!(extra > .9 && extra <= 2 && bottom <= pageHeight)) return false;
+    slot.box.height = bottom / pageHeight - slot.box.y;
+    return true;
+  }
   if (widths.length < 2) return false;
   const available = slot.box.width * pageWidth;
   const required = widths.reduce((sum, width) => sum + width, 0);
@@ -111,6 +121,78 @@ function fitSourcePairs(page, measured, findings, bodyBlocks) {
   return changed;
 }
 
+// A printed cover can place the two headings side by side, while a canonical
+// title wraps over its neighbour. Let the pinned cover composer measure both
+// rows together instead of restoring the printed offsets after composition.
+function fitCoverHeadings(page, findings) {
+  const headings = page.fixedSlots?.filter(slot =>
+    slot.sourcePosition && ['title', 'subtitle'].includes(slot.element)) ?? [];
+  if (!headings.some(slot => findings.has(slot.id))) return false;
+  for (const slot of headings) delete slot.sourcePosition;
+  return true;
+}
+
+// The paper renderer preserves hard source lines. Scale only diagnosed
+// overlong paragraphs, once per block, retaining the original line spacing,
+// fragment boundaries and relative sizes of all inline spans.
+function fitBodyLines(document, measurement, overflow, bodyBlocks) {
+  let changed = false;
+  const scales = new Map();
+  for (const page of document.layoutManifest.pages) {
+    const findings = overflow.get(page.pageId);
+    if (!findings?.size) continue;
+    const measured = measurement.pages.find(p => p.pageId === page.pageId);
+    if (!measured) continue;
+    const slots = new Map(measured.slots.map(s => [s.slotId, s]));
+    for (const slot of page.slots) {
+      if (!slot.sourceLine || !bodyBlocks.has(slot.blockId) || !findings.has(slot.id)) continue;
+      const metric = slots.get(slot.id);
+      // Older PDFs sometimes allocate 14 points for a 15-point source
+      // line. Restore only the missing leading, within clear space above
+      // the next row. Neither the baseline nor the text moves.
+      const top = slot.box.y * measured.height;
+      const bottom = top + slot.box.height * measured.height;
+      let end = top;
+      let left = Infinity;
+      let right = -Infinity;
+      for (const fragment of metric?.fragments ?? []) {
+        for (const line of fragment.lines) {
+          if (line.width <= 0) continue;
+          end = Math.max(end, line.y + line.height);
+          left = Math.min(left, line.x);
+          right = Math.max(right, line.x + line.width);
+        }
+      }
+      if (end > bottom + .9 && end <= bottom + 2 && end + .25 <= measured.height &&
+          !page.slots.some(other => other.box.y > slot.box.y && other.box.y * measured.height < end + .25)) {
+        slot.box.height = (end + .25 - top) / measured.height;
+        changed = true;
+      }
+      // Mixed-size spans on one source line can have different tops.
+      // Measure their horizontal union only when the row fits vertically.
+      if (end > bottom + 2 || Math.abs(left - slot.box.x * measured.width) > 1) continue;
+      const width = slot.box.width * measured.width;
+      if (right - left <= width + 1) continue;
+      const scale = (width - 2) / (right - left);
+      scales.set(slot.blockId, Math.min(scale, scales.get(slot.blockId) ?? 1));
+    }
+  }
+  for (const component of document.components) {
+    for (const block of component.bodySection?.blocks ?? []) {
+      const scale = scales.get(block.id);
+      if (!(scale >= .9 && scale < 1 && block.style.fontSize * scale >= 12)) continue;
+      block.style.fontSize *= scale;
+      for (const sentence of block.sentences) {
+        for (const span of sentence.spans) {
+          if (span.fontSize != null) span.fontSize *= scale;
+        }
+      }
+      changed = true;
+    }
+  }
+  return changed;
+}
+
 // Fit diagnosed source-positioned runs before full composition and validation.
 export async function fitMeasuredSourceLayout(input, renderer) {
   const submission = JSON.parse(input.submissionJSON);
@@ -145,7 +227,7 @@ export async function fitMeasuredSourceLayout(input, renderer) {
     if (!measured) continue;
     const slots = new Map(measured.slots.map(s => [s.slotId, s]));
     const fitted = subtitle
-      ? fitSubtitle(subtitle, slots.get(subtitle.id), measured.width)
+      ? fitSubtitle(subtitle, slots.get(subtitle.id), measured.width, measured.height)
       : fitAttribution(page, title, component, slots, measured.width);
     changed ||= fitted;
   }
@@ -155,6 +237,9 @@ export async function fitMeasuredSourceLayout(input, renderer) {
     const page = document.layoutManifest.pages.find(p => p.pageId === measured.pageId);
     if (page && fitSourcePairs(page, measured, findings, bodyBlocks)) changed = true;
   }
+  const cover = document.layoutManifest.pages.find(p => p.pageId === document.pages[0]?.id);
+  if (cover && overflow.has(cover.pageId) && fitCoverHeadings(cover, overflow.get(cover.pageId))) changed = true;
+  if (fitBodyLines(document, measurement, overflow, bodyBlocks)) changed = true;
   if (changed) {
     const submissionJSON = JSON.stringify(submission);
     return {...input, submissionJSON, expectedContentHash: createHash('sha256').update(submissionJSON).digest('hex')};
