@@ -121,7 +121,14 @@ func parsePDFContext(parent context.Context, path string, consumeImages func(Geo
 	if err != nil {
 		return GeometryDocument{}, err
 	}
-	count, err := supportedPDFInfo(info)
+	var emptyForm func() bool
+	if recognition {
+		emptyForm = func() bool {
+			evidence, err := run("/usr/bin/python3", "/opt/bulletin-fonts/fonts.py", "--verify-empty-form", absolute)
+			return err == nil && string(evidence) == "empty-acroform\n"
+		}
+	}
+	count, err := checkedPDFInfo(info, emptyForm)
 	if err != nil {
 		return GeometryDocument{}, err
 	}
@@ -151,7 +158,7 @@ func parsePDFContext(parent context.Context, path string, consumeImages func(Geo
 		if err != nil {
 			return GeometryDocument{}, ErrInvalidGeometry
 		}
-		variants[index], err = parseGeometryXML(file, pages)
+		variants[index], err = parseGeometryXMLForRecognition(file, pages, recognition)
 		closeErr := file.Close()
 		if err != nil {
 			return GeometryDocument{}, err
@@ -184,6 +191,11 @@ func parsePDFContext(parent context.Context, path string, consumeImages func(Geo
 	if recognition {
 		if err := loadRecognitionGlyphs(ctx, absolute, &result); err != nil {
 			return GeometryDocument{}, err
+		}
+		for i := 0; i < len(result.Pages)-2; i++ {
+			if err := resolveLegacyPaddedRows(&result.Pages[i]); err != nil {
+				return GeometryDocument{}, err
+			}
 		}
 	}
 	if len(result.Pages) > 1 {
@@ -299,12 +311,27 @@ var pagesPattern = regexp.MustCompile(`(?m)^Pages:\s+(\d+)\s*$`)
 var pageSizePattern = regexp.MustCompile(`(?m)^Page\s+(\d+) size:\s+([0-9.]+) x ([0-9.]+) pts`)
 
 func supportedPDFInfo(info []byte) (int, error) {
+	return checkedPDFInfo(info, nil)
+}
+
+// Only recognition can supply independent evidence of an empty legacy
+// form dictionary. Ordinary preflight still requires Form: none.
+func checkedPDFInfo(info []byte, emptyForm func() bool) (int, error) {
+	verifyForm := false
 	for _, field := range []string{"Encrypted", "JavaScript", "Form"} {
 		pattern := regexp.MustCompile(`(?m)^` + field + `:\s+(\S+)`)
-		value := pattern.FindSubmatch(info)
+		matches := pattern.FindAllSubmatch(info, 2)
+		if len(matches) != 1 {
+			return 0, ErrUnsupportedSource
+		}
+		value := matches[0]
 		expected := "no"
 		if field == "Form" {
 			expected = "none"
+			if string(value[1]) == "AcroForm" && emptyForm != nil {
+				verifyForm = true
+				continue
+			}
 		}
 		if len(value) != 2 || string(value[1]) != expected {
 			return 0, ErrUnsupportedSource
@@ -317,6 +344,9 @@ func supportedPDFInfo(info []byte) (int, error) {
 	count, err := strconv.Atoi(string(match[1]))
 	if err != nil || count < 1 || count > 40 {
 		return 0, ErrGeometryLimits
+	}
+	if verifyForm && !emptyForm() {
+		return 0, ErrUnsupportedSource
 	}
 	return count, nil
 }

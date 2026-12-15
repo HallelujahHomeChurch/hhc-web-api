@@ -124,3 +124,21 @@ func TestBackFrameGeometryUsesNativePathsNotRasterDimensions(t *testing.T) {
 		}
 	}
 }
+
+func TestCairoA4ViewBoxPrecision(t *testing.T) {
+	for _, tc := range []struct {
+		width, height float64
+		view          string
+		ok            bool
+	}{
+		{595.32, 841.92, "0 0 595.32001 841.92004", true},
+		{595.32, 841.92, "0 0 595.32001 841.92040", false},
+		{595.22, 842, "0 0 595.32001 841.92004", false},
+		{595.32, 841.92, "0 1 595.32001 841.92004", false},
+	} {
+		_, err := parseBodyFrameSVG(strings.NewReader(`<svg viewBox="`+tc.view+`"></svg>`), tc.width, tc.height)
+		if (err == nil) != tc.ok {
+			t.Fatalf("unexpected viewBox result: %+v %v", tc, err)
+		}
+	}
+}
