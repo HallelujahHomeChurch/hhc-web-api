@@ -429,6 +429,7 @@ type updateVersionInput struct {
 }
 
 type assetStatusResponse struct {
+	ChecksumSHA256   string `json:"checksumSha256,omitempty"`
 	ID               string `json:"id"`
 	UploadStatus     string `json:"uploadStatus"`
 	ScanStatus       string `json:"scanStatus"`
@@ -584,7 +585,12 @@ func (h *Handler) adminAssetStatus(w http.ResponseWriter, r *http.Request) {
 	if !h.enqueueAdminAudit(w, r, "cms.bulletin.asset_status.read", asset.ID, auditclient.Metadata{}) {
 		return
 	}
-	writeData(w, http.StatusOK, cmsAssetStatus(asset), nil)
+	status := cmsAssetStatus(asset)
+	// Only the audited, issue-scoped PDF read exposes the completed asset digest.
+	if digest := asset.ChecksumSHA256; asset.UploadStatus == "completed" && len(digest) == sha256.Size*2 && strings.Trim(digest, "0123456789abcdef") == "" {
+		status.ChecksumSHA256 = digest
+	}
+	writeData(w, http.StatusOK, status, nil)
 }
 func (h *Handler) adminRetryAssetScan(w http.ResponseWriter, r *http.Request) {
 	if h.uploads == nil {

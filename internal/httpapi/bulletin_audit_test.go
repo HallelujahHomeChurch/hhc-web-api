@@ -131,3 +131,31 @@ func trustedBulletinAudit(request *http.Request, scopes string) {
 	request.Header.Set("X-HHC-Scopes", scopes)
 	request.Header.Set("X-HHC-Request-ID", bulletinAuditRequest)
 }
+
+func TestBulletinAssetDigestReadback(t *testing.T) {
+	const issue = "018f47d2-e5d1-4f3f-8f18-6c8e32621f73"
+	id, digest := strings.Repeat("a", 32), strings.Repeat("b", 64)
+	for _, tc := range []struct {
+		owner, upload, sha string
+		code               int
+		visible            bool
+	}{
+		{issue, "completed", digest, 200, true},
+		{issue, "completed", "", 200, false},
+		{issue, "created", digest, 200, false},
+		{issue, "completed", strings.Repeat("g", 64), 200, false},
+		{"other", "completed", digest, 404, false},
+	} {
+		asset := assetclient.Asset{ID: id, Namespace: "cms.weekly.pdf", OwnerService: "hhc-web-api", OwnerType: "bulletin_issue", OwnerID: tc.owner, UploadStatus: tc.upload, ChecksumSHA256: tc.sha}
+		if cmsAssetStatus(asset).ChecksumSHA256 != "" {
+			t.Fatal("shared asset status exposed digest")
+		}
+		req := httptest.NewRequest(http.MethodGet, "/api/admin/bulletins/"+issue+"/assets/"+id, nil)
+		trustedBulletinAudit(req, "cms:bulletins:read")
+		res := httptest.NewRecorder()
+		New(bulletins.NewService(&apiRepository{}, time.Now), nil, &apiUploads{completed: asset}).WithAuditOutbox(&bulletinAuditOutbox{}, time.Now).Routes().ServeHTTP(res, req)
+		if res.Code != tc.code || strings.Contains(res.Body.String(), "checksumSha256") != tc.visible || tc.visible && !strings.Contains(res.Body.String(), digest) {
+			t.Fatalf("status=%d expected=%d digest visibility=%t", res.Code, tc.code, tc.visible)
+		}
+	}
+}
