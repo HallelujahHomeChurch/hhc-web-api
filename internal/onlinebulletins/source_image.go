@@ -31,6 +31,9 @@ func parsePDFWithSourceImages(ctx context.Context, path string, prepare func(Sou
 		if err != nil {
 			return err
 		}
+		if recognition {
+			parts = recognitionCaptureOrder(allowed, parts)
+		}
 		count, total := 0, 0
 		for _, part := range parts {
 			if part.Kind != "image" || count >= MaxIllustrations {
@@ -83,4 +86,38 @@ func sourceImagePNG(source io.Reader, expected string) ([]byte, error) {
 		return nil, ErrGeometryLimits
 	}
 	return output.Bytes(), nil
+}
+
+// Keep the original catalog and recognition input unchanged. When repeated
+// title and subtitle layers would consume the capture limit, prepare other
+// images first. Unavailable selections still fail in attachRecognitionImages.
+func recognitionCaptureOrder(allowed GeometryDocument, parts []SourcePart) []SourcePart {
+	if len(allowed.Pages) < 4 {
+		return parts
+	}
+	page := allowed.Pages[1]
+	if page.Number != 2 || !supportedTemplatePaper(page) || len(page.Images) < 3 || len(page.Images) > 12 {
+		return parts
+	}
+	count := 0
+	for _, p := range parts {
+		if p.Kind == "image" {
+			count++
+		}
+	}
+	if count <= MaxIllustrations || !matchesBodyArtworkLayers(page.Images, page.Height, true) {
+		return parts
+	}
+	ordered := make([]SourcePart, 0, len(parts))
+	for _, p := range parts {
+		if p.Kind != "image" || p.Page != 2 {
+			ordered = append(ordered, p)
+		}
+	}
+	for _, p := range parts {
+		if p.Kind == "image" && p.Page == 2 {
+			ordered = append(ordered, p)
+		}
+	}
+	return ordered
 }

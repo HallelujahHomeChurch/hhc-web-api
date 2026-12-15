@@ -62,7 +62,7 @@ func assembleRecognition(source GeometryDocument, pages []RecognitionPage, resul
 		if !validRecognitionPage(input) || input.Page != page.Number || input.TotalPages != len(pages) || input.SourceSHA256 != source.SourceSHA256 || input.Width != page.Width || input.Height != page.Height {
 			return DocumentCandidate{}, nil, fmt.Errorf("%w: page_%d_page_identity", ErrRecognition, page.Number)
 		}
-		ordered := baselineSourceLines(page, append([]GeometryText(nil), page.Texts...), index == len(pages)-2)
+		ordered := recognitionSourceLines(page, index == len(pages)-2)
 		native := map[string]GeometryText{}
 		n := 0
 		for _, line := range ordered {

@@ -77,8 +77,13 @@ func filterTemplateV1Geometry(source GeometryDocument) (GeometryDocument, []Revi
 				anchor.WriteString(label)
 			}
 		}
-		if !foundAnchor && !strings.Contains(anchor.String(), "主日敬拜服事表") {
-			top, ok := historicalRosterTop(page)
+		if integerA4(page) || (!foundAnchor && !strings.Contains(anchor.String(), "主日敬拜服事表")) {
+			// Never inherit the generic in-band or legacy fallback on integer
+			// A4: these archives include unverified split backs.
+			top, ok := archivedRosterTop(source.Pages)
+			if !ok && !integerA4(page) {
+				top, ok = historicalRosterTop(page)
+			}
 			if !ok {
 				issues = append(issues, ReviewIssue{Code: "unknown_back_layout", Blocking: true})
 				continue

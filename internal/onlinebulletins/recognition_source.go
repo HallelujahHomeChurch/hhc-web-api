@@ -60,7 +60,7 @@ func PrepareRecognitionPages(source GeometryDocument, rasters map[int][]byte) ([
 		}
 		input := RecognitionPage{SourceSHA256: source.SourceSHA256, Page: page.Number, TotalPages: len(allowed.Pages), Width: page.Width, Height: page.Height, PNG: encoded.Bytes(), Native: []RecognitionText{}}
 		input.Frames = recognitionFrames(page)
-		lines := baselineSourceLines(page, append([]GeometryText(nil), page.Texts...), index == len(allowed.Pages)-2)
+		lines := recognitionSourceLines(page, index == len(allowed.Pages)-2)
 		for _, line := range lines {
 			for _, part := range line.parts {
 				input.Native = append(input.Native, RecognitionText{ID: fmt.Sprintf("p%d-t%d", page.Number, len(input.Native)+1), Text: part.Text, Box: part.Box, Characters: recognitionCharacterBoxes(part, page.Glyphs)})

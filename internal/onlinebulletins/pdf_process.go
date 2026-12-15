@@ -141,6 +141,7 @@ func parsePDFContext(parent context.Context, path string, consumeImages func(Geo
 		return GeometryDocument{}, err
 	}
 	var variants [2]GeometryDocument
+	screens := &screenEvidence{dir: directory}
 	for index := range variants {
 		output := filepath.Join(directory, fmt.Sprintf("geometry-%d.xml", index))
 		args := []string{"-xml", "-zoom", "1", "-noroundcoord", "-nomerge", "-fontfullname"}
@@ -158,7 +159,7 @@ func parsePDFContext(parent context.Context, path string, consumeImages func(Geo
 		if err != nil {
 			return GeometryDocument{}, ErrInvalidGeometry
 		}
-		variants[index], err = parseGeometryXMLForRecognition(file, pages, recognition)
+		variants[index], err = parseGeometryXMLWithScreens(file, pages, recognition, screens)
 		closeErr := file.Close()
 		if err != nil {
 			return GeometryDocument{}, err

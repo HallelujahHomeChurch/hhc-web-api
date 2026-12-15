@@ -160,6 +160,10 @@ func parseGeometryXML(reader io.Reader, sourcePages []Page) (GeometryDocument, e
 	return parseGeometryXMLForRecognition(reader, sourcePages, false)
 }
 func parseGeometryXMLForRecognition(reader io.Reader, sourcePages []Page, recognition bool) (GeometryDocument, error) {
+	return parseGeometryXMLWithScreens(reader, sourcePages, recognition, nil)
+}
+func parseGeometryXMLWithScreens(reader io.Reader, sourcePages []Page, recognition bool, screens *screenEvidence) (GeometryDocument, error) {
+	screenCount := 0
 	result := GeometryDocument{Pages: []GeometryPage{}}
 	if len(sourcePages) < 1 || len(sourcePages) > 40 {
 		return result, ErrGeometryLimits
@@ -277,6 +281,16 @@ func parseGeometryXMLForRecognition(reader io.Reader, sourcePages []Page, recogn
 				if !geometryBox(box) || image.Source == "" {
 					return GeometryDocument{}, ErrInvalidGeometry
 				}
+				if recognition && screens != nil && integerA4(*page) && image.Width == 3.84 && image.Height == -3.84 {
+					screenCount++
+					if screenCount > 14000 {
+						return GeometryDocument{}, ErrGeometryLimits
+					}
+					if len(sourcePages) < 4 || (page.Number != 1 && page.Number != 2 && page.Number != len(sourcePages)) || !validBox(box) || !screens.verify(image.Source) {
+						return GeometryDocument{}, ErrInvalidGeometry
+					}
+					continue
+				}
 				imageCount++
 				tile := recognition && historicalA4(*page) && math.Abs(image.Width-3.84) < .00001 && math.Abs(image.Height+3.84) < .00001
 				if tile {
@@ -307,6 +321,9 @@ func parseGeometryXMLForRecognition(reader io.Reader, sourcePages []Page, recogn
 							sidebar = legacySidebarBoxes(*page)
 							if recognition && sidebar == nil {
 								sidebar = singleGlyphSidebar(*page)
+								if sidebar == nil {
+									sidebar = integerSidebar(*page)
+								}
 							}
 						}
 						if corrected, ok := sidebar[text]; ok {

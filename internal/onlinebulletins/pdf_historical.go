@@ -7,9 +7,11 @@ import (
 	"unicode/utf8"
 )
 
-// A distinct A4 export size. Retain original point dimensions on mixed paper.
+// Two measured A4 exports. Older PDFs use integer points in their media box.
+// Keep each page's dimensions and the existing image and masking checks.
 func historicalA4(page GeometryPage) bool {
-	return math.Abs(page.Width-595.22) <= .02 && math.Abs(page.Height-842) <= .02
+	return integerA4(page) ||
+		(math.Abs(page.Width-595.22) <= .02 && math.Abs(page.Height-842) <= .02)
 }
 
 // legacySidebarBoxes corrects a measured Poppler XML artifact in the old A4
