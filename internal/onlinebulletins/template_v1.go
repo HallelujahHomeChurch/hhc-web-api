@@ -17,7 +17,7 @@ var scriptureParagraphStart = regexp.MustCompile(`^(創世記|出埃及記|利�
 // Verified source exports use A4, Letter, or an A4 cover with Letter inners.
 // Keep each page's coordinates and dimensions; paper size is not layout proof.
 func supportedTemplatePaper(page GeometryPage) bool {
-	return (math.Abs(page.Width-templateV1Width) <= .02 && math.Abs(page.Height-templateV1Height) <= .02) ||
+	return historicalA4(page) || (math.Abs(page.Width-templateV1Width) <= .02 && math.Abs(page.Height-templateV1Height) <= .02) ||
 		(math.Abs(page.Width-612) <= .02 && math.Abs(page.Height-792) <= .02)
 }
 
@@ -78,8 +78,13 @@ func filterTemplateV1Geometry(source GeometryDocument) (GeometryDocument, []Revi
 			}
 		}
 		if !foundAnchor && !strings.Contains(anchor.String(), "主日敬拜服事表") {
-			issues = append(issues, ReviewIssue{Code: "unknown_back_layout", Blocking: true})
-			continue
+			top, ok := historicalRosterTop(page)
+			if !ok {
+				issues = append(issues, ReviewIssue{Code: "unknown_back_layout", Blocking: true})
+				continue
+			}
+			// Mask above the heading as well: XML top is below the ink edge.
+			boundary, foundAnchor = top-4, true
 		}
 		if foundAnchor {
 			anchorTop := boundary

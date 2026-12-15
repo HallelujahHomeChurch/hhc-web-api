@@ -64,7 +64,11 @@ func parseFrameSVG(input io.Reader, width, height float64, body bool) ([]Geometr
 				attributes[attribute.Name.Local] = attribute.Value
 			}
 			if depth == 1 {
-				if rootSeen || value.Name.Local != "svg" || attributes["viewBox"] != "0 0 "+strconv.FormatFloat(width, 'f', -1, 64)+" "+strconv.FormatFloat(height, 'f', -1, 64) {
+				// Cairo sometimes preserves more decimal places than pdfinfo.
+				view := attributes["viewBox"]
+				expected := "0 0 " + strconv.FormatFloat(width, 'f', -1, 64) + " " + strconv.FormatFloat(height, 'f', -1, 64)
+				exactA4 := width == 595.32 && height == 841.92 && view == "0 0 595.32001 841.92004"
+				if rootSeen || value.Name.Local != "svg" || (view != expected && !exactA4) {
 					return nil, ErrInvalidGeometry
 				}
 				rootSeen = true

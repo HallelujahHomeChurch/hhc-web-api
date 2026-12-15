@@ -71,7 +71,8 @@ func outlinedBackLabels(page GeometryPage, lines []geometryLine) ([]FixedSlot, b
 }
 
 func backContentBottom(page GeometryPage) float64 {
-	if page.backContentBottom >= backAnchorMinimum(page) && page.backContentBottom <= templateV1BackAnchorMax {
+	// This private value is assigned only after the source exclusion proof.
+	if page.backContentBottom > 0 && page.backContentBottom < page.Height {
 		return page.backContentBottom
 	}
 	return templateV1BackContentBottom

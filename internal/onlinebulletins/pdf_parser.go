@@ -156,6 +156,9 @@ type xmlImage struct {
 }
 
 func parseGeometryXML(reader io.Reader, sourcePages []Page) (GeometryDocument, error) {
+	return parseGeometryXMLForRecognition(reader, sourcePages, false)
+}
+func parseGeometryXMLForRecognition(reader io.Reader, sourcePages []Page, recognition bool) (GeometryDocument, error) {
 	result := GeometryDocument{Pages: []GeometryPage{}}
 	if len(sourcePages) < 1 || len(sourcePages) > 40 {
 		return result, ErrGeometryLimits
@@ -253,6 +256,12 @@ func parseGeometryXML(reader io.Reader, sourcePages []Page) (GeometryDocument, e
 					return GeometryDocument{}, ErrInvalidGeometry
 				}
 				box := Box{X: image.Left / page.Width, Y: image.Top / page.Height, Width: image.Width / page.Width, Height: image.Height / page.Height}
+				// Poppler reports a signed vertical extent on tiny flipped PDF
+				// ornaments. Preserve the pixels and validate both endpoints.
+				if supportedTemplatePaper(*page) && image.Width >= 3 && image.Width <= 5 && image.Height >= -5 && image.Height <= -3 {
+					box.Y = (image.Top + image.Height) / page.Height
+					box.Height = -box.Height
+				}
 				if !geometryBox(box) || image.Source == "" {
 					return GeometryDocument{}, ErrInvalidGeometry
 				}
@@ -274,9 +283,18 @@ func parseGeometryXML(reader io.Reader, sourcePages []Page) (GeometryDocument, e
 				if page == nil {
 					return GeometryDocument{}, ErrInvalidGeometry
 				}
+				var sidebar map[GeometryText]Box
 				retained := make([]GeometryText, 0, len(page.Texts))
 				for _, text := range page.Texts {
-					if !geometryBox(text.Box) {
+					if text.Box.Width <= 0 && page.Number == len(sourcePages) {
+						if sidebar == nil {
+							sidebar = legacySidebarBoxes(*page)
+						}
+						if corrected, ok := sidebar[text]; ok {
+							text.Box = corrected
+						}
+					}
+					if !geometryBox(text.Box) && !(recognition && page.Number < len(sourcePages)-1 && legacyPaddedRow(*page, text)) {
 						if len(sourcePages) >= 4 && page.Number == len(sourcePages) && excludedBackOverflow(*page, text.Box) {
 							continue
 						}
