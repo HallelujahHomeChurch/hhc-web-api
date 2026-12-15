@@ -3389,7 +3389,7 @@ paths:
     post:
       operationId: startOnlineBulletinExtraction
       summary: Queue current source extraction or explicitly retry a failed job
-      description: Source asset and checksum are verified server-side. Initial If-Match is the quoted Online version zero; later calls use the current Online ETag. canonicalVersion independently fences PDF or metadata replacement. Identical source/template/extractor identities reuse the existing job without another audit mutation. retry=true resets only a failed job without an immutable snapshot. After a parser upgrade, retrying a non-superseded failed same-source job without a snapshot creates a new current-parser job under the same version fences. Without autoPublish, re-upload preserves the existing manual comparison workflow. autoPublish captures publisher authorization for verified semantic adoption, historical annotation fallback and fresh layout before PDF/online publication. Inference never grants authority. A superseded completed snapshot cannot be rerun; edit or restore the existing revision instead.
+      description: Source asset and checksum are verified server-side. Initial If-Match is the quoted Online version zero; later calls use the current Online ETag. canonicalVersion independently fences PDF or metadata replacement. Identical source/template/extractor identities reuse the existing job without another audit mutation. For ordinary issues retry=true resets only a failed job without an immutable snapshot. Historical general zh-Hant retries require the original private recognition_failed job ID, the original user, an unchanged published source and canonicalVersion, and an empty document at If-Match "1". Only one replacement is allowed. Identical concurrent retries resolve to that job while the document is pristine. No historical retry can publish or notify. After a parser upgrade, retrying a non-superseded failed same-source job without a snapshot creates a new current-parser job under the same version fences. Without autoPublish, re-upload preserves the existing manual comparison workflow. autoPublish captures publisher authorization for verified semantic adoption, historical annotation fallback and fresh layout before PDF/online publication. Inference never grants authority. A superseded completed snapshot cannot be rerun; edit or restore the existing revision instead.
       tags: [Admin]
       x-hhc-visibility: admin
       x-hhc-callers: [api-gateway]
@@ -14510,9 +14510,13 @@ components:
       required: [canonicalVersion]
       properties:
         canonicalVersion: { type: integer, format: int64, minimum: 1 }
+        historyFailedJobId:
+          type: string
+          format: uuid
+          description: Required only for historySource with retry=true. Canonical lowercase UUID of the original eligible failed private job. Forbidden for other requests.
         historySource:
           type: object
-          description: Stage only a missing historical general zh-Hant draft from a verified published PDF. Requires If-Match "0" and retry, autoPublish and notifySubscribers false.
+          description: Pin a verified published historical general zh-Hant PDF. Initial staging requires If-Match "0" with retry false. A one-time retry requires If-Match "1", retry true and historyFailedJobId. Both modes require autoPublish and notifySubscribers false.
           additionalProperties: false
           required: [issueNumber, issueDate, checksumSha256, assetId]
           properties:
@@ -14754,6 +14758,10 @@ components:
       required: [id, status, attempts, errorCode]
       properties:
         id: { type: string, format: uuid }
+        historyRetryEligible:
+          type: boolean
+          readOnly: true
+          description: True only for a matching initial private historical recognition failure with no draft. Absence gives no permission to retry. POST verifies current Asset, actor and all source fences again.
         status: { type: string, enum: [queued, parsing, converting, review_ready, validating, ready, failed] }
         resultRevision:
           description: This extraction job's saved candidate revision. Null means no saved candidate; omitted by older producers means unknown. Never infer this from the current Local or Incoming pointer.

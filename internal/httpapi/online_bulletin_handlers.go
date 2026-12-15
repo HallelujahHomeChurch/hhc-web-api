@@ -64,11 +64,12 @@ func (h *Handler) adminOnlineExtract(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var input struct {
-		HistorySource     *onlinebulletins.HistoryExtractionSource `json:"historySource,omitempty"`
-		CanonicalVersion  int64                                    `json:"canonicalVersion"`
-		Retry             bool                                     `json:"retry"`
-		AutoPublish       bool                                     `json:"autoPublish"`
-		NotifySubscribers bool                                     `json:"notifySubscribers"`
+		HistoryFailedJobID string                                   `json:"historyFailedJobId,omitempty"`
+		HistorySource      *onlinebulletins.HistoryExtractionSource `json:"historySource,omitempty"`
+		CanonicalVersion   int64                                    `json:"canonicalVersion"`
+		Retry              bool                                     `json:"retry"`
+		AutoPublish        bool                                     `json:"autoPublish"`
+		NotifySubscribers  bool                                     `json:"notifySubscribers"`
 	}
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
 	decoder.DisallowUnknownFields()
@@ -76,7 +77,12 @@ func (h *Handler) adminOnlineExtract(w http.ResponseWriter, r *http.Request) {
 		handleError(w, bulletins.ErrInvalid)
 		return
 	}
-	if input.HistorySource != nil && (expected != 0 || input.AutoPublish || input.NotifySubscribers || input.Retry || !input.HistorySource.Valid()) {
+	request := onlinebulletins.QueueExtractionInput{
+		HistorySource: input.HistorySource, HistoryFailedJobID: input.HistoryFailedJobID,
+		CanonicalVersion: input.CanonicalVersion, OnlineVersion: expected, Retry: input.Retry,
+		AutoPublish: input.AutoPublish, NotifySubscribers: input.NotifySubscribers,
+	}
+	if !request.ValidHistoryRequest() {
 		handleError(w, bulletins.ErrInvalid)
 		return
 	}
@@ -120,7 +126,8 @@ func (h *Handler) adminOnlineExtract(w http.ResponseWriter, r *http.Request) {
 		handleError(w, bulletins.ErrConflict)
 		return
 	}
-	queued, err := h.service.QueueOnlineExtraction(r.Context(), issueID, series, locale, onlinebulletins.QueueExtractionInput{HistorySource: input.HistorySource, CanonicalVersion: input.CanonicalVersion, OnlineVersion: expected, SourceAssetID: assetID, SourceChecksum: asset.ChecksumSHA256, Retry: input.Retry, AutoPublish: input.AutoPublish, NotifySubscribers: input.NotifySubscribers}, actor(r))
+	request.SourceAssetID, request.SourceChecksum = assetID, asset.ChecksumSHA256
+	queued, err := h.service.QueueOnlineExtraction(r.Context(), issueID, series, locale, request, actor(r))
 	if err != nil {
 		h.onlineWriteError(w, r, err)
 		return

@@ -1596,3 +1596,20 @@ Read back the job and draft after 202. Recognition and layout validation do
 not grant publication approval. Apply migration 127 and roll out the API and
 worker together before issuing any staging request. Drain historical jobs
 before reverting to a worker without revision checks.
+
+If the original historical job ends in `recognition_failed`, read the Admin
+Online state again. Require `extraction.historyRetryEligible: true`, the
+published PDF, and the original editor with `cms:bulletins:write`. Use the
+same endpoint, unchanged `canonicalVersion` and four `historySource` fields
+with `If-Match: "1"`, `retry: true`, and `historyFailedJobId` set to the
+original `extraction.id`. Keep `autoPublish` and `notifySubscribers` false.
+The eligibility flag is advisory. The server rechecks the live Asset, issue,
+metadata, editor and recognition protocol. Any revision, sibling Chinese
+document, changed issue version or existing replacement blocks a new retry.
+
+One manual replacement is allowed. The original failed job and its evidence
+remain in the database. Replaying the same request while the document is
+still empty returns the replacement job without another wake or audit event.
+After a draft exists, refresh the state instead. A second failure requires
+investigation. Never retry using the replacement ID. Worker lease and timeout
+handling are unchanged. A successful result still requires private review.

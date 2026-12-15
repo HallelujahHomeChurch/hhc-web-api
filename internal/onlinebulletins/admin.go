@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"strings"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 // Bump the parser/template rule revision when extraction semantics change.
@@ -31,11 +33,28 @@ func (h HistoryExtractionSource) Valid() bool {
 // Source fields are verified by the API's Asset lookup, never decoded from an
 // Admin request body. Canonical and Online versions are independent CAS values.
 type QueueExtractionInput struct {
+	HistoryFailedJobID              string
 	HistorySource                   *HistoryExtractionSource
 	AutoPublish, NotifySubscribers  bool
 	CanonicalVersion, OnlineVersion int64
 	SourceAssetID, SourceChecksum   string
 	Retry                           bool
+}
+
+// ValidHistoryRequest keeps private archive retries separate from ordinary
+// production retries. Historical staging creates a pristine version-1 document.
+func (q QueueExtractionInput) ValidHistoryRequest() bool {
+	if q.HistorySource == nil {
+		return q.HistoryFailedJobID == ""
+	}
+	if !q.HistorySource.Valid() || q.AutoPublish || q.NotifySubscribers {
+		return false
+	}
+	if !q.Retry {
+		return q.OnlineVersion == 0 && q.HistoryFailedJobID == ""
+	}
+	id, err := uuid.Parse(q.HistoryFailedJobID)
+	return q.OnlineVersion == 1 && err == nil && id != uuid.Nil && id.String() == q.HistoryFailedJobID
 }
 
 type QueueSimplifiedInput struct {
@@ -198,10 +217,11 @@ type AdminRevision struct {
 
 // No leases, source asset IDs, raw snapshots, or upstream error text reach Admin.
 type AdminJob struct {
-	ResultRevision *int64        `json:"resultRevision"`
-	ReviewIssues   []ReviewIssue `json:"reviewIssues,omitempty"`
-	ID             string        `json:"id"`
-	Status         string        `json:"status"`
-	Attempts       int           `json:"attempts"`
-	ErrorCode      string        `json:"errorCode"`
+	HistoryRetryEligible bool          `json:"historyRetryEligible,omitempty"`
+	ResultRevision       *int64        `json:"resultRevision"`
+	ReviewIssues         []ReviewIssue `json:"reviewIssues,omitempty"`
+	ID                   string        `json:"id"`
+	Status               string        `json:"status"`
+	Attempts             int           `json:"attempts"`
+	ErrorCode            string        `json:"errorCode"`
 }

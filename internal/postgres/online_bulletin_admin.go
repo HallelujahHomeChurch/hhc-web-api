@@ -265,6 +265,9 @@ func (r *Repository) bulletinExtractorVersion() string {
 
 func (r *Repository) QueueOnlineBulletinExtraction(ctx context.Context, issueID string, input onlinebulletins.QueueExtractionInput, actor string, now time.Time) (onlinebulletins.QueuedExtraction, error) {
 	var result onlinebulletins.QueuedExtraction
+	if !input.ValidHistoryRequest() {
+		return result, bulletins.ErrInvalid
+	}
 	checksum, err := hex.DecodeString(input.SourceChecksum)
 	if err != nil || len(checksum) != 32 || strings.ToLower(input.SourceChecksum) != input.SourceChecksum || input.CanonicalVersion < 1 || input.OnlineVersion < 0 || input.SourceAssetID == "" || len(input.SourceAssetID) > 255 || actor == "" || now.IsZero() {
 		return result, bulletins.ErrInvalid
@@ -506,7 +509,11 @@ func (r *Repository) OnlineBulletinState(ctx context.Context, issueID, series, l
 	  (SELECT jsonb_build_object('id',e.id,'status',CASE WHEN e.status='failed' THEN 'failed' ELSE 'queued' END,'attempts',e.attempts,'errorCode',CASE WHEN e.last_error ~ '^[a-z0-9_]{1,64}$' THEN e.last_error ELSE CASE WHEN e.status='failed' THEN 'upload_request_failed' ELSE 'upload_source_pending' END END,'reviewIssues','[]'::jsonb)
 	   FROM (SELECT * FROM hhc_web.outbox_event WHERE aggregate_id=i.id AND event_type='bulletin.online.ensure_extraction' AND payload_json->>'assetId'=v.pdf_asset_id ORDER BY aggregate_version DESC LIMIT 1) e
 	   WHERE e.status IN ('pending','processing','failed') AND v.series='general' AND v.locale='zh-Hant' AND i.issue_number>=1739),
-	  (SELECT jsonb_build_object('id',j.id,'status',j.status,'attempts',j.attempts,'errorCode',j.last_error_code,'resultRevision',j.result_revision,'reviewIssues',COALESCE(j.snapshot_json->'issues','[]'::jsonb))
+	  (SELECT jsonb_build_object('id',j.id,'status',j.status,'attempts',j.attempts,'errorCode',j.last_error_code,'resultRevision',j.result_revision,'reviewIssues',COALESCE(j.snapshot_json->'issues','[]'::jsonb),
+      'historyRetryEligible',CASE WHEN $4 AND j.history_issue_version IS NOT NULL AND j.extractor_version=$5 THEN
+      `+historyRetryCandidateSQL+` AND NOT j.superseded
+      AND NOT EXISTS (SELECT FROM hhc_web.online_bulletin_extraction_job x WHERE x.document_id=d.id AND x.id<>j.id)
+      ELSE false END)
 	   FROM hhc_web.online_bulletin_extraction_job j WHERE j.document_id=d.id AND j.source_asset_id=v.pdf_asset_id AND NOT j.superseded ORDER BY j.created_at DESC,j.id DESC LIMIT 1)),
 	 (SELECT jsonb_build_object('id',j.id,'status',j.status,'attempts',j.attempts,'errorCode',j.last_error_code,'resultRevision',j.result_revision,'reviewIssues',CASE WHEN j.status='ready' THEN '[]'::jsonb ELSE j.review_issues END)
 	  FROM hhc_web.online_bulletin_layout_job j WHERE j.document_id=d.id AND j.status<>'superseded'
@@ -535,7 +542,7 @@ func (r *Repository) OnlineBulletinState(ctx context.Context, issueID, series, l
 	  LEFT JOIN hhc_web.bulletin_version sv ON sv.issue_id=i.id AND sv.series='general' AND sv.locale='zh-Hant'
 	  WHERE j.document_id=d.id AND j.status<>'superseded' ORDER BY j.created_at DESC,j.id DESC LIMIT 1
 	 ) cj ON true
-	 WHERE i.id=$1`, issueID, series, locale, r.llmBulletinExtraction).Scan(&state.CanonicalVersion, &state.CanonicalMetadata.Title, &state.CanonicalMetadata.Subtitle, &state.CanonicalMetadata.IssueNumber, &state.CanonicalMetadata.Date, &state.PDFStatus,
+	 WHERE i.id=$1`, issueID, series, locale, r.llmBulletinExtraction, r.bulletinExtractorVersion()).Scan(&state.CanonicalVersion, &state.CanonicalMetadata.Title, &state.CanonicalMetadata.Subtitle, &state.CanonicalMetadata.IssueNumber, &state.CanonicalMetadata.Date, &state.PDFStatus,
 		&state.DocumentID, &state.Version, &state.DraftStatus, &state.BaseRevision, &state.IncomingRevision, &state.PublishedRevision, &state.MetadataSyncPending, &local, &publication, &state.Confirmed, &extraction, &layout, &conversion, &derivation, &automation, &production, &derivedPublication, &notification)
 	if errors.Is(err, sql.ErrNoRows) {
 		return state, bulletins.ErrNotFound

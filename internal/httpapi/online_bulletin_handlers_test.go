@@ -676,11 +676,22 @@ func TestOnlineSourcePreviewUsesCurrentEditionAndRevokesGrant(t *testing.T) {
 func TestStageHistoricalExtractionRequest(t *testing.T) {
 	const assetID = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	const body = `{"canonicalVersion":5,"historySource":{"assetId":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","checksumSha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","issueNumber":1730,"issueDate":"2026-07-19"}}`
+	const failedID = "018f47d2-e5d1-4f3f-8f18-6c8e32621f74"
+	const retryFields = `"retry":true,"historyFailedJobId":"` + failedID + `","historySource"`
 	for _, tc := range []struct {
 		name, from, to string
 		status         int
 	}{
 		{"success", "", "", 202},
+		{"retry ok", `"historySource"`, retryFields, 202},
+		{"retry read only", `"historySource"`, retryFields, 403},
+		{"retry missing id", `"historySource"`, `"retry":true,"historySource"`, 400},
+		{"retry invalid id", `"historySource"`, strings.Replace(retryFields, failedID, "invalid", 1), 400},
+		{"retry wrong version", `"historySource"`, retryFields, 400},
+		{"initial with retry", `"historySource"`, retryFields, 400},
+		{"retry publisher", `"historySource"`, `"autoPublish":true,` + retryFields, 400},
+		{"retry notification", `"historySource"`, `"notifySubscribers":true,` + retryFields, 400},
+		{"retry no flag", `"historySource"`, `"historyFailedJobId":"` + failedID + `","historySource"`, 400},
 		{"ordinary floor", "1730", "1739", 400},
 		{"wrong issue", "1730", "1731", 409},
 		{"wrong date", "07-19", "07-20", 409},
@@ -711,11 +722,14 @@ func TestStageHistoricalExtractionRequest(t *testing.T) {
 			handler := NewWithContent(bulletins.NewService(repo, time.Now), nil, nil, uploads, "api-gateway", "", true).WithAuditOutbox(&bulletinAuditOutbox{}, time.Now).Routes()
 			request := httptest.NewRequest("POST", "/api/admin/bulletins/"+issue.ID+"/online/general/zh-Hant/extractions", strings.NewReader(strings.Replace(body, tc.from, tc.to, 1)))
 			request.Header.Set("If-Match", `"0"`)
-			if tc.name == "existing" {
+			if tc.name == "existing" || strings.HasPrefix(tc.name, "retry ") {
 				request.Header.Set("If-Match", `"1"`)
 			}
+			if tc.name == "retry wrong version" {
+				request.Header.Set("If-Match", `"2"`)
+			}
 			trustedBulletinAudit(request, "cms:bulletins:write")
-			if tc.name == "read only" {
+			if tc.name == "read only" || tc.name == "retry read only" {
 				trustedBulletinAudit(request, "cms:bulletins:read")
 			}
 			response := httptest.NewRecorder()
@@ -725,7 +739,14 @@ func TestStageHistoricalExtractionRequest(t *testing.T) {
 			}
 			if tc.status == 202 {
 				in := repo.queueInput
-				if repo.queueCalls != 1 || in.HistorySource == nil || in.HistorySource.Number != 1730 || in.OnlineVersion != 0 || in.CanonicalVersion != 5 || in.SourceAssetID != assetID || in.SourceChecksum != uploads.completed.ChecksumSHA256 {
+				if tc.name == "retry ok" {
+					if !in.Retry || in.OnlineVersion != 1 || in.HistoryFailedJobID != failedID {
+						t.Fatal("missing retry pins")
+					}
+				} else if in.Retry || in.OnlineVersion != 0 || in.HistoryFailedJobID != "" {
+					t.Fatal("unexpected retry")
+				}
+				if repo.queueCalls != 1 || in.HistorySource == nil || in.HistorySource.Number != 1730 || in.CanonicalVersion != 5 || in.SourceAssetID != assetID || in.SourceChecksum != uploads.completed.ChecksumSHA256 {
 					t.Fatal("missing source pins")
 				}
 			} else if repo.queueCalls != 0 {
