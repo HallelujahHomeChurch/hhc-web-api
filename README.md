@@ -1575,6 +1575,16 @@ ready asset. Both steps use If-Match. Leave notifications and automation off.
 Read back the published edition and asset ID after HTTP 202. A conflict requires
 reconciliation. This operation does not approve historical online text.
 
+A small set of early A4 issues places a separate roster and offering sheet
+after the back cover. Recognition checks the full physical source, including
+the hymn marker, paired vertical masthead, announcements, prayers, unique
+grid headings, short cell bounds and rendered margins. Only an independently
+identified trailing sheet is excluded in full before recognition. The original
+member PDF, SHA-256 and source page numbers stay intact. For these issues
+`sourcePageCount` counts retained reading pages, one less than the physical PDF.
+Use the original PDF when verifying physical page count. A missing or ambiguous
+boundary still blocks extraction.
+
 After the PDF is verified and published, an editor with `cms:bulletins:write`
 can stage one private recognition draft. POST to
 `/api/admin/bulletins/{issueId}/online/general/zh-Hant/extractions` with

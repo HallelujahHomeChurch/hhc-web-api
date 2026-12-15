@@ -29,7 +29,9 @@ type GeometryPage struct {
 	Images            []GeometryImage
 	Frames            []GeometryFrame
 	Glyphs            []GeometryGlyph `json:",omitempty"`
-	backContentBottom float64         // Set only by the source-table exclusion filter.
+	appendixTitle     bool
+	appendixExcluded  bool
+	backContentBottom float64 // Set only by the source-table exclusion filter.
 }
 
 type GeometryGlyph struct {
@@ -164,6 +166,7 @@ func parseGeometryXMLForRecognition(reader io.Reader, sourcePages []Page, recogn
 }
 func parseGeometryXMLWithScreens(reader io.Reader, sourcePages []Page, recognition bool, screens *screenEvidence) (GeometryDocument, error) {
 	screenCount := 0
+	appendixScreen := false
 	result := GeometryDocument{Pages: []GeometryPage{}}
 	if len(sourcePages) < 1 || len(sourcePages) > 40 {
 		return result, ErrGeometryLimits
@@ -286,7 +289,10 @@ func parseGeometryXMLWithScreens(reader io.Reader, sourcePages []Page, recogniti
 					if screenCount > 14000 {
 						return GeometryDocument{}, ErrGeometryLimits
 					}
-					if len(sourcePages) < 4 || (page.Number != 1 && page.Number != 2 && page.Number != len(sourcePages)) || !validBox(box) || !screens.verify(image.Source) {
+					if page.Number == len(sourcePages)-1 && len(sourcePages) >= 5 {
+						appendixScreen = true
+					}
+					if len(sourcePages) < 4 || (page.Number != 1 && page.Number != 2 && page.Number != len(sourcePages) && !appendixScreen) || !validBox(box) || !screens.verify(image.Source) {
 						return GeometryDocument{}, ErrInvalidGeometry
 					}
 					continue
@@ -314,6 +320,16 @@ func parseGeometryXMLWithScreens(reader io.Reader, sourcePages []Page, recogniti
 					return GeometryDocument{}, ErrInvalidGeometry
 				}
 				var sidebar map[GeometryText]Box
+				if recognition && page.Number == len(sourcePages)-1 && len(sourcePages) >= 5 {
+					if cols := appendixSidebar(*page); cols != nil {
+						page.appendixTitle = true
+						for i, t := range page.Texts {
+							if b, ok := cols[t]; ok {
+								page.Texts[i].Box = b
+							}
+						}
+					}
+				}
 				retained := make([]GeometryText, 0, len(page.Texts))
 				for _, text := range page.Texts {
 					if (text.Box.Width <= 0 || splitTitleRun(*page, text)) && page.Number == len(sourcePages) {
@@ -353,6 +369,11 @@ func parseGeometryXMLWithScreens(reader io.Reader, sourcePages []Page, recogniti
 	}
 	if !root || !closed || page != nil || len(result.Pages) != len(sourcePages) {
 		return GeometryDocument{}, ErrInvalidGeometry
+	}
+	if appendixScreen || (len(result.Pages) >= 5 && result.Pages[len(result.Pages)-2].appendixTitle) {
+		if !appendixLayout(result.Pages) {
+			return GeometryDocument{}, ErrUnsupportedSource
+		}
 	}
 	for index := range result.Pages {
 		orderGeometryText(result.Pages[index].Texts, index == len(result.Pages)-2)

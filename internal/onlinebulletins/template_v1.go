@@ -77,7 +77,12 @@ func filterTemplateV1Geometry(source GeometryDocument) (GeometryDocument, []Revi
 				anchor.WriteString(label)
 			}
 		}
-		if integerA4(page) || (!foundAnchor && !strings.Contains(anchor.String(), "主日敬拜服事表")) {
+		if page.appendixExcluded && page.appendixTitle {
+			if foundAnchor {
+				return GeometryDocument{}, nil, ErrUnsupportedSource
+			}
+			boundary = appendixMargin
+		} else if integerA4(page) || (!foundAnchor && !strings.Contains(anchor.String(), "主日敬拜服事表")) {
 			// Never inherit the generic in-band or legacy fallback on integer
 			// A4: these archives include unverified split backs.
 			top, ok := archivedRosterTop(source.Pages)

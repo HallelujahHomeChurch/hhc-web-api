@@ -199,6 +199,21 @@ func parsePDFContext(parent context.Context, path string, consumeImages func(Geo
 			}
 		}
 	}
+	if recognition && len(result.Pages) >= 5 && result.Pages[len(result.Pages)-2].appendixTitle {
+		if !appendixLayout(result.Pages) || !checkAppendixInk(result.Pages, filepath.Join(filepath.Dir(executable), "pdftoppm"), absolute, directory, run) {
+			return GeometryDocument{}, ErrUnsupportedSource
+		}
+		// The source bytes and the retained page numbers do not change. Allocate
+		// a new slice so the private appendix cannot be reached by reslicing.
+		result.Pages = append([]GeometryPage(nil), result.Pages[:len(result.Pages)-1]...)
+		result.Pages[len(result.Pages)-1].appendixExcluded = true
+		if !excludeAppendixScreens(&result.Pages[1], screens) {
+			return GeometryDocument{}, ErrUnsupportedSource
+		}
+		for i := range result.Pages {
+			orderGeometryText(result.Pages[i].Texts, i == len(result.Pages)-2)
+		}
+	}
 	if len(result.Pages) > 1 {
 		// Cairo provides native decoration bounds absent from pdftohtml XML. Only
 		// closed numeric frame evidence survives; SVG/font/image bytes do not.
