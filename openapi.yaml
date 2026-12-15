@@ -4219,7 +4219,7 @@ paths:
         '401': { $ref: '#/components/responses/AdminUnauthorized' }
         '403': { $ref: '#/components/responses/AdminForbidden' }
         '200':
-          description: Bulletin PDF scan status
+          description: Bulletin PDF scan status and the completed asset checksum when available.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/AssetStatusEnvelope' }
@@ -16940,6 +16940,7 @@ components:
       additionalProperties: false
       required: [id, uploadStatus, scanStatus, processingStatus, retryable]
       properties:
+        checksumSha256: { type: string, pattern: '^[0-9a-f]{64}$', description: Available only on the audited bulletin PDF status read after upload completion. }
         id: { type: string }
         uploadStatus: { type: string, enum: [created, completed, failed] }
         scanStatus: { type: string, enum: [pending, clean, infected, failed] }
