@@ -68,25 +68,38 @@ function inkBounds(slot) {
   return bounds;
 }
 
+// Compare both edges in each coordinate system. A shared top alone can also
+// describe a taller adjacent run, so only allow small, proportional drift.
+function alignedRuns(a, b) {
+  const tolerance = Math.min(a.height, b.height) / 8;
+  return Math.abs(a.y - b.y) <= tolerance && Math.abs((a.y + a.height) - (b.y + b.height)) <= tolerance;
+}
+
 // Repair only two diagnosed source runs sharing a baseline and a body section.
 // Use rendered ink rather than the source allocation (which can span the row).
 function fitSourcePairs(page, measured, findings, bodyBlocks) {
-  const rows = new Map();
+  const rows = [];
   const metrics = new Map(measured.slots.map(slot => [slot.slotId, slot]));
-  for (const slot of page.slots) {
-    if (!slot.sourceLine || !bodyBlocks.has(slot.blockId)) continue;
-    const row = rows.get(slot.box.y) ?? [];
-    row.push(slot);
-    rows.set(slot.box.y, row);
+  // Mixed font sizes can share a printed baseline but have different tops.
+  // Group all nearby runs, including unflagged ones, to reject ambiguous rows.
+  const runs = page.slots.filter(s => s.sourceLine && bodyBlocks.has(s.blockId));
+  for (const slot of runs.sort((a, b) => a.box.y - b.box.y)) {
+    const row = rows.at(-1);
+    const previous = row?.at(-1).box;
+    if (previous && slot.box.y - previous.y <= Math.min(slot.box.height, previous.height) / 8) row.push(slot);
+    else rows.push([slot]);
   }
   let changed = false;
-  for (const row of rows.values()) {
+  for (const row of rows) {
     if (row.length !== 2 || !row.every(slot => findings.has(slot.id))) continue;
     const [left, right] = row.sort((a, b) => a.box.x - b.box.x);
     if (left.componentId !== right.componentId || left.box.x >= right.box.x) continue;
     const first = inkBounds(metrics.get(left.id));
     const second = inkBounds(metrics.get(right.id));
-    if (!first || !second || Math.abs(first.y - second.y) > 1) continue;
+    if (!first || !second) continue;
+    if (left.box.y === right.box.y) {
+      if (Math.abs(first.y - second.y) > 1) continue;
+    } else if (!alignedRuns(left.box, right.box) || !alignedRuns(first, second)) continue;
     const overlap = first.right - second.left;
     const shift = overlap + 1;
     const room = (right.box.x + right.box.width) * measured.width - second.right;
