@@ -129,3 +129,49 @@ for (const [rendererVersion, contentLocale] of [['v12','zh-Hant'], ['v13','zh-Ha
     assert.equal((await compose()).submissionJSON, JSON.stringify({document}));
   });
 }
+
+test('fits a mixed-size source pair only when the measured lines share a baseline', async () => {
+  // Issue 1730, page 13 has two source boxes of different heights on one row.
+  // The right box starts slightly higher. Input order is independent of x and y.
+  const slots = [
+    {id:'right', box:{x:.341547, y:.124428, width:.620211, height:.018410}},
+    {id:'next', box:{x:.114332, y:.147442, width:.847427, height:.016676}},
+    {id:'left', box:{x:.114332, y:.126062, width:.847427, height:.016676}},
+  ].map(s => ({...s, componentId:'body', blockId:s.id, sourceLine:true}));
+  const document = {pages:[{id:'p13'}],
+    components:[{id:'body',bodySection:{blocks:slots.map(s => ({id:s.id}))}}],
+    layoutManifest:{rendererVersion:'v13',pages:[{pageId:'p13',slots}]}};
+  const left = {x:68.063,y:106.125,width:139.957,height:13.5};
+  const right = {x:203.32,y:104.754,width:335.883,height:13.5};
+  const overflow = ['left','right'].map(slotId => ({pageId:'p13',slotId}));
+  const measureBulletinLayout = async () => ({overflow,pages:[{pageId:'p13',width:595.313,height:841.91,slots:[
+    {slotId:'left',fragments:[{lines:[left]}]}, {slotId:'right',fragments:[{lines:[right]}]},
+  ]}]});
+  const compose = (composeBulletinLayout = async candidate => candidate) =>
+    composeWithDiagnostics({submissionJSON:JSON.stringify({document})}, {measureBulletinLayout, composeBulletinLayout});
+  const fitted = await compose();
+  const actual = JSON.parse(fitted.submissionJSON).document.layoutManifest.pages[0].slots;
+  assert.deepEqual(actual.slice(1), slots.slice(1));
+  assert.ok(Math.abs(actual[0].box.x - slots[0].box.x - 5.7/595.313) < 1e-12);
+  assert.equal(actual[0].box.y, slots[0].box.y);
+  assert.ok(Math.abs(actual[0].box.x + actual[0].box.width - .961758) < 1e-12);
+  // A failed recomposition must still report the original two blockers.
+  const attempts = [];
+  const rejected = await compose(async candidate => {
+    attempts.push(candidate.submissionJSON);
+    throw new Error('page_requires_edit', {cause:{findings:overflow}});
+  });
+  assert.deepEqual(attempts, [fitted.submissionJSON, JSON.stringify({document})]);
+  assert.deepEqual(rejected.failure.locations, overflow);
+  right.y -= 2;
+  assert.equal((await compose()).submissionJSON, JSON.stringify({document}));
+  right.y += 2;
+  right.height -= 1;
+  assert.equal((await compose()).submissionJSON, JSON.stringify({document}));
+  right.height += 1;
+  slots[0].box.height += .003;
+  assert.equal((await compose()).submissionJSON, JSON.stringify({document}));
+  slots[0].box.height -= .003;
+  slots[1].box.y = .125;
+  assert.equal((await compose()).submissionJSON, JSON.stringify({document}));
+});
