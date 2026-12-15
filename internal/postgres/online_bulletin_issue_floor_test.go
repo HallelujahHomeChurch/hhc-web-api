@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -25,12 +26,16 @@ func TestOnlineBefore1739RetainsPDFAndPrivateHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	number := 1738
-	page, err := repo.DiscoverOnlineBulletins(ctx, "general", []string{"zh-Hant"}, 0, 10, &number)
+	page, err := repo.DiscoverOnlineBulletins(ctx, "general", []string{"zh-Hant"}, 0, 10, onlinebulletins.DiscoveryFilter{IssueNumber: &number})
 	if err != nil || page.Total != 1 || len(page.Items) != 1 {
 		t.Fatal(page, err)
 	}
 	if item := page.Items[0]; !item.PDFPublished || item.Download == nil || item.DocumentID != "" || item.OnlineRevision != nil {
 		t.Errorf("old online version remained discoverable or PDF disappeared: %+v", item)
+	}
+	hidden, err := repo.DiscoverOnlineBulletins(ctx, "general", []string{"zh-Hant"}, 0, 10, onlinebulletins.DiscoveryFilter{Mode: "online", IssueNumber: &number})
+	if err != nil || hidden.Total != 0 || len(hidden.Items) != 0 || slices.Contains(hidden.AvailableYears, 2099) {
+		t.Fatal("unapproved history exposed", hidden, err)
 	}
 	if _, err = repo.OpenOnlineBulletin(ctx, source.Canonical.IssueID, "general", "zh-Hant", uuid.NewString(), "privacy-v1", onlinebulletins.ReaderAccessInput{ClientRequestID: uuid.NewString()}, now); !errors.Is(err, bulletins.ErrNotFound) {
 		t.Errorf("old reader access: %v", err)
@@ -59,7 +64,7 @@ func TestOnline1739BoundaryStillReadable(t *testing.T) {
 		t.Fatal(err)
 	}
 	number := 1739
-	page, err := repo.DiscoverOnlineBulletins(ctx, "general", []string{"zh-Hant"}, 0, 10, &number)
+	page, err := repo.DiscoverOnlineBulletins(ctx, "general", []string{"zh-Hant"}, 0, 10, onlinebulletins.DiscoveryFilter{IssueNumber: &number})
 	if err != nil || len(page.Items) != 1 || page.Items[0].DocumentID != source.DocumentID || page.Items[0].Download == nil {
 		t.Fatal(page, err)
 	}
@@ -139,7 +144,7 @@ func TestHistoricalReaderEvidence(t *testing.T) {
 	check := func(allowed bool) {
 		t.Helper()
 		number := 1738
-		list, err := repo.DiscoverOnlineBulletins(ctx, "general", []string{"zh-Hant"}, 0, 10, &number)
+		list, err := repo.DiscoverOnlineBulletins(ctx, "general", []string{"zh-Hant"}, 0, 10, onlinebulletins.DiscoveryFilter{IssueNumber: &number})
 		if err != nil || len(list.Items) != 1 || list.Items[0].Download == nil || (list.Items[0].DocumentID == id) != allowed {
 			t.Fatal("discovery", allowed, err)
 		}

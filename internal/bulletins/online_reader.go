@@ -9,7 +9,7 @@ import (
 	"github.com/google/uuid"
 )
 
-func (s *Service) DiscoverOnline(ctx context.Context, series string, locales []string, offset, limit int, issueNumber *int) (onlinebulletins.DiscoveryPage, error) {
+func (s *Service) DiscoverOnline(ctx context.Context, series string, locales []string, offset, limit int, filter onlinebulletins.DiscoveryFilter) (onlinebulletins.DiscoveryPage, error) {
 	if len(locales) < 1 || len(locales) > 3 {
 		return onlinebulletins.DiscoveryPage{}, ErrInvalid
 	}
@@ -18,16 +18,16 @@ func (s *Service) DiscoverOnline(ctx context.Context, series string, locales []s
 			return onlinebulletins.DiscoveryPage{}, ErrNotFound
 		}
 	}
-	if offset < 0 || offset > 1000000 || limit < 1 || limit > 100 || issueNumber != nil && *issueNumber < 1 {
+	if offset < 0 || offset > 1000000 || limit < 1 || limit > 100 || !filter.Valid() {
 		return onlinebulletins.DiscoveryPage{}, ErrInvalid
 	}
 	repo, ok := s.repository.(interface {
-		DiscoverOnlineBulletins(context.Context, string, []string, int, int, *int) (onlinebulletins.DiscoveryPage, error)
+		DiscoverOnlineBulletins(context.Context, string, []string, int, int, onlinebulletins.DiscoveryFilter) (onlinebulletins.DiscoveryPage, error)
 	})
 	if !ok {
 		return onlinebulletins.DiscoveryPage{}, errors.New("reader repository unavailable")
 	}
-	return repo.DiscoverOnlineBulletins(ctx, series, locales, offset, limit, issueNumber)
+	return repo.DiscoverOnlineBulletins(ctx, series, locales, offset, limit, filter)
 }
 
 func (s *Service) OpenOnline(ctx context.Context, issue, series, locale, actor, privacy string, input onlinebulletins.ReaderAccessInput) (onlinebulletins.ReaderResponse, error) {

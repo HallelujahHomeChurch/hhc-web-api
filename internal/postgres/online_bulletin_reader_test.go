@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -122,22 +123,26 @@ func TestReaderDiscoveryUnionUsesOneAuthoritativePage(t *testing.T) {
 	ctx := context.Background()
 	repo, source, _ := seedReaderPublication(t, db, time.Now().UTC())
 	number := source.Canonical.Metadata.IssueNumber
-	page, err := repo.DiscoverOnlineBulletins(ctx, "general", []string{"zh-Hant"}, 0, 1, &number)
+	page, err := repo.DiscoverOnlineBulletins(ctx, "general", []string{"zh-Hant"}, 0, 1, onlinebulletins.DiscoveryFilter{IssueNumber: &number})
 	if err != nil || page.Total != 1 || len(page.Items) != 1 || !page.Items[0].PDFPublished || page.Items[0].OnlineRevision == nil {
 		t.Fatal("union duplicates or missing", err)
 	}
-	page, err = repo.DiscoverOnlineBulletins(ctx, "general", []string{"zh-Hant"}, 1, 1, &number)
+	page, err = repo.DiscoverOnlineBulletins(ctx, "general", []string{"zh-Hant"}, 1, 1, onlinebulletins.DiscoveryFilter{IssueNumber: &number})
 	if err != nil || page.Total != 1 || len(page.Items) != 0 {
 		t.Fatal("offset total", err)
 	}
 	if _, err = db.Exec(`DELETE FROM hhc_web.bulletin_published_version WHERE issue_id=$1`, source.Canonical.IssueID); err != nil {
 		t.Fatal(err)
 	}
-	page, err = repo.DiscoverOnlineBulletins(ctx, "general", []string{"zh-Hant"}, 0, 1, &number)
+	page, err = repo.DiscoverOnlineBulletins(ctx, "general", []string{"zh-Hant"}, 0, 1, onlinebulletins.DiscoveryFilter{IssueNumber: &number})
 	if err != nil || page.Total != 1 || page.Items[0].PDFPublished {
 		t.Fatal("online-only hidden", err)
 	}
-	page, err = repo.DiscoverOnlineBulletins(ctx, "children", []string{"zh-Hant"}, 0, 1, &number)
+	page, err = repo.DiscoverOnlineBulletins(ctx, "general", []string{"zh-Hant"}, 0, 1, onlinebulletins.DiscoveryFilter{Mode: "pdf", IssueNumber: &number})
+	if err != nil || page.Total != 0 || len(page.Items) != 0 || slices.Contains(page.AvailableYears, 2099) {
+		t.Fatal("online-only issue leaked into PDF discovery", page, err)
+	}
+	page, err = repo.DiscoverOnlineBulletins(ctx, "children", []string{"zh-Hant"}, 0, 1, onlinebulletins.DiscoveryFilter{IssueNumber: &number})
 	if err != nil || page.Total != 0 {
 		t.Fatal("series crossing", err)
 	}
@@ -182,12 +187,12 @@ func TestReaderDiscoveryPagesIssuesBeforeTheirLanguageEditions(t *testing.T) {
 	db := accessDB(t)
 	ctx, now := context.Background(), time.Now().UTC()
 	repo, source, _ := seedReaderPublication(t, db, now)
-	baseline, err := repo.DiscoverOnlineBulletins(ctx, "general", []string{"zh-Hant", "en"}, 0, 1, nil)
+	baseline, err := repo.DiscoverOnlineBulletins(ctx, "general", []string{"zh-Hant", "en"}, 0, 1, onlinebulletins.DiscoveryFilter{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	second := uuid.NewString()
-	if _, err = db.Exec(`INSERT INTO hhc_web.bulletin_issue(id,issue_number,issue_date,idempotency_key,created_by,updated_by,created_at,updated_at) VALUES($1::uuid,987653,'2099-12-29',$1::text,'test','test',$2,$2)`, second, now); err != nil {
+	if _, err = db.Exec(`INSERT INTO hhc_web.bulletin_issue(id,issue_number,issue_date,idempotency_key,created_by,updated_by,created_at,updated_at) VALUES($1::uuid,987653,'2098-12-29',$1::text,'test','test',$2,$2)`, second, now); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
@@ -205,7 +210,7 @@ func TestReaderDiscoveryPagesIssuesBeforeTheirLanguageEditions(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	first, err := repo.DiscoverOnlineBulletins(ctx, "general", []string{"zh-Hant", "en"}, 0, 1, nil)
+	first, err := repo.DiscoverOnlineBulletins(ctx, "general", []string{"zh-Hant", "en"}, 0, 1, onlinebulletins.DiscoveryFilter{})
 	if err != nil || first.Total != baseline.Total+1 || len(first.Items) != 2 {
 		t.Fatal("edition count inflated issue total", first.Total, len(first.Items), err)
 	}
@@ -214,14 +219,45 @@ func TestReaderDiscoveryPagesIssuesBeforeTheirLanguageEditions(t *testing.T) {
 			t.Fatal("page split editions")
 		}
 	}
-	next, err := repo.DiscoverOnlineBulletins(ctx, "general", []string{"zh-Hant", "en"}, 1, 1, nil)
+	next, err := repo.DiscoverOnlineBulletins(ctx, "general", []string{"zh-Hant", "en"}, 1, 1, onlinebulletins.DiscoveryFilter{})
 	if err != nil || next.Total != first.Total || len(next.Items) != 1 || next.Items[0].IssueID != second || next.Items[0].OnlineRevision != nil || !next.Items[0].PDFPublished {
 		t.Fatal("English-only PDF issue lost", err)
 	}
 	number := source.Canonical.Metadata.IssueNumber
-	exact, err := repo.DiscoverOnlineBulletins(ctx, "general", []string{"zh-Hant", "en"}, 0, 1, &number)
+	exact, err := repo.DiscoverOnlineBulletins(ctx, "general", []string{"zh-Hant", "en"}, 0, 1, onlinebulletins.DiscoveryFilter{IssueNumber: &number})
 	if err != nil || exact.Total != 1 || len(exact.Items) != 2 {
 		t.Fatal("exact issue filter", err)
+	}
+	if exact.AvailableYears != nil {
+		t.Fatal("legacy shape changed")
+	}
+	discover := func(locales []string, mode string, year, offset int, issue *int) onlinebulletins.DiscoveryPage {
+		t.Helper()
+		page, err := repo.DiscoverOnlineBulletins(ctx, "general", locales, offset, 1, onlinebulletins.DiscoveryFilter{Mode: mode, Year: year, IssueNumber: issue})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return page
+	}
+	both := []string{"zh-Hant", "en"}
+	online := discover(both, "online", 2099, 0, nil)
+	if online.Total != 1 || len(online.Items) != 1 || online.Items[0].ContentLocale != "zh-Hant" || online.Items[0].OnlineRevision == nil || !slices.Contains(online.AvailableYears, 2099) || slices.Contains(online.AvailableYears, 2098) {
+		t.Fatal("PDF-only language or year leaked into reader", online)
+	}
+	pdf := discover(both, "pdf", 2099, 0, nil)
+	if pdf.Total != 1 || len(pdf.Items) != 2 || len(pdf.AvailableYears) < 2 || !slices.Equal(pdf.AvailableYears[:2], []int{2099, 2098}) {
+		t.Fatal("year page lost a language or had duplicate years", pdf)
+	}
+	for _, empty := range []onlinebulletins.DiscoveryPage{discover(both, "pdf", 2098, 0, &number), discover(both, "pdf", 2099, 1, nil)} {
+		if len(empty.Items) != 0 || !slices.Equal(empty.AvailableYears, pdf.AvailableYears) {
+			t.Fatal("year choices changed on an empty page", empty)
+		}
+	}
+	if hant := discover([]string{"zh-Hant"}, "pdf", 2098, 0, nil); hant.Total != 0 || slices.Contains(hant.AvailableYears, 2098) {
+		t.Fatal("unrequested language changed years", hant)
+	}
+	if union := discover(both, "", 2098, 0, nil); union.Total != 1 || len(union.Items) != 1 || union.Items[0].IssueID != second || !slices.Equal(union.AvailableYears, pdf.AvailableYears) {
+		t.Fatal("year-only union page", union)
 	}
 }
 

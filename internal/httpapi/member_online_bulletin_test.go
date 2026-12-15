@@ -19,6 +19,7 @@ type memberOnlineRepository struct {
 	*protectedAPIRepository
 	err                   error
 	actor, series, locale string
+	filter                onlinebulletins.DiscoveryFilter
 }
 
 func (r *memberOnlineRepository) BulletinEntitlement(_ context.Context, series, locale string) (string, error) {
@@ -28,10 +29,15 @@ func (r *memberOnlineRepository) BulletinEntitlement(_ context.Context, series, 
 	}
 	return "bulletin." + series + "." + locale + ".access", nil
 }
-func (r *memberOnlineRepository) DiscoverOnlineBulletins(_ context.Context, series string, locales []string, offset, limit int, issueNumber *int) (onlinebulletins.DiscoveryPage, error) {
+func (r *memberOnlineRepository) DiscoverOnlineBulletins(_ context.Context, series string, locales []string, offset, limit int, filter onlinebulletins.DiscoveryFilter) (onlinebulletins.DiscoveryPage, error) {
 	r.dataReads++
 	r.series, r.locale = series, strings.Join(locales, ",")
-	return onlinebulletins.DiscoveryPage{Items: []onlinebulletins.DiscoveryItem{}, Offset: offset, Limit: limit}, r.err
+	r.filter = filter
+	page := onlinebulletins.DiscoveryPage{Items: []onlinebulletins.DiscoveryItem{}, Offset: offset, Limit: limit}
+	if filter.Mode != "" || filter.Year != 0 {
+		page.AvailableYears = []int{}
+	}
+	return page, r.err
 }
 func (r *memberOnlineRepository) OpenOnlineBulletin(_ context.Context, issue, series, locale, actor, privacy string, input onlinebulletins.ReaderAccessInput, now time.Time) (onlinebulletins.ReaderResponse, error) {
 	r.dataReads++
@@ -141,6 +147,17 @@ func TestReaderDiscoveryChecksEveryRequestedEdition(t *testing.T) {
 		{"locales=zh-Hant,en", 200, 2, 1},
 		{"locales=zh-Hant,en,zh-Hans", 200, 3, 1},
 		{"locales=zh-Hant,ja", 404, 2, 0},
+		{"locales=zh-Hant,ja&mode=online&year=2026", 404, 2, 0},
+		{"mode=", 400, 1, 0},
+		{"mode=PDF", 400, 1, 0},
+		{"mode=pdf&mode=online", 400, 1, 0},
+		{"year=", 400, 1, 0},
+		{"year=999", 400, 1, 0},
+		{"year=0000", 400, 1, 0},
+		{"year=10000", 400, 1, 0},
+		{"year=02026", 400, 1, 0},
+		{"year=2025&year=2026", 400, 1, 0},
+		{"year=2025&issueNumber=2&issueNumber=3", 400, 1, 0},
 		{"locales=zh-Hant,zh-Hant", 400, 0, 0},
 		{"locales=en&locale=zh-Hant", 400, 0, 0},
 		{"locales=", 400, 0, 0},
@@ -152,6 +169,27 @@ func TestReaderDiscoveryChecksEveryRequestedEdition(t *testing.T) {
 		memberOnlineHandler(repo, "allow", nil).ServeHTTP(out, req)
 		if out.Code != test.status || repo.entitlementReads != test.checks || repo.dataReads != test.reads {
 			t.Fatalf("%s: status %d checks %d reads %d", test.query, out.Code, repo.entitlementReads, repo.dataReads)
+		}
+	}
+}
+
+func TestReaderDiscoveryArchiveFilters(t *testing.T) {
+	for _, q := range []string{"", "&mode=pdf", "&year=2026", "&mode=online&year=2026&issueNumber=1729"} {
+		repo := &memberOnlineRepository{protectedAPIRepository: &protectedAPIRepository{apiRepository: &apiRepository{}}}
+		req := httptest.NewRequest("GET", "/api/member/bulletins/online?locales=zh-Hant,zh-Hans"+q, nil)
+		trusted(req, "")
+		out := httptest.NewRecorder()
+		memberOnlineHandler(repo, "allow", nil).ServeHTTP(out, req)
+		if out.Code != 200 || repo.entitlementReads != 2 || repo.dataReads != 1 ||
+			strings.Contains(out.Body.String(), `"availableYears":[]`) != (q != "") ||
+			q == "" && strings.Contains(out.Body.String(), "availableYears") ||
+			out.Header().Get("Cache-Control") != "private, no-store" {
+			t.Fatalf("query %q, status %d, response %s", q, out.Code, out.Body.String())
+		}
+		f := repo.filter
+		if f.Mode != req.URL.Query().Get("mode") || (f.Year == 2026) != strings.Contains(q, "year=") ||
+			(f.IssueNumber != nil && *f.IssueNumber == 1729) != strings.Contains(q, "issueNumber=") {
+			t.Fatalf("query %q, filter %+v", q, f)
 		}
 	}
 }
