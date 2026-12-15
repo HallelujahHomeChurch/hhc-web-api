@@ -110,6 +110,21 @@ func TestIntegerPaperMasthead(t *testing.T) {
 	if len(integerSidebar(q)) != 2 {
 		t.Fatal("two tracked runs lost")
 	}
+	for i := range q.Texts {
+		q.Texts[i].Box.Y -= 9 / q.Height
+	}
+	if boxes := integerSidebar(q); len(boxes) != 2 || !validBox(boxes[q.Texts[1]]) {
+		t.Fatal("verified raised columns lost")
+	}
+	for i := range q.Texts {
+		q.Texts[i].Box.Y -= .1 / q.Height
+	}
+	if integerSidebar(q) != nil {
+		t.Fatal("unverified raised columns accepted")
+	}
+	for i := range q.Texts {
+		q.Texts[i].Box.Y += .1 / q.Height
+	}
 	q.Texts[0].FontFamily = "other"
 	if integerSidebar(q) != nil {
 		t.Fatal("unexpected tracking font")
