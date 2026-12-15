@@ -266,17 +266,26 @@ func TestSemanticReceiptDetectsOrderVisualOwnershipAndRetainedRoleChanges(t *tes
 }
 
 func TestRecognitionSeparatorUsesExistingNativeComposerAnchor(t *testing.T) {
+	for _, title := range []string{"恩典", "恩典～盼望"} {
+		t.Run(title, func(t *testing.T) {
+			checkNativeComposerAnchor(t, title)
+		})
+	}
+}
+func checkNativeComposerAnchor(t *testing.T, title string) {
+	titleEnd := len([]rune(title))
+	total := titleEnd + 4
 	source, _, results := recognitionDocumentFixture(t)
 	for i := range source.Pages[1].Texts {
 		part := &source.Pages[1].Texts[i]
 		if part.Text != "主題" {
 			continue
 		}
-		part.Text = "恩典～Ada"
+		part.Text = title + "～Ada"
 		for n, r := range []rune(part.Text) {
 			box := part.Box
-			box.X += float64(n) * part.Box.Width / 6
-			box.Width = part.Box.Width / 6
+			box.X += float64(n) * part.Box.Width / float64(total)
+			box.Width = part.Box.Width / float64(total)
 			source.Pages[1].Glyphs = append(source.Pages[1].Glyphs, GeometryGlyph{Text: string(r), Box: box})
 		}
 	}
@@ -294,7 +303,7 @@ func TestRecognitionSeparatorUsesExistingNativeComposerAnchor(t *testing.T) {
 			next := block
 			next.Role = role
 			next.SourceIDs = []string{}
-			next.SourceRanges = []RecognitionSourceRange{{ID: block.SourceIDs[0], Start: []int{0, 2, 3}[i], End: []int{2, 3, 6}[i]}}
+			next.SourceRanges = []RecognitionSourceRange{{ID: block.SourceIDs[0], Start: []int{0, titleEnd, titleEnd + 1}[i], End: []int{titleEnd, titleEnd + 1, total}[i]}}
 			if role != "body_title" {
 				next.SectionKind = ""
 			}
@@ -324,5 +333,60 @@ func TestRecognitionSeparatorUsesExistingNativeComposerAnchor(t *testing.T) {
 	}
 	if math.Abs(separator.Style.LineHeight-math.Max(separator.Style.FontSize, separator.Box.Height*candidate.Document.Pages[1].Height)) > 1e-9 {
 		t.Fatal("separator used paragraph leading instead of native inline metrics")
+	}
+}
+
+func TestInternalTitleTildeRequiresIndependentNativeAttribution(t *testing.T) {
+	for _, tc := range []struct {
+		name, title string
+		accept      bool
+	}{
+		{"separate", "恩典～盼望", true}, {"leading", "～盼望", false}, {"trailing", "恩典～", false},
+		{"multiple", "恩典～盼～望", false}, {"visual", "恩典～盼望", false}, {"other_group", "恩典～盼望", false}, {"missing", "恩典～盼望", false}, {"gap", "恩典～盼望", false}, {"speaker_tilde", "恩典～盼望", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			input := recognitionFixture(t)
+			input.Page, input.TotalPages = 2, 4
+			input.Native = nil
+			result := RecognitionResult{Page: 2, UnassignedIDs: []string{}}
+			for i, role := range []string{"body_title", "body_separator", "body_speaker"} {
+				value := []string{tc.title, "～", "甲乙"}[i]
+				if tc.name == "speaker_tilde" && i == 2 {
+					value = "～甲乙"
+				}
+				if tc.name == "gap" && i == 1 {
+					input.Native = append(input.Native, RecognitionText{ID: "gap", Text: "另一段"})
+				}
+				part := RecognitionText{ID: fmt.Sprintf("p2-t%d", i+1), Text: value, Box: Box{X: .1 + .25*float64(i), Y: .2, Width: .2, Height: .03}}
+				input.Native = append(input.Native, part)
+				b := RecognitionBlock{Mode: "native", Role: role, Group: "article", Text: value, Box: part.Box, SourceIDs: []string{part.ID}}
+				if i == 0 {
+					b.SectionKind = "reflection"
+				}
+				if tc.name == "visual" && i == 1 {
+					b.Mode = "visual"
+				}
+				if tc.name == "other_group" && i == 1 {
+					b.Group = "other"
+				}
+				if tc.name == "missing" && i == 1 {
+					continue
+				}
+				result.Blocks = append(result.Blocks, b)
+			}
+			digest, ok := recognitionSemanticSHA256(input, result)
+			if ok != tc.accept {
+				t.Fatalf("accepted = %v", ok)
+			}
+			if ok {
+				if !validMaterializedRecognition(input, result) {
+					t.Fatal("invalid native binding")
+				}
+				result.Blocks[0].SectionKind = "testimony"
+				if other, ok := recognitionSemanticSHA256(input, result); !ok || other == digest {
+					t.Fatal("article kind disagreement was lost")
+				}
+			}
+		})
 	}
 }

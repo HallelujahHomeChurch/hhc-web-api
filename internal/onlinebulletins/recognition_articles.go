@@ -29,6 +29,48 @@ func recognitionSemanticText(value string) string {
 	}, value)
 }
 
+// A title may contain a literal tilde only when the source independently
+// supplies its attribution. Require adjacent native ranges across both
+// boundaries. The regular checks still validate each role and its ownership.
+func nativeTitleWithAttribution(input RecognitionPage, blocks []RecognitionBlock, title string) bool {
+	if len(blocks) < 3 || blocks[1].Role != "body_separator" || blocks[2].Role != "body_speaker" || blocks[0].Group == "" {
+		return false
+	}
+	points := []rune(title)
+	idx := slices.IndexFunc(points, func(r rune) bool { return strings.ContainsRune("~～〜", r) })
+	if idx <= 0 || idx == len(points)-1 || strings.ContainsAny(string(points[idx+1:]), "~～〜") {
+		return false
+	}
+	var previous RecognitionSourceRange
+	for i, b := range blocks[:3] {
+		if b.Group != blocks[0].Group || b.Mode != "native" {
+			return false
+		}
+		refs, ok := recognitionReferences(input, b)
+		if !ok || len(refs) == 0 {
+			return false
+		}
+		if i == 1 && (len(refs) != 1 || refs[0].End-refs[0].Start != 1) {
+			return false
+		}
+		if i > 0 {
+			first := refs[0]
+			if previous.ID == first.ID {
+				if previous.End != first.Start {
+					return false
+				}
+			} else {
+				j := slices.IndexFunc(input.Native, func(p RecognitionText) bool { return p.ID == previous.ID })
+				if j < 0 || j+1 >= len(input.Native) || input.Native[j+1].ID != first.ID || previous.End != len([]rune(input.Native[j].Text)) || first.Start != 0 {
+					return false
+				}
+			}
+		}
+		previous = refs[len(refs)-1]
+	}
+	return true
+}
+
 // Segmentation and provider group spelling may vary; source scalar ownership may not.
 func recognitionSemanticSHA256(input RecognitionPage, result RecognitionResult) (string, bool) {
 	type article struct {
@@ -44,7 +86,7 @@ func recognitionSemanticSHA256(input RecognitionPage, result RecognitionResult) 
 	assignments := map[string]string{}
 	var order []string
 	otherGroups := map[string]string{}
-	for _, block := range result.Blocks {
+	for i, block := range result.Blocks {
 		role := block.Role
 		omitted := role == "fixed_label" || role == "body_date" || role == "body_transcriber" || role == "body_editor"
 		value := block.Text
@@ -59,7 +101,10 @@ func recognitionSemanticSHA256(input RecognitionPage, result RecognitionResult) 
 		if strings.HasPrefix(role, "body_") && !omitted && value == "" {
 			return "", false
 		}
-		if (role == "body_title" || role == "body_speaker") && strings.ContainsAny(value, "~～〜") {
+		if role == "body_speaker" && strings.ContainsAny(value, "~～〜") {
+			return "", false
+		}
+		if role == "body_title" && strings.ContainsAny(value, "~～〜") && !nativeTitleWithAttribution(input, result.Blocks[i:], value) {
 			return "", false
 		}
 		refs, ok := recognitionReferences(input, block)

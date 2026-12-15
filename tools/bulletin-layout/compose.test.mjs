@@ -42,21 +42,87 @@ test('preserves actionable evidence across repeated measurements of the same blo
   await assert.rejects(composeWithDiagnostics(input, renderer), /page_requires_edit/);
 });
 
+for (const rendererVersion of ['v12', 'v13']) {
+  test(`fits only a diagnosed subtitle within its line-height allowance (${rendererVersion})`, async () => {
+    const subtitle = {id:'sub', element:'subtitle', sourcePosition:true,
+      box:{x:.2, y:.25, width:.6, height:.03}, style:{fontSize:18, lineHeight:23}};
+    const page = {pageId:'second', slots:[], fixedSlots:[subtitle]};
+    const document = {pages:[{id:'first'}, {id:page.pageId}], components:[],
+      layoutManifest:{rendererVersion, pages:[{pageId:'first', slots:[]}, page]}};
+
+    const location = {pageId:page.pageId, slotId:subtitle.id};
+    async function fit({height=24, width=350, overflow=[location], y=201, rows=1}={}) {
+      const submissionJSON = JSON.stringify({document});
+      const line = {x:120, y, width, height};
+      const slot = {slotId:subtitle.id, fragments:[{lines:Array.from({length:rows}, (_, i) => ({...line, y:y+i*23}))}]};
+      const measured = {pageId:page.pageId, width:600, height:800, slots:[slot]};
+      const result = await composeWithDiagnostics({submissionJSON}, {
+        measureBulletinLayout: async () => ({pages:[measured], overflow}),
+        composeBulletinLayout: async input => input,
+      });
+      return JSON.parse(result.submissionJSON).document.layoutManifest.pages[1].fixedSlots[0];
+    }
+    const fitted = await fit();
+    assert.equal(fitted.box.height, 25/800);
+    assert.deepEqual({...fitted, box:{...fitted.box, height:subtitle.box.height}}, subtitle);
+    for (const options of [{height:26}, {height:20}, {width:361}, {overflow:[]}]) {
+      assert.deepEqual(await fit(options), subtitle);
+    }
+    const twoLines = await fit({height:23, rows:2});
+    assert.equal(twoLines.box.height, 47/800);
+    assert.deepEqual(twoLines.style, subtitle.style);
+    assert.deepEqual(await fit({height:23, rows:3}), subtitle);
+    subtitle.box.y=.97;
+    assert.deepEqual(await fit({y:777}), subtitle);
+    subtitle.sourcePosition=false;
+    subtitle.box.y=.25;
+    assert.deepEqual(await fit(), subtitle);
+    document.components.push({id:'body',bodySection:{blocks:[{id:'paragraph'}]}});
+    page.slots.push({id:'row',componentId:'body',blockId:'paragraph',sourceLine:true});
+    assert.equal((await fit()).box.height, 25/800);
+    page.slots[0].sourceLine=false;
+    assert.deepEqual(await fit(), subtitle);
+  });
+}
+
+test('a diagnosed lyric line can use a two-point gutter only if it is clear', async () => {
+  const slot = {id:'line', blockId:'verse', sourceLine:true, box:{x:.1,y:.2,width:.4,height:.03}};
+  const page = {pageId:'p', slots:[slot], fixedSlots:[]};
+  const document = {pages:[{id:'p'}], components:[{hymnLyrics:{hymns:[{sections:[{lines:[{id:'verse'}]}]}]}}],
+    layoutManifest:{rendererVersion:'v13',pages:[page]}};
+  const line = {x:60, y:160, width:241.5, height:14};
+  async function fit() {
+    const result = await composeWithDiagnostics({submissionJSON:JSON.stringify({document})}, {
+      measureBulletinLayout:async () => ({pages:[{pageId:'p',width:600,height:800,
+        slots:[{slotId:'line', fragments:[{lines:[line]}]}]}],overflow:[{pageId:'p',slotId:'line'}]}),
+      composeBulletinLayout:async candidate => candidate,
+    });
+    return JSON.parse(result.submissionJSON).document.layoutManifest.pages[0].slots[0];
+  }
+  assert.ok(Math.abs((await fit()).box.width - 241.5/600) < 1e-12);
+  page.fixedSlots.push({box:{x:.502, y:.2, width:.2, height:.03}});
+  assert.deepEqual(await fit(), slot);
+  page.fixedSlots.length = 0;
+  line.width = 243;
+  assert.deepEqual(await fit(), slot);
+});
+
 for (const rendererVersion of ['v12', 'v13']) test(`fits a wrapped ${rendererVersion} paper subtitle and an attributed source line using measured ink`, async () => {
   const box = (x, y, width) => ({x, y, width, height: .02});
   const subtitle = {id:'subtitle', element:'subtitle', sourcePosition:true, box:box(.1,.15,.7), style:{fontSize:20,lineHeight:25}};
   const heading = {id:'title',componentId:'body',blockId:'heading', sourceLine:true,box:box(.15,.3,.2)};
   const separator = {id:'fixed-body-speakerSeparator',element:'speakerSeparator',box:box(.35,.3,.02)};
   const speaker = {id:'name',componentId:'body',blockId:'speaker', sourceLine:true,box:box(.37,.3,.5)};
-  const doc = {pages:[{id:'cover',width:600},{id:'p2',width:600}],components:[{id:'body',bodySection:{title:{id:'heading'},contributors:[{role:'speaker',name:{id:'speaker'}}]}}],layoutManifest:{rendererVersion,pages:[
-    {pageId:'cover',slots:[]},{pageId:'p2',slots:[heading,speaker],fixedSlots:[subtitle,separator]}]}};
+  const trailing = {id:'tail',componentId:'body',blockId:'tail',sourceLine:true,box:box(.42,.3,.45)};
+  const doc = {pages:[{id:'cover',width:600},{id:'p2',width:600}],components:[{id:'body',bodySection:{title:{id:'heading'},subtitle:{id:'tail'},contributors:[{role:'speaker',name:{id:'speaker'}}]}}],layoutManifest:{rendererVersion,pages:[
+    {pageId:'cover',slots:[]},{pageId:'p2',slots:[heading,speaker,trailing],fixedSlots:[subtitle,separator]}]}};
   const original=JSON.stringify({document:doc});
   const findings=[subtitle,heading,separator,speaker].map(slot=>({pageId:'p2',slotId:slot.id}));
   const line=(x,y,width)=>({x,y,width,height:16});
   const measured=(slot,lines)=>({slotId:slot.id,box:line(slot.box.x*600,slot.box.y*800,slot.box.width*600),fragments:[{lines}]});
   const measurement={pages:[{pageId:'p2',width:600,slots:[
     measured(subtitle,[line(60,120,400),line(60,145,60),line(60,120,400),line(60,145,60)]),
-    measured(heading,[line(90,240,146)]),measured(separator,[line(210,240,12.2)]),measured(speaker,[line(222,240,28)])]}],overflow:findings};
+    measured(heading,[line(90,240,146)]),measured(separator,[line(210,240,12.2)]),measured(speaker,[line(222,240,28)]),measured(trailing,[line(252,240,70)])]}],overflow:findings};
   let calls=0, crampedInput;
   const renderer={measureBulletinLayout:async()=>measurement,composeBulletinLayout:async candidate=>{
     calls++;
@@ -64,6 +130,8 @@ for (const rendererVersion of ['v12', 'v13']) test(`fits a wrapped ${rendererVer
     const page=JSON.parse(candidate.submissionJSON).document.layoutManifest.pages[1];
     assert.ok(page.fixedSlots[0].style.fontSize>17 && page.fixedSlots[0].style.fontSize<19);
     assert.equal(page.slots[0].box.x,heading.box.x);
+    assert.ok((page.slots[2].box.x - page.slots[1].box.x)*600 >= 28.99);
+    assert.ok(Math.abs(page.slots[2].box.x + page.slots[2].box.width - .87) < 1e-12);
     assert.ok(page.slots[0].box.width*600>=146);
     assert.ok(page.fixedSlots[1].box.x>=heading.box.x+146/600);
     assert.ok((page.slots[1].box.x-page.fixedSlots[1].box.x)*600 >= 13.19);
@@ -163,6 +231,15 @@ test('fits a mixed-size source pair only when the measured lines share a baselin
   });
   assert.deepEqual(attempts, [fitted.submissionJSON, JSON.stringify({document})]);
   assert.deepEqual(rejected.failure.locations, overflow);
+  // A 6.5-point collision can be cleared without moving the run
+  // more than half of its 13.5-point height.
+  const width = left.width;
+  left.width = right.x - left.x + 6.5;
+  const tight = JSON.parse((await compose()).submissionJSON).document.layoutManifest.pages[0].slots[0];
+  assert.ok(Math.abs(tight.box.x - slots[0].box.x - 6.75/595.313) < 1e-12);
+  left.width += .2;
+  assert.equal((await compose()).submissionJSON, JSON.stringify({document}));
+  left.width = width;
   right.y -= 2;
   assert.equal((await compose()).submissionJSON, JSON.stringify({document}));
   right.y += 2;
@@ -174,4 +251,63 @@ test('fits a mixed-size source pair only when the measured lines share a baselin
   slots[0].box.height -= .003;
   slots[1].box.y = .125;
   assert.equal((await compose()).submissionJSON, JSON.stringify({document}));
+});
+
+test('recomposes the printed title and subtitle together only on diagnosed cover overflow', async () => {
+  const fixedSlots = ['title', 'subtitle', 'visionMission'].map(element =>
+    ({id:element, element, sourcePosition:true}));
+  const document = {pages:[{id:'cover'}, {id:'body'}],
+    components:[{id:'body',bodySection:{blocks:[{id:'text'}]}}],
+    layoutManifest:{rendererVersion:'v13',pages:[
+      {pageId:'cover',slots:[],fixedSlots}, {pageId:'body',slots:[]}]}};
+  // A flowing subtitle can also be obscured by a restored title.
+  delete fixedSlots[1].sourcePosition;
+  const original = JSON.stringify({document});
+  const compose = slotId => composeWithDiagnostics({submissionJSON:original}, {
+    measureBulletinLayout: async () => ({overflow:[{pageId:'cover',slotId}],pages:[]}),
+    composeBulletinLayout: async candidate => candidate,
+  });
+  for (const id of ['title','subtitle']) {
+    const result = await compose(id);
+    const page = JSON.parse(result.submissionJSON).document.layoutManifest.pages[0];
+    assert.deepEqual(page.fixedSlots, [{id:'title',element:'title'},
+      {id:'subtitle',element:'subtitle'}, fixedSlots[2]]);
+    assert.equal(result.expectedContentHash, createHash('sha256').update(result.submissionJSON).digest('hex'));
+  }
+  assert.equal((await compose('visionMission')).submissionJSON, original);
+});
+
+test('fits only diagnosed source rows while preserving page, text and proportional emphasis', async () => {
+  const slots = ['line1','line2'].map((id, i) => ({id, blockId:'text', componentId:'body',
+    sourceLine:true, box:{x:.1,y:.2 + i*.03,width:.8,height:14/800}}));
+  const block = {id:'text',style:{fontSize:14,lineHeight:18},sentences:[
+    {spans:[{text:'內文'}, {text:'重點',fontSize:15}]}]};
+  const document = {pages:[{id:'cover'}, {id:'p17'}],
+    components:[{id:'body',bodySection:{blocks:[block]}}],
+    layoutManifest:{rendererVersion:'v13',pages:[
+      {pageId:'cover',slots:[]}, {pageId:'p17',slots}]}};
+  const lines = [[{x:60,y:160,width:490,height:13.5}, {x:550,y:161.5,width:14,height:12}],
+    [{x:60,y:185.5,width:510,height:13.5}]];
+  const measureBulletinLayout = async () => ({
+    overflow:slots.map(s => ({pageId:'p17',slotId:s.id})),
+    pages:[{pageId:'p17',width:600,height:800,slots:slots.map((s,i) =>
+      ({slotId:s.id,fragments:[{lines:lines[i]}]}))}]});
+  const compose = async () => JSON.parse((await composeWithDiagnostics(
+    {submissionJSON:JSON.stringify({document})},
+    {measureBulletinLayout, composeBulletinLayout:async candidate => candidate})).submissionJSON).document;
+  const expected = structuredClone(document);
+  const fitted = expected.components[0].bodySection.blocks[0];
+  fitted.style.fontSize *= 478/510;
+  fitted.sentences[0].spans[1].fontSize *= 478/510;
+  expected.layoutManifest.pages[1].slots[1].box.height = 15.25/800;
+  assert.deepEqual(await compose(), expected);
+  lines[1][0].y = 184;
+  block.style.fontSize = 12;
+  assert.deepEqual(await compose(), document);
+  block.style.fontSize = 14;
+  lines[1][0].width = 570;
+  assert.deepEqual(await compose(), document);
+  slots[1].sourceLine = false;
+  slots[0].sourceLine = false;
+  assert.deepEqual(await compose(), document);
 });
