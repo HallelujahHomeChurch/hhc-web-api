@@ -134,12 +134,13 @@ func TestLayoutResultRejectsStaleOrUnprovenContent(t *testing.T) {
 func TestLayoutRunnerBoundsProcessAndDoesNotLeakPrivateDiagnostics(t *testing.T) {
 	d, metadata, _ := layoutRunnerFixture(t)
 	for _, tc := range []struct {
-		name, script string
-		timeout      time.Duration
+		name, script, code string
+		timeout            time.Duration
 	}{
-		{"failure", "echo private-member-data >&2; exit 1", time.Second},
-		{"deadline", "sleep 30", 50 * time.Millisecond},
-		{"oversize", "head -c 17000000 /dev/zero", time.Second},
+		{"failure", "echo private-member-data >&2; exit 1", "layout_process_failed", time.Second},
+		{"malformed", "echo private-member-data", "layout_invalid_output", time.Second},
+		{"deadline", "sleep 30", "layout_timeout", 50 * time.Millisecond},
+		{"oversize", "head -c 17000000 /dev/zero", "layout_output_limit", 3 * time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "runner")
@@ -151,7 +152,7 @@ func TestLayoutRunnerBoundsProcessAndDoesNotLeakPrivateDiagnostics(t *testing.T)
 			defer cancel()
 			start := time.Now()
 			_, err := runner.Compose(ctx, d, metadata)
-			if !errors.Is(err, ErrLayoutRunner) || strings.Contains(err.Error(), "private") || time.Since(start) > 3*time.Second {
+			if !errors.Is(err, ErrLayoutRunner) || layoutFailureCode(err) != tc.code || strings.Contains(err.Error(), "private") || time.Since(start) > 3*time.Second {
 				t.Fatalf("unbounded or leaking failure: %v", err)
 			}
 		})
@@ -494,5 +495,46 @@ esac
 	var finding *LayoutReviewError
 	if !errors.As(err, &finding) || len(finding.Issues) != 1 || ctx.Err() != context.Canceled || time.Since(start) > 3*time.Second {
 		t.Fatalf("fallback lost original finding or caller cancellation: %v", err)
+	}
+}
+
+func TestHistoricalLayoutBudget(t *testing.T) {
+	for _, tc := range []struct {
+		series, renderer string
+		number           int
+		compose          bool
+		seconds          int
+	}{
+		{"general", "v13", 1, true, 90},
+		{"general", "v13", 1738, true, 90},
+		{"general", "v13", 1739, true, 60},
+		{"general", "v13", 0, true, 60},
+		{"general", "v13", 1738, false, 60},
+		{"general", "v12", 1738, true, 60},
+		{"children", "v13", 1738, true, 60},
+	} {
+		doc := Document{Series: tc.series, LayoutManifest: LayoutManifest{RendererVersion: tc.renderer}}
+		if got := layoutProcessTimeout(doc, CanonicalMetadata{IssueNumber: tc.number}, tc.compose); got != time.Duration(tc.seconds)*time.Second {
+			t.Errorf("budget for %+v: %v", tc, got)
+		}
+	}
+}
+
+func TestHistoricalLayoutFailureKeepsBlockingReview(t *testing.T) {
+	for _, tc := range []struct {
+		number int
+		code   string
+	}{{1738, "layout_timeout"}, {1739, "layout_validation_failed"}} {
+		store := &extractionStoreStub{}
+		worker := ExtractionWorker{Store: store, Timeout: 120 * time.Second, MaxAttempts: 3, Validate: func(context.Context, Document, CanonicalMetadata) (LayoutResult, error) {
+			return LayoutResult{}, errors.Join(ErrLayoutRunner, context.DeadlineExceeded)
+		}}
+		job := LayoutJob{Document: Document{Series: "general", LayoutManifest: LayoutManifest{RendererVersion: "v13"}}, Canonical: CanonicalMetadata{IssueNumber: tc.number}, LeaseUntil: time.Now().Add(120 * time.Second)}
+		if err := worker.runLayout(context.Background(), job); err != nil {
+			t.Fatal(err)
+		}
+		if len(store.layoutFailed) != 1 || store.layoutFailed[0] != tc.code || len(store.layoutIssues[0]) != 1 || store.layoutIssues[0][0] != (ReviewIssue{Code: "layout_validation_failed", Blocking: true}) {
+			t.Fatal("unsafe layout failure or lost review gate")
+		}
 	}
 }

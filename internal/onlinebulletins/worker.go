@@ -169,7 +169,7 @@ func (w ExtractionWorker) runLayout(parent context.Context, job LayoutJob) error
 			reason = "no_repairable_block"
 		}
 		first := issues[0]
-		slog.Info("bulletin layout validation failed", "job", job.ID, "revision", job.Revision, "attempt", job.Attempts, "code", first.Code, "sourcePage", first.SourcePage, "component", first.ComponentID, "block", first.BlockID, "fixedElement", first.FixedElement, "findings", len(issues), "repairEligibility", reason)
+		slog.Info("bulletin layout validation failed", "job", job.ID, "revision", job.Revision, "attempt", job.Attempts, "code", first.Code, "failureClass", layoutFailureCode(err), "sourcePage", first.SourcePage, "component", first.ComponentID, "block", first.BlockID, "fixedElement", first.FixedElement, "findings", len(issues), "repairEligibility", reason)
 		if reason == "eligible" {
 			if job.Attempts >= w.MaxAttempts && failureCode != "layout_repair_rejected" {
 				failureCode = "layout_review_required"
@@ -194,6 +194,9 @@ func (w ExtractionWorker) runLayout(parent context.Context, job LayoutJob) error
 	}()
 	stop()
 	if err != nil {
+		if failureCode == "layout_validation_failed" && historicalLayout(job.Document, job.Canonical) {
+			failureCode = layoutFailureCode(err)
+		}
 		return w.Store.FailOnlineBulletinLayout(ctx, job, failureCode, layoutReviewIssues(err), time.Now().UTC(), w.MaxAttempts)
 	}
 	return w.Store.CompleteOnlineBulletinLayout(ctx, job, result, time.Now().UTC())
