@@ -18,7 +18,43 @@ import (
 	"time"
 )
 
-var ErrLayoutRunner = errors.New("layout_runner_failed")
+var (
+	ErrLayoutRunner        = errors.New("layout_runner_failed")
+	errLayoutProcess       = errors.New("layout_process_failed")
+	errLayoutOutputLimit   = errors.New("layout_output_limit")
+	errLayoutInvalidOutput = errors.New("layout_invalid_output")
+)
+
+func historicalLayout(d Document, metadata CanonicalMetadata) bool {
+	return d.Series == "general" && d.LayoutManifest.RendererVersion == "v13" && metadata.IssueNumber >= 1 && metadata.IssueNumber < 1739
+}
+
+// A composition can perform several browser passes. Only the composing
+// subprocess gets the extra budget. The browser and final proof stay at 60s.
+func layoutProcessTimeout(d Document, metadata CanonicalMetadata, compose bool) time.Duration {
+	if compose && historicalLayout(d, metadata) {
+		return 90 * time.Second
+	}
+	return 60 * time.Second
+}
+
+// Never propagate renderer output, command arguments or filesystem errors.
+func layoutFailureCode(err error) string {
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return "layout_timeout"
+	case errors.Is(err, context.Canceled):
+		return "layout_cancelled"
+	case errors.Is(err, errLayoutProcess):
+		return "layout_process_failed"
+	case errors.Is(err, errLayoutOutputLimit):
+		return "layout_output_limit"
+	case errors.Is(err, errLayoutInvalidOutput):
+		return "layout_invalid_output"
+	default:
+		return "layout_validation_failed"
+	}
+}
 
 // Paths and artifact identity are owned by the immutable extractor image, never
 // a document or browser request. The child receives no service credentials.
@@ -102,7 +138,7 @@ func (r LayoutRunner) run(parent context.Context, document Document, metadata Ca
 	if os.WriteFile(path, input, 0600) != nil {
 		return fail()
 	}
-	ctx, cancel := context.WithTimeout(parent, 60*time.Second)
+	ctx, cancel := context.WithTimeout(parent, layoutProcessTimeout(document, metadata, compose))
 	defer cancel()
 	args := []string{r.ScriptPath}
 	if compose {
@@ -116,17 +152,27 @@ func (r LayoutRunner) run(parent context.Context, document Document, metadata Ca
 	command.Cancel = func() error { return syscall.Kill(-command.Process.Pid, syscall.SIGKILL) }
 	command.WaitDelay = time.Second
 	stdout, stderr := &limitedProcessOutput{limit: 16 << 20}, &limitedProcessOutput{}
-	command.Stdout, command.Stderr = stdout, stderr
+	// Expose only Write. The embedded bytes.Buffer.ReadFrom would otherwise
+	// bypass limitedProcessOutput.Write when os/exec copies a pipe.
+	command.Stdout, command.Stderr = struct{ io.Writer }{stdout}, struct{ io.Writer }{stderr}
 	err = command.Run()
 	if command.Process != nil {
 		_ = syscall.Kill(-command.Process.Pid, syscall.SIGKILL)
 	}
 	if err != nil || stdout.overflow || stderr.overflow {
-		var exitError *exec.ExitError
-		if compose && ctx.Err() == nil && !stdout.overflow && !stderr.overflow && errors.As(err, &exitError) && exitError.ExitCode() == 1 {
-			return LayoutResult{}, layoutFailure(stdout.Bytes(), document, contentHash)
+		if ctx.Err() != nil {
+			return LayoutResult{}, errors.Join(ErrLayoutRunner, ctx.Err())
 		}
-		return LayoutResult{}, errors.Join(ErrLayoutRunner, ctx.Err())
+		if stdout.overflow || stderr.overflow {
+			return LayoutResult{}, errors.Join(ErrLayoutRunner, errLayoutOutputLimit)
+		}
+		var exitError *exec.ExitError
+		if compose && errors.As(err, &exitError) && exitError.ExitCode() == 1 {
+			if located := layoutFailure(stdout.Bytes(), document, contentHash); located != ErrLayoutRunner {
+				return LayoutResult{}, located
+			}
+		}
+		return LayoutResult{}, errors.Join(ErrLayoutRunner, errLayoutProcess)
 	}
 	output := stdout.Bytes()
 	if !compose {
@@ -136,12 +182,12 @@ func (r LayoutRunner) run(parent context.Context, document Document, metadata Ca
 			Measurement         json.RawMessage `json:"measurement"`
 		}{string(submission), contentHash, output})
 		if err != nil {
-			return fail()
+			return LayoutResult{}, errors.Join(ErrLayoutRunner, errLayoutInvalidOutput)
 		}
 	}
 	checked, err := verifyLayoutResult(output, document, metadata, compose)
 	if err != nil {
-		return LayoutResult{}, err
+		return LayoutResult{}, errors.Join(ErrLayoutRunner, errLayoutInvalidOutput)
 	}
 	if compose {
 		// JS composition can change property order or materialize optional zeroes.
