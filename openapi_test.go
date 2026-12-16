@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"github.com/HallelujahHomeChurch/hhc-web-api/internal/content"
+	"github.com/HallelujahHomeChurch/hhc-web-api/internal/onlinebulletins"
+	"github.com/HallelujahHomeChurch/hhc-web-api/internal/onlinebulletins/historyfixture"
 	"github.com/getkin/kin-openapi/openapi3"
 	jsonschema "github.com/santhosh-tekuri/jsonschema/v6"
 )
@@ -203,6 +205,44 @@ func TestOnlineConversionContract(t *testing.T) {
 	value["sourceAssetId"] = "forged"
 	if schema.Validate(value) == nil {
 		t.Fatal("caller can choose source")
+	}
+}
+
+func TestOnlineHistoryImportContract(t *testing.T) {
+	doc, err := loadCanonicalOpenAPI()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := doc.Paths.Find("/admin/bulletins/{issueId}/online/{series}/{contentLocale}/history-imports")
+	if path == nil || path.Post == nil || path.Post.OperationID != "importOnlineBulletinHistoryDraft" || len(path.Post.Parameters) != 4 {
+		t.Fatal("missing history draft import or CAS")
+	}
+	for _, code := range []string{"200", "202", "400", "401", "403", "404", "409", "428", "503"} {
+		if path.Post.Responses.Value(code) == nil {
+			t.Fatalf("missing %s", code)
+		}
+	}
+	schema := compileOpenAPISchema(t, "OnlineBulletinHistoryDraftInput")
+	in := historyfixture.Input(onlinebulletins.HistoryExtractionSource{Number: 1500, Date: "2022-02-20", SHA: strings.Repeat("a", 64), AssetID: strings.Repeat("b", 32)}, 5)
+	raw, err := json.Marshal(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var value map[string]any
+	if err = json.Unmarshal(raw, &value); err != nil {
+		t.Fatal(err)
+	}
+	if err = schema.Validate(value); err != nil {
+		t.Fatal(err)
+	}
+	value["autoPublish"] = true
+	if schema.Validate(value) == nil {
+		t.Fatal("publication flag accepted")
+	}
+	delete(value, "autoPublish")
+	delete(value, "dryRun")
+	if schema.Validate(value) == nil {
+		t.Fatal("implicit write accepted")
 	}
 }
 
@@ -2024,6 +2064,7 @@ func expectedCatalogRoutes() []string {
         POST /admin/bulletins/{}/online/{}/{}/source-repairs
 		GET /admin/bulletins/{}/online/{}/{}
 		POST /admin/bulletins/{}/online/{}/{}/extractions
+		POST /admin/bulletins/{}/online/{}/{}/history-imports
 		POST /admin/bulletins/{}/online/{}/{}/conversions
 		PUT /admin/bulletins/{}/online/{}/{}/draft
 		GET /admin/bulletins/{}/online/{}/{}/comparison

@@ -224,3 +224,16 @@ func (s *Service) OnlineRevision(ctx context.Context, issueID, series, locale st
 	}
 	return repository.OnlineBulletinRevision(ctx, issueID, series, locale, revision)
 }
+
+func (s *Service) ImportHistoryDraft(ctx context.Context, issueID string, input onlinebulletins.HistoryDraftInput, actor string) (onlinebulletins.HistoryDraftResult, error) {
+	if uuid.Validate(issueID) != nil || !input.Valid() || strings.TrimSpace(actor) == "" {
+		return onlinebulletins.HistoryDraftResult{}, ErrInvalid
+	}
+	repository, ok := s.repository.(interface {
+		ImportHistoryDraft(context.Context, string, onlinebulletins.HistoryDraftInput, string, time.Time) (onlinebulletins.HistoryDraftResult, error)
+	})
+	if !ok {
+		return onlinebulletins.HistoryDraftResult{}, ErrNotFound
+	}
+	return repository.ImportHistoryDraft(ctx, issueID, input, actor, s.now().UTC())
+}

@@ -1613,3 +1613,26 @@ still empty returns the replacement job without another wake or audit event.
 After a draft exists, refresh the state instead. A second failure requires
 investigation. Never retry using the replacement ID. Worker lease and timeout
 handling are unchanged. A successful result still requires private review.
+
+### Private structured historical drafts
+
+For a reviewed general Traditional PDF below the current issue floor, use
+`POST /api/admin/bulletins/{issueId}/online/general/zh-Hant/history-imports`.
+A human editor needs bulletin write access. Start with an explicit dry run
+and the verified published PDF pins. Use If-Match "0" for an absent document
+or "1" and the original failed job ID for an untouched failed document.
+The source page dimensions, typed components and per-block provenance are
+bounded to 4 MiB. Each origin covers a nonempty contiguous range of complete
+sentences, indexed by Unicode code points. Keep source anchors, renderer
+data, approvals, automatic publication and notification fields out of the
+request. Image-dependent, incomplete or ambiguous material needs review
+outside this text-only importer.
+
+After reviewing the preview, submit the same inputs with dryRun false and
+the returned planHash. Reuse the exact request to reconcile a lost response.
+A matching replay returns the original immutable receipt. A new revision
+is private, awaits layout and still requires editorial review. No historical
+reader approval, conversion, notification or publication is created.
+The server pins the Traditional asset manifest matching the extractor.
+Apply migration 128 before enabling the gateway route. Roll back the route
+first and retain the additive receipt table and existing draft revisions.

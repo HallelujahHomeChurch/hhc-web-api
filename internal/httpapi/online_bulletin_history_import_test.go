@@ -1,0 +1,126 @@
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/HallelujahHomeChurch/hhc-web-api/internal/assetclient"
+	"github.com/HallelujahHomeChurch/hhc-web-api/internal/bulletins"
+	"github.com/HallelujahHomeChurch/hhc-web-api/internal/onlinebulletins"
+	"github.com/HallelujahHomeChurch/hhc-web-api/internal/onlinebulletins/historyfixture"
+)
+
+type historyImportRepository struct {
+	apiRepository
+	input  onlinebulletins.HistoryDraftInput
+	actor  string
+	replay bool
+}
+
+func (r *historyImportRepository) ImportHistoryDraft(_ context.Context, id string, input onlinebulletins.HistoryDraftInput, actor string, _ time.Time) (onlinebulletins.HistoryDraftResult, error) {
+	r.input, r.actor = input, actor
+	out := onlinebulletins.HistoryDraftResult{DryRun: input.DryRun, PlanHash: strings.Repeat("e", 64), Replay: r.replay}
+	if !out.DryRun {
+		out.DocumentID = id
+		out.LayoutJobID = "018f47d2-e5d1-4f3f-8f18-6c8e32621f75"
+		out.Revision, out.Version = 1, 2
+	}
+	return out, nil
+}
+
+func TestHistoryDraftImport(t *testing.T) {
+	src := onlinebulletins.HistoryExtractionSource{Number: 1500, Date: "2022-02-20", AssetID: strings.Repeat("b", 32), SHA: strings.Repeat("a", 64)}
+	input := historyfixture.Input(src, 5)
+	raw, err := json.Marshal(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview := string(raw)
+	input.DryRun = false
+	input.PlanHash = strings.Repeat("e", 64)
+	raw, err = json.Marshal(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	commit := string(raw)
+	failed := `"historyFailedJobId":"018f47d2-e5d1-4f3f-8f18-6c8e32621f77",`
+	for _, tc := range []struct {
+		name, body string
+		status     int
+	}{
+		{"preview", preview, 200}, {"commit", commit, 202}, {"replay", commit, 200},
+		{"failed", "{" + failed + preview[1:], 200},
+		{"failed wrong version", "{" + failed + preview[1:], 400},
+		{"query", preview, 400}, {"locale", preview, 404}, {"wrong version", preview, 400}, {"no match", preview, 428},
+		{"draft", preview, 409}, {"unscanned", preview, 404}, {"read only", preview, 403},
+		{"hash", strings.Replace(preview, src.SHA, strings.Repeat("d", 64), 1), 409},
+		{"asset", strings.Replace(preview, src.AssetID, strings.Repeat("f", 32), 1), 409},
+		{"missing mode", strings.Replace(commit, `"dryRun":false,`, "", 1), 400},
+		{"plan required", strings.Replace(preview, `"dryRun":true`, `"dryRun":false`, 1), 400},
+		{"null mode", strings.Replace(commit, `"dryRun":false`, `"dryRun":null`, 1), 400},
+		{"alias", strings.Replace(preview, "dryRun", "DryRun", 1), 400},
+		{"duplicate", `{"dryRun":false,` + preview[1:], 400},
+		{"nested duplicate", strings.Replace(preview, `"start":0`, `"start":1,"start":0`, 1), 400},
+		{"missing column", strings.Replace(preview, `,"column":0`, "", 1), 400},
+		{"publish", `{"autoPublish":true,` + preview[1:], 400},
+		{"notify", `{"notifySubscribers":true,` + preview[1:], 400},
+		{"trailing", preview + "{}", 400}, {"too large", preview + strings.Repeat(" ", 4<<20), 400},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			issue := bulletinIssue()
+			issue.ID, issue.Version, issue.IssueNumber, issue.IssueDate, issue.Status = "018f47d2-e5d1-4f3f-8f18-6c8e32621f73", 5, &src.Number, src.Date, "published"
+			issue.Versions = []bulletins.Version{{Series: "general", Locale: "zh-Hant", PDFAssetID: src.AssetID, Status: "published"}}
+			if tc.name == "draft" {
+				issue.Versions[0].Status = "draft"
+			}
+			repo := &historyImportRepository{apiRepository: apiRepository{issue: issue}, replay: tc.name == "replay"}
+			uploads := &apiUploads{completed: assetclient.Asset{ID: src.AssetID, OwnerID: issue.ID, OwnerService: "hhc-web-api", OwnerType: "bulletin_issue", Namespace: "cms.weekly.pdf", Purpose: "weekly_bulletin", Locale: "zh-Hant", Visibility: "private", UploadStatus: "completed", ScanStatus: "clean", ProcessingStatus: "not_required", DetectedMIMEType: "application/pdf", ChecksumSHA256: src.SHA}}
+			if tc.name == "unscanned" {
+				uploads.completed.ScanStatus = "pending"
+			}
+			handler := NewWithContent(bulletins.NewService(repo, time.Now), nil, nil, uploads, "api-gateway", "", true).WithAuditOutbox(&bulletinAuditOutbox{}, time.Now).Routes()
+			path := "/api/admin/bulletins/" + issue.ID + "/online/general/zh-Hant/history-imports"
+			if tc.name == "locale" {
+				path = strings.Replace(path, "zh-Hant", "zh-Hans", 1)
+			}
+			if tc.name == "query" {
+				path += "?autoPublish=true"
+			}
+			req := httptest.NewRequest("POST", path, strings.NewReader(tc.body))
+			if tc.name != "no match" {
+				req.Header.Set("If-Match", `"0"`)
+			}
+			if tc.name == "failed" || tc.name == "wrong version" {
+				req.Header.Set("If-Match", `"1"`)
+			}
+			scope := "cms:bulletins:write"
+			if tc.name == "read only" {
+				scope = "cms:bulletins:read"
+			}
+			trustedBulletinAudit(req, scope)
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, req)
+			if w.Code != tc.status {
+				t.Fatalf("got %v want %v: %s", w.Code, tc.status, w.Body.String())
+			}
+			if (repo.actor != "") != (tc.status < 300) {
+				t.Fatalf("unexpected repository dispatch")
+			}
+			if tc.status < 300 {
+				if repo.input.Source != src || repo.actor != req.Header.Get("X-HHC-User-ID") || repo.input.DryRun != (tc.body != commit) {
+					t.Fatal("invalid source, mode or editor")
+				}
+				if w.Header().Get("Cache-Control") != "private, no-store" || strings.Contains(w.Body.String(), "例文") {
+					t.Fatal("private response")
+				}
+				if tc.body == commit && w.Header().Get("ETag") != `"2"` {
+					t.Fatal("missing revision tag")
+				}
+			}
+		})
+	}
+}
