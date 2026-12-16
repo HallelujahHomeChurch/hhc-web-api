@@ -50,13 +50,21 @@ const simplifiedSourceReadySQL = `(
  AND l.canonical_metadata=jsonb_build_object('title',v.title,'subtitle',v.subtitle,'issueNumber',i.issue_number,'date',i.issue_date::text))))`
 
 func (r *Repository) queueOnlineBulletinConversionTx(ctx context.Context, tx *sql.Tx, issueID string, input onlinebulletins.QueueSimplifiedInput, actor string, now time.Time, publicationEventID string) (onlinebulletins.QueuedExtraction, error) {
+	return r.queueConversionFromSourceTx(ctx, tx, issueID, input, actor, now, publicationEventID, false)
+}
+
+func (r *Repository) queueConversionFromSourceTx(ctx context.Context, tx *sql.Tx, issueID string, input onlinebulletins.QueueSimplifiedInput, actor string, now time.Time, publicationEventID string, historical bool) (onlinebulletins.QueuedExtraction, error) {
 	var result onlinebulletins.QueuedExtraction
 	var err error
 	var canonicalVersion, sourceVersion, sourceRevision int64
 	var sourceID, sourceHash string
 	var sourceMetadata onlinebulletins.CanonicalMetadata
 	var confirmed bool
-	err = tx.QueryRowContext(ctx, simplifiedConversionSourceSQL, issueID, publicationEventID != "").Scan(&canonicalVersion, &sourceID, &sourceVersion, &sourceRevision, &sourceHash, &sourceMetadata.Title, &sourceMetadata.Subtitle, &sourceMetadata.IssueNumber, &sourceMetadata.Date, &confirmed)
+	sourceSQL := simplifiedConversionSourceSQL
+	if historical {
+		sourceSQL = historicalConversionSourceSQL
+	}
+	err = tx.QueryRowContext(ctx, sourceSQL, issueID, publicationEventID != "").Scan(&canonicalVersion, &sourceID, &sourceVersion, &sourceRevision, &sourceHash, &sourceMetadata.Title, &sourceMetadata.Subtitle, &sourceMetadata.IssueNumber, &sourceMetadata.Date, &confirmed)
 	if errors.Is(err, sql.ErrNoRows) {
 		return result, bulletins.ErrNotFound
 	}
@@ -77,6 +85,17 @@ func (r *Repository) queueOnlineBulletinConversionTx(ctx context.Context, tx *sq
 	sourceJSON, _ := json.Marshal(sourceMetadata)
 	assessmentRequired := false
 	if result.DocumentID != "" {
+		// History is a first conversion only. A normal queue request may replay,
+		// retry or supersede another job; none of those actions are implicit here.
+		if historical {
+			var occupied bool
+			if err = tx.QueryRowContext(ctx, historicalConversionOccupiedSQL, result.DocumentID).Scan(&occupied); err != nil {
+				return result, err
+			}
+			if occupied {
+				return result, bulletins.ErrConflict
+			}
+		}
 		err = tx.QueryRowContext(ctx, `SELECT id::text,status,attempts,last_error_code FROM hhc_web.online_bulletin_conversion_job WHERE document_id=$1 AND source_document_id=$2 AND source_revision=$3 AND source_content_hash=$4 AND converter_version=$5 AND source_metadata=$6::jsonb ORDER BY created_at DESC LIMIT 1 FOR UPDATE`, result.DocumentID, sourceID, sourceRevision, sourceHash, onlinebulletins.SimplifiedConverterVersion, sourceJSON).Scan(&result.Job.ID, &result.Job.Status, &result.Job.Attempts, &result.Job.ErrorCode)
 		if err == nil && publicationEventID != "" && result.Job.Status == "failed" {
 			input.Retry = true

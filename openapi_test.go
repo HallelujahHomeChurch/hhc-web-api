@@ -2065,6 +2065,7 @@ func expectedCatalogRoutes() []string {
 		GET /admin/bulletins/{}/online/{}/{}
 		POST /admin/bulletins/{}/online/{}/{}/extractions
 		POST /admin/bulletins/{}/online/{}/{}/history-imports
+		POST /admin/bulletins/{}/online/{}/{}/history-releases
 		POST /admin/bulletins/{}/online/{}/{}/conversions
 		PUT /admin/bulletins/{}/online/{}/{}/draft
 		GET /admin/bulletins/{}/online/{}/{}/comparison

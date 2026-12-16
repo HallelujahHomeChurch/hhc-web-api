@@ -49,6 +49,10 @@ func (r *Repository) PublishOnlineBulletin(ctx context.Context, issueID, series,
 }
 
 func (r *Repository) publishOnlineBulletinTx(ctx context.Context, tx *sql.Tx, issueID, series, locale string, input onlinebulletins.PublishInput, actor string, now time.Time, metadataOverride *onlinebulletins.CanonicalMetadata, deriveSimplified bool) (onlinebulletins.ConfirmedRevision, error) {
+	return r.publishScopedOnlineTx(ctx, tx, issueID, series, locale, input, actor, now, metadataOverride, deriveSimplified, false)
+}
+
+func (r *Repository) publishScopedOnlineTx(ctx context.Context, tx *sql.Tx, issueID, series, locale string, input onlinebulletins.PublishInput, actor string, now time.Time, metadataOverride *onlinebulletins.CanonicalMetadata, deriveSimplified, historical bool) (onlinebulletins.ConfirmedRevision, error) {
 	var result onlinebulletins.ConfirmedRevision
 	if err := r.validatePublishOnlineBulletinInput(ctx, input, actor, now); err != nil {
 		return result, err
@@ -65,7 +69,7 @@ func (r *Repository) publishOnlineBulletinTx(ctx context.Context, tx *sql.Tx, is
 	 FROM hhc_web.online_bulletin_document d JOIN hhc_web.bulletin_issue i ON i.id=d.issue_id
 	 JOIN hhc_web.bulletin_version v ON v.issue_id=i.id AND v.series=d.series AND v.locale=d.content_locale
 	 JOIN hhc_web.online_bulletin_revision r ON r.document_id=d.id AND r.revision=d.local_revision
-	 WHERE d.issue_id=$1 AND d.series=$2 AND d.content_locale=$3 AND i.issue_number>=1739 FOR UPDATE OF i,v,d`, issueID, series, locale).Scan(&result.DocumentID, &result.Version, &result.Revision, &published, &canonicalVersion, &canonical.Title, &canonical.Subtitle, &canonical.IssueNumber, &canonical.Date, &documentJSON, &issuesJSON, &proof, &contentHash, &renderer, &publishableSource, &automaticRelease)
+	 WHERE d.issue_id=$1 AND d.series=$2 AND d.content_locale=$3 AND ((NOT $4 AND i.issue_number>=1739) OR ($4 AND i.issue_number BETWEEN 1 AND 1738 AND d.series='general')) FOR UPDATE OF i,v,d`, issueID, series, locale, historical).Scan(&result.DocumentID, &result.Version, &result.Revision, &published, &canonicalVersion, &canonical.Title, &canonical.Subtitle, &canonical.IssueNumber, &canonical.Date, &documentJSON, &issuesJSON, &proof, &contentHash, &renderer, &publishableSource, &automaticRelease)
 	if errors.Is(err, sql.ErrNoRows) {
 		return result, bulletins.ErrNotFound
 	}
@@ -220,7 +224,7 @@ func (r *Repository) UnpublishOnlineBulletin(ctx context.Context, issueID, serie
 	var canonical int64
 	var published sql.NullInt64
 	var automatic bool
-	err = tx.QueryRowContext(ctx, `SELECT d.id::text,d.version,i.version,d.published_revision,v.auto_publish FROM hhc_web.online_bulletin_document d JOIN hhc_web.bulletin_issue i ON i.id=d.issue_id JOIN hhc_web.bulletin_version v ON v.issue_id=i.id AND v.series=d.series AND v.locale=d.content_locale WHERE d.issue_id=$1 AND d.series=$2 AND d.content_locale=$3 FOR UPDATE OF i,v,d`, issueID, series, locale).Scan(&result.DocumentID, &result.Version, &canonical, &published, &automatic)
+	err = tx.QueryRowContext(ctx, `SELECT d.id::text,d.version,i.version,d.published_revision,v.auto_publish FROM hhc_web.online_bulletin_document d JOIN hhc_web.bulletin_issue i ON i.id=d.issue_id JOIN hhc_web.bulletin_version v ON v.issue_id=i.id AND v.series=d.series AND v.locale=d.content_locale WHERE d.issue_id=$1 AND d.series=$2 AND d.content_locale=$3 AND NOT EXISTS(SELECT FROM hhc_web.bulletin_history_approval a WHERE a.document_id=d.id AND a.revoked_at IS NULL) FOR UPDATE OF i,v,d`, issueID, series, locale).Scan(&result.DocumentID, &result.Version, &canonical, &published, &automatic)
 	if errors.Is(err, sql.ErrNoRows) {
 		return result, bulletins.ErrNotFound
 	}

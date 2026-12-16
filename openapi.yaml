@@ -3433,6 +3433,45 @@ paths:
               schema: { $ref: '#/components/schemas/ErrorEnvelope' }
         '428': { $ref: '#/components/responses/Error' }
         '503': { $ref: '#/components/responses/Error' }
+  /admin/bulletins/{issueId}/online/{series}/{contentLocale}/history-releases:
+    post:
+      operationId: manageHistoricalBulletinRelease
+      summary: Preview or apply a historical conversion, paired release or withdrawal
+      description: General Traditional only, no query, maximum 16 KiB. Supply the current Traditional document version via If-Match. Preview with dryRun true and omit planHash, then repeat with dryRun false and the returned planHash. Conversion requires confirmed Traditional. Publication requires both confirmed and measured revisions. No PDF changes or notifications.
+      tags: [Admin]
+      x-hhc-visibility: admin
+      x-hhc-callers: [api-gateway]
+      x-hhc-cache: 'private, no-store'
+      security: [{ daprApiToken: [], daprCallerAppId: [], trustedUserId: [], trustedAuthProvider: [], trustedScopes: [] }]
+      servers: [{ url: https://admin.alive.org.tw/api }]
+      x-required-scopes: [cms:bulletins:write, cms:bulletins:publish]
+      parameters:
+        - { $ref: '#/components/parameters/IssueID' }
+        - { name: series, in: path, required: true, schema: { type: string, enum: [general] } }
+        - { name: contentLocale, in: path, required: true, schema: { type: string, enum: [zh-Hant] } }
+        - { name: If-Match, in: header, required: true, schema: { type: string, pattern: '^"[1-9][0-9]*"$' } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/OnlineBulletinHistoryReleaseInput' }
+      responses:
+        '200':
+          description: Validated plan or applied transition
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OnlineBulletinHistoryReleaseEnvelope' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/AdminUnauthorized' }
+        '403': { $ref: '#/components/responses/AdminForbidden' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409':
+          description: The source, plan or document state changed
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+        '428': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
   /admin/bulletins/{issueId}/online/{series}/{contentLocale}/history-imports:
     post:
       operationId: importOnlineBulletinHistoryDraft
@@ -14603,6 +14642,33 @@ components:
               start: { type: integer, minimum: 0 }
               end: { type: integer, minimum: 1 }
               column: { type: integer, enum: [0, 1, 2] }
+    OnlineBulletinHistoryReleaseInput:
+      type: object
+      additionalProperties: false
+      required: [action, canonicalVersion, targetVersion, sourceChecksum, dryRun]
+      properties:
+        action: { type: string, enum: [convert, publish, withdraw] }
+        canonicalVersion: { type: integer, format: int64, minimum: 1 }
+        targetVersion: { type: integer, format: int64, minimum: 0 }
+        sourceChecksum: { type: string, pattern: '^[0-9a-f]{64}$' }
+        dryRun: { type: boolean }
+        planHash: { type: string, pattern: '^[0-9a-f]{64}$' }
+    OnlineBulletinHistoryReleaseEnvelope:
+      type: object
+      required: [data, meta, error]
+      properties:
+        data:
+          type: object
+          additionalProperties: false
+          required: [action, dryRun, planHash, sourceRevision, targetRevision]
+          properties:
+            action: { type: string, enum: [convert, publish, withdraw] }
+            dryRun: { type: boolean }
+            planHash: { type: string, pattern: '^[0-9a-f]{64}$' }
+            sourceRevision: { type: integer, format: int64, minimum: 1 }
+            targetRevision: { type: integer, format: int64, minimum: 0 }
+        meta: { type: object, additionalProperties: true }
+        error: { type: 'null' }
     OnlineBulletinHistoryDraftEnvelope:
       type: object
       required: [data, meta, error]

@@ -124,3 +124,40 @@ func TestHistoryDraftImport(t *testing.T) {
 		})
 	}
 }
+
+func (r *historyImportRepository) HistoryRelease(_ context.Context, _ string, v int64, in onlinebulletins.HistoryReleaseInput, actor string, _ time.Time) (onlinebulletins.HistoryReleaseResult, error) {
+	if v != 3 || actor != bulletinAuditActor {
+		return onlinebulletins.HistoryReleaseResult{}, bulletins.ErrInvalid
+	}
+	return onlinebulletins.HistoryReleaseResult{Action: in.Action, DryRun: in.DryRun, PlanHash: strings.Repeat("a", 64), SourceRevision: 2, TargetRevision: 2}, nil
+}
+func TestHistoryReleaseBoundary(t *testing.T) {
+	const path = "/api/admin/bulletins/018f47d2-e5d1-4f3f-8f18-6c8e32621f73/online/general/zh-Hant/history-releases"
+	const scopes = "cms:bulletins:write cms:bulletins:publish"
+	body := `{"canonicalVersion":5,"targetVersion":3,"action":"withdraw","dryRun":true,"sourceChecksum":"` + strings.Repeat("a", 64) + `"}`
+	handler := NewWithContent(bulletins.NewService(&historyImportRepository{}, time.Now), nil, nil, nil, "api-gateway", "", true).WithAuditOutbox(&bulletinAuditOutbox{}, time.Now).Routes()
+	for _, tc := range []struct {
+		path, scope, body string
+		status            int
+	}{
+		{path, scopes, body, 200},
+		{path, "cms:bulletins:write", body, 403},
+		{path, "cms:bulletins:publish", body, 403},
+		{path + "?notify=true", scopes, body, 400},
+		{strings.Replace(path, "zh-Hant", "zh-Hans", 1), scopes, body, 404},
+		{path, scopes, strings.Replace(body, "true", "false", 1), 400},
+		{path, scopes, body + "{}", 400},
+		{path, scopes, `{"action":"convert",` + body[1:], 400},
+		{path, scopes, strings.Replace(body, "true", "null", 1), 400},
+		{path, scopes, strings.Repeat(" ", 16384) + body, 400},
+	} {
+		req := httptest.NewRequest("POST", tc.path, strings.NewReader(tc.body))
+		req.Header.Set("If-Match", `"3"`)
+		trustedBulletinAudit(req, tc.scope)
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		if w.Code != tc.status {
+			t.Errorf("response %d, want %d", w.Code, tc.status)
+		}
+	}
+}

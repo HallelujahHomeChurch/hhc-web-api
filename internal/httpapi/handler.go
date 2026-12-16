@@ -186,6 +186,7 @@ func (h *Handler) RoutesWithMiddleware(wrap func(http.Handler) http.Handler) htt
 	admin.HandleFunc("GET /api/admin/bulletins/{issueID}/online/{series}/{contentLocale}", requireScope("cms:bulletins:read", h.adminAuditProvenance(h.adminOnlineState)))
 	admin.HandleFunc("POST /api/admin/bulletins/{issueID}/online/{series}/{contentLocale}/extractions", requireScope("cms:bulletins:write", h.adminAuditProvenance(h.adminOnlineExtract)))
 	admin.HandleFunc("POST /api/admin/bulletins/{issueID}/online/{series}/{contentLocale}/history-imports", requireScope("cms:bulletins:write", h.adminAuditProvenance(h.adminOnlineHistoryImport)))
+	admin.HandleFunc("POST /api/admin/bulletins/{issueID}/online/{series}/{contentLocale}/history-releases", requireScopes([]string{"cms:bulletins:write", "cms:bulletins:publish"}, h.adminAuditProvenance(h.adminOnlineHistoryRelease)))
 	admin.HandleFunc("POST /api/admin/bulletins/{issueID}/online/{series}/{contentLocale}/conversions", requireScope("cms:bulletins:write", h.adminAuditProvenance(h.adminOnlineConvert)))
 	admin.HandleFunc("PUT /api/admin/bulletins/{issueID}/online/{series}/{contentLocale}/draft", requireScope("cms:bulletins:write", h.adminAuditProvenance(h.adminOnlineSave)))
 	admin.HandleFunc("GET /api/admin/bulletins/{issueID}/online/{series}/{contentLocale}/comparison", requireScope("cms:bulletins:read", h.adminAuditProvenance(h.adminOnlineComparison)))
