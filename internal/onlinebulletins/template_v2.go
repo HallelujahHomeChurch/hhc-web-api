@@ -22,8 +22,15 @@ func LoadBundledTemplateAssets(path, expectedHash string) ([]Asset, error) {
 	}
 	defer file.Close()
 	raw, err := io.ReadAll(io.LimitReader(file, (64<<10)+1))
+	if err != nil {
+		return nil, ErrTemplateAssets
+	}
+	return decodeBundledTemplateAssets(raw, expectedHash)
+}
+
+func decodeBundledTemplateAssets(raw []byte, expectedHash string) ([]Asset, error) {
 	digest := sha256.Sum256(raw)
-	if err != nil || len(raw) > 64<<10 || hex.EncodeToString(digest[:]) != expectedHash {
+	if len(raw) > 64<<10 || hex.EncodeToString(digest[:]) != expectedHash {
 		return nil, ErrTemplateAssets
 	}
 	var entries []templateAssetEntry
