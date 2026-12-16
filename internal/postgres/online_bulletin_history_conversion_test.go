@@ -19,6 +19,11 @@ import (
 
 func seedHistoricalConversion(t *testing.T, existingHans bool) (*Repository, string, time.Time) {
 	t.Helper()
+	return seedHistoryLayout(t, existingHans, true, false)
+}
+
+func seedHistoryLayout(t *testing.T, existingHans, confirm, retryLayout bool) (*Repository, string, time.Time) {
+	t.Helper()
 	db := accessDB(t)
 	ctx := bulletinAuditContext()
 	repo := New(db).WithAudit(NewAuditOutbox(db)).WithAutomaticBulletinExtraction(true).WithLLMBulletinExtraction(true).WithExplicitOnlinePublication(true)
@@ -40,6 +45,7 @@ func seedHistoricalConversion(t *testing.T, existingHans bool) (*Repository, str
 			`DELETE FROM hhc_web.online_bulletin_publication WHERE document_id IN (SELECT id FROM hhc_web.online_bulletin_document WHERE issue_id=$1)`,
 			`DELETE FROM hhc_web.online_bulletin_conversion_job WHERE issue_id=$1`,
 			`DELETE FROM hhc_web.online_bulletin_confirmation WHERE document_id IN (SELECT id FROM hhc_web.online_bulletin_document WHERE issue_id=$1)`,
+			`DELETE FROM hhc_web.bulletin_history_evidence WHERE document_id IN (SELECT id FROM hhc_web.online_bulletin_document WHERE issue_id=$1)`,
 			`DELETE FROM hhc_web.bulletin_history_import WHERE document_id IN (SELECT id FROM hhc_web.online_bulletin_document WHERE issue_id=$1)`,
 			`DELETE FROM hhc_web.online_bulletin_layout_job WHERE document_id IN (SELECT id FROM hhc_web.online_bulletin_document WHERE issue_id=$1)`,
 			`DELETE FROM hhc_web.online_bulletin_extraction_job WHERE issue_id=$1`,
@@ -86,12 +92,30 @@ func seedHistoricalConversion(t *testing.T, existingHans bool) (*Repository, str
 	if layout == nil || layout.Document.IssueID != id {
 		t.Fatal("missing historical layout")
 	}
+	if retryLayout {
+		check(repo.FailOnlineBulletinLayout(ctx, *layout, "layout_timeout", []onlinebulletins.ReviewIssue{{Code: "layout_validation_failed", Blocking: true}}, now, 1))
+		state, err := repo.OnlineBulletinState(ctx, id, "general", "zh-Hant")
+		check(err)
+		if state.Extraction != nil || state.Layout.Status != "failed" || state.Version != 2 || state.Local.Revision != 1 {
+			t.Fatal("unrecognized first layout failure")
+		}
+		restored, err := repo.RestoreOnlineBulletin(ctx, id, "general", "zh-Hant", onlinebulletins.RestoreInput{OnlineVersion: state.Version, CanonicalVersion: state.CanonicalVersion, Revision: state.Local.Revision}, actor, now)
+		check(err)
+		layout, err = repo.ClaimOnlineBulletinLayout(ctx, now, time.Minute, 3)
+		check(err)
+		if layout == nil || layout.ID != restored.LayoutJobID || layout.Revision != 2 {
+			t.Fatal("missing restored layout")
+		}
+	}
 	proofLayout := historicalMeasuredLayout(t, *layout)
 	check(repo.CompleteOnlineBulletinLayout(ctx, *layout, proofLayout, now))
 	state, err := repo.OnlineBulletinState(ctx, id, "general", "zh-Hant")
 	check(err)
 	if state.Local == nil {
 		t.Fatal("missing measured original")
+	}
+	if !confirm {
+		return repo, id, now
 	}
 	_, err = repo.ConfirmOnlineBulletin(ctx, id, "general", "zh-Hant", onlinebulletins.ConfirmInput{CanonicalVersion: state.CanonicalVersion, OnlineVersion: state.Version, Revision: state.Local.Revision, LayoutValidationHash: proofLayout.LayoutValidationHash, PageCount: len(state.Local.Document.Pages), AcceptedIssues: []onlinebulletins.ReviewIssue{}}, actor, now)
 	check(err)

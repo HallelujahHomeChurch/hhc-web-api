@@ -1641,9 +1641,9 @@ first and retain the additive receipt table and existing draft revisions.
 
 Use the admin POST route `/api/admin/bulletins/{issueId}/online/general/zh-Hant/history-releases`
 for issues 1–1738. The caller needs both bulletin write and publish scopes and
-user audit provenance. Confirm the reviewed Traditional layout first. Request
+user audit provenance. Review the Traditional layout first. Request
 `convert`, wait for the derived Simplified layout and review it independently.
-Refresh both document versions and the issue version after conversion. Confirm
+Refresh both document versions and the issue version after conversion. Review
 the Simplified layout before requesting `publish`.
 
 Every action requires a preview with `dryRun: true` and the quoted Traditional
@@ -1652,3 +1652,18 @@ hash and `dryRun: false`. Read back both member editions before counting success
 Use `withdraw` with the approved source checksum to remove both editions.
 After an ambiguous response, read back state before taking further action.
 PDF publication and notifications are outside this operation.
+
+
+#### Delegated historical review
+
+When an editor authorizes automated verification, use the historical
+`review` action for each locale. Bind the external evidence digest to the
+source PDF checksum, revision, content hash, measured layout hash and page
+count. Keep the supporting records private. The evidence must account for
+source coverage, approved back-cover excerpts and language-specific checks.
+Recheck the actual worker result after conversion. Keep unresolved issues
+private. This action does not mark the operator as having read the document
+or set the ordinary human confirmation flag.
+
+Use separate preview and commit requests for each review. Refresh the
+versions afterwards. Review records alone never publish an edition.

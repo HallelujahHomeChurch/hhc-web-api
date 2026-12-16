@@ -254,6 +254,9 @@ func (h *Handler) adminOnlineHistoryRelease(w http.ResponseWriter, r *http.Reque
 		}
 
 		for _, locale := range []string{"zh-Hant", "zh-Hans"} {
+			if input.Review != nil && input.Review.Locale != locale {
+				continue
+			}
 			if locale == "zh-Hans" && input.Action == "convert" {
 				break
 			}
@@ -262,9 +265,19 @@ func (h *Handler) adminOnlineHistoryRelease(w http.ResponseWriter, r *http.Reque
 				h.onlineWriteError(w, r, err)
 				return
 			}
-			if state.Local == nil || !state.Confirmed || state.CanonicalVersion != input.CanonicalVersion || (locale == "zh-Hant" && state.Version != expected) || (locale == "zh-Hans" && state.Version != input.TargetVersion) {
+			if state.Local == nil || state.CanonicalVersion != input.CanonicalVersion || (locale == "zh-Hant" && state.Version != expected) || (locale == "zh-Hans" && state.Version != input.TargetVersion) {
 				h.onlineWriteError(w, r, bulletins.ErrPrecondition)
 				return
+			}
+			// The repository checks the immutable human or delegated evidence under lock.
+			if proof := input.Review; proof != nil {
+				local := state.Local
+				if state.Confirmed || state.IncomingRevision != nil || state.PublishedRevision != nil || state.MetadataSyncPending || len(local.ReviewIssues) > 0 ||
+					local.Revision != proof.Revision || len(local.Document.Pages) != proof.PageCount || local.Document.LayoutManifest.ContentHash != proof.ContentHash ||
+					local.Document.LayoutManifest.LayoutValidationHash != proof.LayoutValidationHash {
+					handleError(w, bulletins.ErrConflict)
+					return
+				}
 			}
 			if err := h.hydrateBulletinIllustrations(r.Context(), id, state.Local.Document.Components, nil); err != nil {
 				handleError(w, err)

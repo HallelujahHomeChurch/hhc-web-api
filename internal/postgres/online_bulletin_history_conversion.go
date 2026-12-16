@@ -17,9 +17,10 @@ const historicalConversionSourceSQL = `WITH original AS (
 )
  SELECT i.version,d.id::text,d.version,r.revision,r.content_hash,
  v.title,v.subtitle,i.issue_number,i.issue_date::text,
- EXISTS(SELECT FROM hhc_web.online_bulletin_confirmation cf WHERE cf.document_id=d.id
+ (EXISTS(SELECT FROM hhc_web.online_bulletin_confirmation cf WHERE cf.document_id=d.id
  AND cf.revision=d.local_revision AND cf.layout_validation_hash=r.layout_validation_hash
  AND cf.canonical_metadata=jsonb_build_object('title',v.title,'subtitle',v.subtitle,'issueNumber',i.issue_number,'date',i.issue_date::text))
+ OR EXISTS(SELECT 1` + historyEvidenceSQL + `)) AS approved
  FROM original o JOIN hhc_web.bulletin_issue i ON i.id=o.id
  JOIN hhc_web.bulletin_version v ON v.issue_id=i.id AND v.series='general' AND v.locale='zh-Hant'
  JOIN hhc_web.online_bulletin_document d ON d.issue_id=i.id AND d.series=v.series AND d.content_locale=v.locale

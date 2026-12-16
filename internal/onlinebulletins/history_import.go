@@ -85,6 +85,16 @@ func BuildHistoryDraft(issueID string, in HistoryDraftInput, canonical Canonical
 	if _, err = ValidateDocument(d); err != nil {
 		return Document{}, "", err
 	}
+	digest, err := HistoryImportChecksum(in, canonical, d)
+	if err != nil {
+		return fail()
+	}
+	return d, digest, nil
+}
+
+// HistoryImportChecksum is also used to verify the stored immutable draft
+// and source ranges without rebuilding it with newer presentation defaults.
+func HistoryImportChecksum(in HistoryDraftInput, canonical CanonicalMetadata, d Document) (string, error) {
 	plan, err := json.Marshal(struct {
 		Version   int64
 		Source    HistoryExtractionSource
@@ -94,10 +104,10 @@ func BuildHistoryDraft(issueID string, in HistoryDraftInput, canonical Canonical
 		Locations []HistoryOrigin
 	}{in.CanonicalVersion, in.Source, in.FailedJobID, canonical, d, in.Provenance})
 	if err != nil {
-		return fail()
+		return "", err
 	}
 	hash := sha256.Sum256(plan)
-	return d, hex.EncodeToString(hash[:]), nil
+	return hex.EncodeToString(hash[:]), nil
 }
 
 // Only source ranges enter the import boundary. The server owns all slots,

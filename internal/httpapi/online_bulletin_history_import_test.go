@@ -161,3 +161,57 @@ func TestHistoryReleaseBoundary(t *testing.T) {
 		}
 	}
 }
+
+type delegatedReviewRepo struct {
+	historyImportRepository
+	state onlinebulletins.AdminState
+}
+
+func (d *delegatedReviewRepo) OnlineBulletinState(_ context.Context, id, series, locale string) (onlinebulletins.AdminState, error) {
+	if locale != d.state.ContentLocale {
+		return onlinebulletins.AdminState{}, bulletins.ErrNotFound
+	}
+	return d.state, nil
+}
+func TestDelegatedHistoryReview(t *testing.T) {
+	const id = "018f47d2-e5d1-4f3f-8f18-6c8e32621f73"
+	number := 1500
+	issue := bulletinIssue()
+	issue.ID, issue.Version, issue.IssueNumber, issue.Status = id, 5, &number, "published"
+	assetID, sha := strings.Repeat("b", 32), strings.Repeat("a", 64)
+	issue.Versions = []bulletins.Version{{Series: "general", Locale: "zh-Hant", Status: "published", PDFAssetID: assetID}}
+	uploads := &apiUploads{completed: assetclient.Asset{ID: assetID, OwnerID: id, OwnerService: "hhc-web-api", OwnerType: "bulletin_issue", Namespace: "cms.weekly.pdf", Purpose: "weekly_bulletin", Locale: "zh-Hant", Visibility: "private", UploadStatus: "completed", ScanStatus: "clean", ProcessingStatus: "not_required", DetectedMIMEType: "application/pdf", ChecksumSHA256: sha}}
+	for _, locale := range []string{"zh-Hant", "zh-Hans"} {
+		proof := &onlinebulletins.HistoryReview{Locale: locale, Revision: 2, ContentHash: strings.Repeat("c", 64), LayoutValidationHash: strings.Repeat("d", 64), PageCount: 12, ReviewDigest: strings.Repeat("e", 64)}
+		in := onlinebulletins.HistoryReleaseInput{Action: "review", CanonicalVersion: 5, DryRun: true, SourceChecksum: sha, Review: proof}
+		if locale == "zh-Hans" {
+			in.TargetVersion = 3
+		}
+		doc := onlinebulletins.Document{Pages: make([]onlinebulletins.Page, 12), LayoutManifest: onlinebulletins.LayoutManifest{ContentHash: proof.ContentHash, LayoutValidationHash: proof.LayoutValidationHash}}
+		repo := &delegatedReviewRepo{historyImportRepository: historyImportRepository{apiRepository: apiRepository{issue: issue}}, state: onlinebulletins.AdminState{IssueID: id, ContentLocale: locale, CanonicalVersion: 5, Version: 3, Local: &onlinebulletins.AdminRevision{Document: doc, Revision: 2}}}
+		h := NewWithContent(bulletins.NewService(repo, time.Now), nil, nil, uploads, "api-gateway", "", true).WithAuditOutbox(&bulletinAuditOutbox{}, time.Now).Routes()
+		send := func(body string, status int) {
+			t.Helper()
+			req := httptest.NewRequest("POST", "/api/admin/bulletins/"+id+"/online/general/zh-Hant/history-releases", strings.NewReader(body))
+			req.Header.Set("If-Match", `"3"`)
+			trustedBulletinAudit(req, "cms:bulletins:write cms:bulletins:publish")
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, req)
+			if w.Code != status {
+				t.Errorf("%s response %d, want %d", locale, w.Code, status)
+			}
+		}
+		raw, _ := json.Marshal(in)
+		body := string(raw)
+		send(body, 200)
+		send(strings.Replace(body, proof.ContentHash, sha, 1), 409)
+		send(strings.Replace(body, proof.ReviewDigest, "missing", 1), 400)
+		send(strings.Replace(body, `"pageCount":12`, `"pageCount":12,"pageCount":12`, 1), 400)
+		send(strings.Replace(body, `"action":"review"`, `"action":"convert"`, 1), 400)
+		repo.state.Local.ReviewIssues = []onlinebulletins.ReviewIssue{{Code: "review"}}
+		send(body, 409)
+		in.Review = nil
+		raw, _ = json.Marshal(in)
+		send(string(raw), 400)
+	}
+}
