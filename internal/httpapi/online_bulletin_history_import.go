@@ -191,3 +191,91 @@ func historyShape(dec *json.Decoder, t reflect.Type) bool {
 		return !compound
 	}
 }
+
+func (h *Handler) adminOnlineHistoryRelease(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
+	id := r.PathValue("issueID")
+	if r.PathValue("series") != "general" || r.PathValue("contentLocale") != "zh-Hant" {
+		handleError(w, bulletins.ErrNotFound)
+		return
+	}
+	if uuid.Validate(id) != nil || r.URL.RawQuery != "" || r.URL.ForceQuery {
+		handleError(w, bulletins.ErrInvalid)
+		return
+	}
+	expected, ok := onlineIfMatch(w, r)
+	if !ok {
+		return
+	}
+	var input onlinebulletins.HistoryReleaseInput
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 16<<10))
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if err != nil || expected < 1 || !utf8.Valid(raw) || !historyShape(dec, reflect.TypeOf(input)) || json.Unmarshal(raw, &input) != nil || !input.Valid() {
+		handleError(w, bulletins.ErrInvalid)
+		return
+	}
+	if input.Action != "withdraw" {
+		issue, err := h.service.GetIssue(r.Context(), id)
+		if err != nil {
+			handleError(w, err)
+			return
+		}
+		if issue.Version != input.CanonicalVersion {
+			h.onlineWriteError(w, r, bulletins.ErrPrecondition)
+			return
+		}
+		var assetID string
+		for _, edition := range issue.Versions {
+			if edition.Series == "general" && edition.Locale == "zh-Hant" && edition.Status == "published" {
+				assetID = edition.PDFAssetID
+				break
+			}
+		}
+		if assetID == "" {
+			handleError(w, bulletins.ErrConflict)
+			return
+		}
+		if h.uploads == nil {
+			handleError(w, assetclient.ErrUnavailable)
+			return
+		}
+		asset, err := h.uploads.Get(r.Context(), assetID)
+		if errors.Is(err, assetclient.ErrUnavailable) {
+			handleError(w, err)
+			return
+		}
+		if err != nil || !validOnlineSource(asset, issue.ID, assetID) {
+			handleError(w, bulletins.ErrNotFound)
+			return
+		}
+		if asset.ChecksumSHA256 != input.SourceChecksum {
+			handleError(w, bulletins.ErrConflict)
+			return
+		}
+
+		for _, locale := range []string{"zh-Hant", "zh-Hans"} {
+			if locale == "zh-Hans" && input.Action == "convert" {
+				break
+			}
+			state, err := h.service.OnlineState(r.Context(), id, "general", locale)
+			if err != nil {
+				h.onlineWriteError(w, r, err)
+				return
+			}
+			if state.Local == nil || !state.Confirmed || state.CanonicalVersion != input.CanonicalVersion || (locale == "zh-Hant" && state.Version != expected) || (locale == "zh-Hans" && state.Version != input.TargetVersion) {
+				h.onlineWriteError(w, r, bulletins.ErrPrecondition)
+				return
+			}
+			if err := h.hydrateBulletinIllustrations(r.Context(), id, state.Local.Document.Components, nil); err != nil {
+				handleError(w, err)
+				return
+			}
+		}
+	}
+	out, err := h.service.HistoryRelease(r.Context(), id, expected, input, actor(r))
+	if err != nil {
+		h.onlineWriteError(w, r, err)
+		return
+	}
+	writeData(w, http.StatusOK, out, nil)
+}

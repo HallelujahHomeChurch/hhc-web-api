@@ -1636,3 +1636,19 @@ reader approval, conversion, notification or publication is created.
 The server pins the Traditional asset manifest matching the extractor.
 Apply migration 128 before enabling the gateway route. Roll back the route
 first and retain the additive receipt table and existing draft revisions.
+
+### Reviewed historical reading editions
+
+Use the admin POST route `/api/admin/bulletins/{issueId}/online/general/zh-Hant/history-releases`
+for issues 1–1738. The caller needs both bulletin write and publish scopes and
+user audit provenance. Confirm the reviewed Traditional layout first. Request
+`convert`, wait for the derived Simplified layout and review it independently.
+Refresh both document versions and the issue version after conversion. Confirm
+the Simplified layout before requesting `publish`.
+
+Every action requires a preview with `dryRun: true` and the quoted Traditional
+version in If-Match. Check the returned revisions and resubmit with the plan
+hash and `dryRun: false`. Read back both member editions before counting success.
+Use `withdraw` with the approved source checksum to remove both editions.
+After an ambiguous response, read back state before taking further action.
+PDF publication and notifications are outside this operation.

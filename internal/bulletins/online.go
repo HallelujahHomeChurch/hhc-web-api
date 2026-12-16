@@ -237,3 +237,16 @@ func (s *Service) ImportHistoryDraft(ctx context.Context, issueID string, input 
 	}
 	return repository.ImportHistoryDraft(ctx, issueID, input, actor, s.now().UTC())
 }
+
+func (s *Service) HistoryRelease(ctx context.Context, issueID string, version int64, input onlinebulletins.HistoryReleaseInput, actor string) (onlinebulletins.HistoryReleaseResult, error) {
+	if uuid.Validate(issueID) != nil || version < 1 || !input.Valid() || strings.TrimSpace(actor) == "" {
+		return onlinebulletins.HistoryReleaseResult{}, ErrInvalid
+	}
+	repository, ok := s.repository.(interface {
+		HistoryRelease(context.Context, string, int64, onlinebulletins.HistoryReleaseInput, string, time.Time) (onlinebulletins.HistoryReleaseResult, error)
+	})
+	if !ok {
+		return onlinebulletins.HistoryReleaseResult{}, ErrNotFound
+	}
+	return repository.HistoryRelease(ctx, issueID, version, input, actor, s.now().UTC())
+}

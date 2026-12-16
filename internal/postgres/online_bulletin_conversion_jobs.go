@@ -97,8 +97,13 @@ func (r *Repository) CompleteOnlineBulletinConversion(ctx context.Context, job o
 	var sourceMetadata, targetMetadata onlinebulletins.CanonicalMetadata
 	var sourceID, sourceHash string
 	var sourceConfirmed bool
-	err = tx.QueryRowContext(ctx, simplifiedConversionSourceSQL, job.IssueID, job.PublicationEventID != "").Scan(&canonicalVersion, &sourceID, &sourceVersion, &sourceRevision, &sourceHash, &sourceMetadata.Title, &sourceMetadata.Subtitle, &sourceMetadata.IssueNumber, &sourceMetadata.Date, &sourceConfirmed)
-	if errors.Is(err, sql.ErrNoRows) && job.PublicationEventID != "" {
+	sourceSQL := simplifiedConversionSourceSQL
+	historical := job.PublicationEventID == "" && job.SourceMetadata.IssueNumber > 0 && job.SourceMetadata.IssueNumber < 1739
+	if historical {
+		sourceSQL = historicalConversionSourceSQL
+	}
+	err = tx.QueryRowContext(ctx, sourceSQL, job.IssueID, job.PublicationEventID != "").Scan(&canonicalVersion, &sourceID, &sourceVersion, &sourceRevision, &sourceHash, &sourceMetadata.Title, &sourceMetadata.Subtitle, &sourceMetadata.IssueNumber, &sourceMetadata.Date, &sourceConfirmed)
+	if errors.Is(err, sql.ErrNoRows) && (historical || job.PublicationEventID != "") {
 		return onlinebulletins.ErrConversionStale
 	}
 	if err != nil {
