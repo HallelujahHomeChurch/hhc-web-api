@@ -76,7 +76,16 @@ func (r *Repository) HistoryRelease(ctx context.Context, id string, version int6
 	if in.Action != "withdraw" && (checksum != in.SourceChecksum || a.Checksum != checksum || a.Proof == "" || a.Pending || a.Status != "ready" || a.Published != 0 || b.Published != 0 || b.Pending) {
 		return out, bulletins.ErrConflict
 	}
-	raw, err := json.Marshal([]any{"history-release-1", id, number, canonical, actor, in.Action, in.SourceChecksum, asset, a, b, onlinebulletins.SimplifiedConverterVersion})
+	parts := []any{"history-release-1", id, number, canonical, actor, in.Action, in.SourceChecksum, asset, a, b, onlinebulletins.SimplifiedConverterVersion}
+	var binding historyReviewBinding
+	if in.Action == "review" {
+		binding, err = r.checkHistoryReview(ctx, tx, a, b, in, id, asset)
+		if err != nil {
+			return out, err
+		}
+		parts = append(parts, in.Review, binding)
+	}
+	raw, err := json.Marshal(parts)
 	if err != nil {
 		return out, err
 	}
@@ -85,6 +94,8 @@ func (r *Repository) HistoryRelease(ctx context.Context, id string, version int6
 		return out, bulletins.ErrPrecondition
 	}
 	switch in.Action {
+	case "review":
+		err = r.saveHistoryReview(ctx, tx, a, b, in, binding, asset, out.PlanHash, actor, prov.RequestID, now)
 	case "convert":
 		if b.Revision != 0 {
 			return out, bulletins.ErrConflict

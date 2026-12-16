@@ -103,6 +103,17 @@ func (r *Repository) publishScopedOnlineTx(ctx context.Context, tx *sql.Tx, issu
 	err = tx.QueryRowContext(ctx, `SELECT c.accepted_issues,j.measurement_json FROM hhc_web.online_bulletin_confirmation c
 	 JOIN hhc_web.online_bulletin_layout_job j ON j.document_id=c.document_id AND j.result_revision=c.revision AND j.status='ready' AND j.canonical_metadata=c.canonical_metadata AND j.measurement_json->>'layoutValidationHash'=c.layout_validation_hash
 	 WHERE c.document_id=$1 AND c.revision=$2 AND c.canonical_metadata=$3::jsonb AND c.layout_validation_hash=$4 AND c.page_count=$5 AND j.renderer_artifact_sha256=$6`, result.DocumentID, result.Revision, canonicalJSON, proof, len(document.Pages), renderer).Scan(&acceptedJSON, &measurement)
+	if historical && errors.Is(err, sql.ErrNoRows) {
+		// Only the paired historical entry point can use delegated evidence.
+		// It never accepts findings; both paths still verify the saved layout below.
+		err = tx.QueryRowContext(ctx, `SELECT '[]'::jsonb,proof.measurement_json
+   FROM hhc_web.online_bulletin_document d
+   JOIN hhc_web.bulletin_issue i ON i.id=d.issue_id
+   JOIN hhc_web.bulletin_version v ON v.issue_id=i.id AND v.series=d.series AND v.locale=d.content_locale
+   JOIN hhc_web.online_bulletin_revision r ON r.document_id=d.id AND r.revision=d.local_revision
+   JOIN LATERAL (SELECT j.measurement_json`+historyEvidenceSQL+`) proof ON true
+   WHERE d.id=$1 AND d.local_revision=$2`, result.DocumentID, result.Revision).Scan(&acceptedJSON, &measurement)
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return result, bulletins.ErrConflict
 	}

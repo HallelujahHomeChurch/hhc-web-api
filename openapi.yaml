@@ -3436,8 +3436,8 @@ paths:
   /admin/bulletins/{issueId}/online/{series}/{contentLocale}/history-releases:
     post:
       operationId: manageHistoricalBulletinRelease
-      summary: Preview or apply a historical conversion, paired release or withdrawal
-      description: General Traditional only, no query, maximum 16 KiB. Supply the current Traditional document version via If-Match. Preview with dryRun true and omit planHash, then repeat with dryRun false and the returned planHash. Conversion requires confirmed Traditional. Publication requires both confirmed and measured revisions. No PDF changes or notifications.
+      summary: Preview or apply delegated historical review, conversion, paired release or withdrawal
+      description: General Traditional only, no query, maximum 16 KiB. Supply the current Traditional document version via If-Match. Preview with dryRun true and omit planHash, then repeat with dryRun false and the returned planHash. Only review accepts and requires a review object. Delegated review records an evidence digest separately from personal confirmation. Conversion requires reviewed Traditional. Publication requires two reviewed and measured revisions. No PDF changes or notifications.
       tags: [Admin]
       x-hhc-visibility: admin
       x-hhc-callers: [api-gateway]
@@ -14647,12 +14647,46 @@ components:
       additionalProperties: false
       required: [action, canonicalVersion, targetVersion, sourceChecksum, dryRun]
       properties:
-        action: { type: string, enum: [convert, publish, withdraw] }
+        action: { type: string, enum: [review, convert, publish, withdraw] }
         canonicalVersion: { type: integer, format: int64, minimum: 1 }
         targetVersion: { type: integer, format: int64, minimum: 0 }
         sourceChecksum: { type: string, pattern: '^[0-9a-f]{64}$' }
         dryRun: { type: boolean }
         planHash: { type: string, pattern: '^[0-9a-f]{64}$' }
+        review:
+          type: object
+          additionalProperties: false
+          required: [locale, revision, contentHash, layoutValidationHash, pageCount, reviewDigest]
+          properties:
+            locale: { type: string, enum: [zh-Hant, zh-Hans] }
+            revision: { type: integer, format: int64, minimum: 1 }
+            contentHash: { type: string, pattern: '^[0-9a-f]{64}$' }
+            layoutValidationHash: { type: string, pattern: '^[0-9a-f]{64}$' }
+            pageCount: { type: integer, minimum: 1, maximum: 80 }
+            reviewDigest: { type: string, pattern: '^[0-9a-f]{64}$' }
+      oneOf:
+        - properties:
+            action: { enum: [review] }
+          required: [review]
+        - properties:
+            action: { enum: [convert, publish, withdraw] }
+          not: { required: [review] }
+      allOf:
+        - if:
+            properties: { dryRun: { const: false } }
+          then: { required: [planHash] }
+          else: { not: { required: [planHash] } }
+        - if:
+            required: [review]
+            properties:
+              review:
+                properties: { locale: { const: zh-Hans } }
+          then:
+            properties: { targetVersion: { minimum: 1 } }
+        - if:
+            properties: { action: { enum: [publish, withdraw] } }
+          then:
+            properties: { targetVersion: { minimum: 1 } }
     OnlineBulletinHistoryReleaseEnvelope:
       type: object
       required: [data, meta, error]
@@ -14662,7 +14696,7 @@ components:
           additionalProperties: false
           required: [action, dryRun, planHash, sourceRevision, targetRevision]
           properties:
-            action: { type: string, enum: [convert, publish, withdraw] }
+            action: { type: string, enum: [review, convert, publish, withdraw] }
             dryRun: { type: boolean }
             planHash: { type: string, pattern: '^[0-9a-f]{64}$' }
             sourceRevision: { type: integer, format: int64, minimum: 1 }
