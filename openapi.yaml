@@ -4348,13 +4348,14 @@ paths:
         - $ref: '#/components/parameters/IssueID'
         - { name: assetId, in: path, required: true, schema: { type: string } }
         - $ref: '#/components/parameters/IfMatch'
-        - { name: Idempotency-Key, in: header, schema: { type: string, minLength: 1, maxLength: 128 }, description: Replays the same completed attachment without attaching another version. }
+        - { name: Idempotency-Key, in: header, schema: { type: string, minLength: 1, maxLength: 128 }, description: Required for preserveHistoricalReading. Replays the same completed attachment without attaching another version. Changing the preservation flag conflicts with the original command. }
       requestBody:
         required: true
         content:
           application/json:
             schema: { $ref: '#/components/schemas/CompleteBulletinUploadInput' }
       responses:
+        '400': { $ref: '#/components/responses/Error' }
         '401': { $ref: '#/components/responses/AdminUnauthorized' }
         '403': { $ref: '#/components/responses/AdminForbidden' }
         '200': { $ref: '#/components/responses/BulletinIssue' }
@@ -4475,6 +4476,7 @@ paths:
         - $ref: '#/components/parameters/IfMatch'
       requestBody: { $ref: '#/components/requestBodies/PublicationInput' }
       responses:
+        '400': { $ref: '#/components/responses/Error' }
         '401': { $ref: '#/components/responses/AdminUnauthorized' }
         '403': { $ref: '#/components/responses/AdminForbidden' }
         '202':
@@ -17136,7 +17138,25 @@ components:
       type: object
       additionalProperties: false
       required: [locale, title, subtitle, fileName, mimeType, sizeBytes, checksumSha256]
+      if:
+        properties:
+          preserveHistoricalReading: { const: true }
+        required: [preserveHistoricalReading]
+      then:
+        properties:
+          series: { const: general }
+          locale: { const: zh-Hans }
+          historySource: { not: {} }
+          notifySubscribers: { const: false }
+          autoPublish: { const: false }
+          fileName: { pattern: '^[1-9][0-9]*-zh-Hans[.]pdf$' }
+          checksumSha256: { pattern: '^[a-f0-9]{64}$' }
+        required: [series]
       properties:
+        preserveHistoricalReading:
+          type: boolean
+          default: false
+          description: Only for general zh-Hans issues 1–1738 with existing approved bilingual reading. Attach the first PDF to an empty Simplified placeholder. Requires Idempotency-Key, the exact current metadata, the issue number followed by -zh-Hans.pdf as the asset filename and a verified asset checksum. Complete and publish with the same preservation mode.
         historySource: { $ref: '#/components/schemas/BulletinHistorySource' }
         autoPublish: { type: boolean, default: false, description: General Traditional bulletin only; requires publisher capability. Process and publish only after source and layout verification. }
         notifySubscribers: { type: boolean, default: false, description: Requires autoPublish; retains existing notification deduplication. }
@@ -17322,7 +17342,24 @@ components:
       type: object
       additionalProperties: false
       required: [locale]
+      if:
+        properties:
+          preserveHistoricalReading: { const: true }
+        required: [preserveHistoricalReading]
+      then:
+        properties:
+          series: { const: general }
+          locale: { const: zh-Hans }
+          historySource: { not: {} }
+          notifySubscribers: { const: false }
+          onlinePublication: { not: {} }
+          onlineVersion: { not: {} }
+        required: [series]
       properties:
+        preserveHistoricalReading:
+          type: boolean
+          default: false
+          description: Only for general zh-Hans issues 1–1738 with existing approved bilingual reading. Publish only the matching PDF attached in preservation mode. Requires the existing approved bilingual online editions. Does not republish reading content or notify subscribers.
         series: { $ref: '#/components/schemas/BulletinSeries', default: general }
         locale: { $ref: '#/components/schemas/BulletinLocale' }
         historySource: { $ref: '#/components/schemas/BulletinHistorySource' }

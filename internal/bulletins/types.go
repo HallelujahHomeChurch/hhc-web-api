@@ -126,6 +126,9 @@ type UpdateIssueInput struct {
 	IssueDate   string `json:"issueDate"`
 }
 type PutVersionInput struct {
+	PreserveHistoricalReading bool   `json:"preserveHistoricalReading,omitempty"`
+	HistoryPDFSHA256          string `json:"-"`
+
 	AutoPublish       bool   `json:"autoPublish,omitempty"`
 	NotifySubscribers bool   `json:"notifySubscribers,omitempty"`
 	Series            string `json:"series,omitempty"`
@@ -149,12 +152,13 @@ type VerifiedHistoryPDF struct {
 }
 
 type PublishInput struct {
-	VerifiedHistory   *VerifiedHistoryPDF `json:"-"`
-	OnlinePublication string              `json:"onlinePublication,omitempty"`
-	OnlineVersion     *int64              `json:"onlineVersion,omitempty"`
-	Series            string              `json:"series,omitempty"`
-	Locale            string              `json:"locale"`
-	NotifySubscribers bool                `json:"notifySubscribers,omitempty"`
+	PreserveHistoricalReading bool                `json:"preserveHistoricalReading,omitempty"`
+	VerifiedHistory           *VerifiedHistoryPDF `json:"-"`
+	OnlinePublication         string              `json:"onlinePublication,omitempty"`
+	OnlineVersion             *int64              `json:"onlineVersion,omitempty"`
+	Series                    string              `json:"series,omitempty"`
+	Locale                    string              `json:"locale"`
+	NotifySubscribers         bool                `json:"notifySubscribers,omitempty"`
 }
 
 type UnpublishInput struct {
