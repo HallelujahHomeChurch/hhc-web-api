@@ -1,6 +1,10 @@
 package onlinebulletins_test
 
 import (
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"math"
 	"strings"
 	"testing"
 
@@ -60,5 +64,72 @@ func TestStructuredHistoryDraft(t *testing.T) {
 		if _, h, e := ob.BuildHistoryDraft(id, x, md); e != nil || h == plan {
 			t.Fatal("missing plan binding", e)
 		}
+	}
+}
+
+func TestHistoryExtractorDraftPins(t *testing.T) {
+	src := ob.HistoryExtractionSource{Number: 1500, Date: "2022-02-20", AssetID: strings.Repeat("c", 32), SHA: strings.Repeat("a", 64)}
+	in := historyfixture.Input(src, 5)
+	md := ob.CanonicalMetadata{Date: src.Date, IssueNumber: src.Number, Title: "Example"}
+	doc := ob.Document{}
+	checksum := func() string {
+		t.Helper()
+		hash, err := ob.HistoryImportChecksum(in, md, doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return hash
+	}
+	for expected, job := range []string{"", "018f47d2-e5d1-4f3f-8f18-6c8e32621f79"} {
+		in.FailedJobID = job
+		// Keep pre-existing previews and receipts bound to their original wire format.
+		legacy, err := json.Marshal(struct {
+			Version   int64
+			Source    ob.HistoryExtractionSource
+			FailedJob string
+			Metadata  ob.CanonicalMetadata
+			Draft     ob.Document
+			Locations []ob.HistoryOrigin
+		}{in.CanonicalVersion, src, job, md, doc, in.Provenance})
+		if err != nil || in.ExpectedVersion() != int64(expected) || checksum() != fmt.Sprintf("%x", sha256.Sum256(legacy)) {
+			t.Fatal("changed legacy import", err)
+		}
+	}
+	pin := ob.HistoryExtractorDraft{DocumentID: "018f47d2-e5d1-4f3f-8f18-6c8e32621f76", Version: 7, BaseRevision: 1, LocalRevision: 3,
+		ExtractionJobID: "018f47d2-e5d1-4f3f-8f18-6c8e32621f77", LayoutJobID: "018f47d2-e5d1-4f3f-8f18-6c8e32621f78"}
+	in.ExtractorDraft = &pin
+	if in.Valid() {
+		t.Fatal("mixed modes")
+	}
+	in.FailedJobID = ""
+	if !in.Valid() || in.ExpectedVersion() != pin.Version {
+		t.Fatal("invalid extractor mode")
+	}
+	hash := checksum()
+	in.DryRun, in.PlanHash = false, hash
+	if checksum() != hash {
+		t.Fatal("commit changed preview")
+	}
+	for name, change := range map[string]func(*ob.HistoryExtractorDraft){
+		"version":           func(p *ob.HistoryExtractorDraft) { p.Version = 1 },
+		"version overflow":  func(p *ob.HistoryExtractorDraft) { p.Version = math.MaxInt64 },
+		"revision overflow": func(p *ob.HistoryExtractorDraft) { p.LocalRevision = math.MaxInt64 },
+		"no local draft":    func(p *ob.HistoryExtractorDraft) { p.LocalRevision = 1 },
+		"no base":           func(p *ob.HistoryExtractorDraft) { p.BaseRevision = 0 },
+		"later base":        func(p *ob.HistoryExtractorDraft) { p.BaseRevision = 2 },
+		"document":          func(p *ob.HistoryExtractorDraft) { p.DocumentID = strings.ToUpper(p.DocumentID) },
+		"zero":              func(p *ob.HistoryExtractorDraft) { p.LayoutJobID = "00000000-0000-0000-0000-000000000000" },
+		"job":               func(p *ob.HistoryExtractorDraft) { p.ExtractionJobID = "missing" },
+		"same job":          func(p *ob.HistoryExtractorDraft) { p.LayoutJobID = p.ExtractionJobID },
+		"job is document":   func(p *ob.HistoryExtractorDraft) { p.ExtractionJobID = p.DocumentID },
+	} {
+		t.Run(name, func(t *testing.T) {
+			copyPin := pin
+			change(&copyPin)
+			in.ExtractorDraft = &copyPin
+			if in.Valid() || checksum() == hash {
+				t.Fatal("invalid or unbound extractor pin")
+			}
+		})
 	}
 }

@@ -29,6 +29,13 @@ func (r *historyImportRepository) ImportHistoryDraft(_ context.Context, id strin
 		out.LayoutJobID = "018f47d2-e5d1-4f3f-8f18-6c8e32621f75"
 		out.Revision, out.Version = 1, 2
 	}
+	if d := input.ExtractorDraft; d != nil {
+		out.DocumentID, out.Version, out.Revision = d.DocumentID, d.Version, d.LocalRevision
+		if !out.DryRun {
+			out.Version++
+			out.Revision++
+		}
+	}
 	return out, nil
 }
 
@@ -48,6 +55,8 @@ func TestHistoryDraftImport(t *testing.T) {
 	}
 	commit := string(raw)
 	failed := `"historyFailedJobId":"018f47d2-e5d1-4f3f-8f18-6c8e32621f77",`
+	extractor := `"historyExtractorDraft":{"documentId":"018f47d2-e5d1-4f3f-8f18-6c8e32621f76","version":7,"baseRevision":1,"localRevision":3,"extractionJobId":"018f47d2-e5d1-4f3f-8f18-6c8e32621f77","layoutJobId":"018f47d2-e5d1-4f3f-8f18-6c8e32621f78"},`
+	draftPreview, draftCommit := "{"+extractor+preview[1:], "{"+extractor+commit[1:]
 	for _, tc := range []struct {
 		name, body string
 		status     int
@@ -55,6 +64,14 @@ func TestHistoryDraftImport(t *testing.T) {
 		{"preview", preview, 200}, {"commit", commit, 202}, {"replay", commit, 200},
 		{"failed", "{" + failed + preview[1:], 200},
 		{"failed wrong version", "{" + failed + preview[1:], 400},
+		{"extractor preview", draftPreview, 200}, {"extractor commit", draftCommit, 202}, {"extractor replay", draftCommit, 200},
+		{"extractor mixed", "{" + failed + draftPreview[1:], 400},
+		{"extractor missing", strings.Replace(draftPreview, `"baseRevision":1,`, "", 1), 400},
+		{"extractor duplicate", strings.Replace(draftPreview, `"version":7`, `"version":7,"version":7`, 1), 400},
+		{"extractor unknown", strings.Replace(draftPreview, `"version":7`, `"version":7,"private":true`, 1), 400},
+		{"extractor invalid base", strings.Replace(draftPreview, `"baseRevision":1`, `"baseRevision":2`, 1), 400},
+		{"null extractor", `{"historyExtractorDraft":null,` + preview[1:], 400},
+		{"zero version", draftPreview, 400}, {"canonical version", draftCommit, 400},
 		{"query", preview, 400}, {"locale", preview, 404}, {"wrong version", preview, 400}, {"no match", preview, 428},
 		{"draft", preview, 409}, {"unscanned", preview, 404}, {"read only", preview, 403},
 		{"hash", strings.Replace(preview, src.SHA, strings.Repeat("d", 64), 1), 409},
@@ -77,7 +94,7 @@ func TestHistoryDraftImport(t *testing.T) {
 			if tc.name == "draft" {
 				issue.Versions[0].Status = "draft"
 			}
-			repo := &historyImportRepository{apiRepository: apiRepository{issue: issue}, replay: tc.name == "replay"}
+			repo := &historyImportRepository{apiRepository: apiRepository{issue: issue}, replay: strings.HasSuffix(tc.name, "replay")}
 			uploads := &apiUploads{completed: assetclient.Asset{ID: src.AssetID, OwnerID: issue.ID, OwnerService: "hhc-web-api", OwnerType: "bulletin_issue", Namespace: "cms.weekly.pdf", Purpose: "weekly_bulletin", Locale: "zh-Hant", Visibility: "private", UploadStatus: "completed", ScanStatus: "clean", ProcessingStatus: "not_required", DetectedMIMEType: "application/pdf", ChecksumSHA256: src.SHA}}
 			if tc.name == "unscanned" {
 				uploads.completed.ScanStatus = "pending"
@@ -97,6 +114,11 @@ func TestHistoryDraftImport(t *testing.T) {
 			if tc.name == "failed" || tc.name == "wrong version" {
 				req.Header.Set("If-Match", `"1"`)
 			}
+			if strings.HasPrefix(tc.name, "extractor ") {
+				req.Header.Set("If-Match", `"7"`)
+			} else if tc.name == "canonical version" {
+				req.Header.Set("If-Match", `"5"`)
+			}
 			scope := "cms:bulletins:write"
 			if tc.name == "read only" {
 				scope = "cms:bulletins:read"
@@ -111,11 +133,30 @@ func TestHistoryDraftImport(t *testing.T) {
 				t.Fatalf("unexpected repository dispatch")
 			}
 			if tc.status < 300 {
-				if repo.input.Source != src || repo.actor != req.Header.Get("X-HHC-User-ID") || repo.input.DryRun != (tc.body != commit) {
+				if repo.input.Source != src || repo.actor != req.Header.Get("X-HHC-User-ID") || repo.input.DryRun != (tc.body != commit && tc.body != draftCommit) {
 					t.Fatal("invalid source, mode or editor")
 				}
 				if w.Header().Get("Cache-Control") != "private, no-store" || strings.Contains(w.Body.String(), "例文") {
 					t.Fatal("private response")
+				}
+				if tc.body == draftPreview || tc.body == draftCommit {
+					var response struct {
+						Data onlinebulletins.HistoryDraftResult `json:"data"`
+					}
+					if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+						t.Fatal(err)
+					}
+					pin, got := repo.input.ExtractorDraft, response.Data
+					if pin == nil || got.DocumentID != pin.DocumentID || got.Replay != repo.replay || got.DryRun != repo.input.DryRun {
+						t.Fatal("wrong draft receipt")
+					}
+					if got.DryRun {
+						if got.Version != 7 || got.Revision != 3 || w.Header().Get("ETag") != `"7"` || got.LayoutJobID != "" {
+							t.Fatal("wrong preview")
+						}
+					} else if got.Version != 8 || got.Revision != 4 || w.Header().Get("ETag") != `"8"` || got.LayoutJobID == "" || got.LayoutJobID == pin.LayoutJobID {
+						t.Fatal("wrong revision")
+					}
 				}
 				if tc.body == commit && w.Header().Get("ETag") != `"2"` {
 					t.Fatal("missing revision tag")

@@ -13,12 +13,38 @@ import (
 	"github.com/google/uuid"
 )
 
+// HistoryExtractorDraft pins the untouched result of the first extraction.
+// The repository verifies all pins against the locked private document.
+type HistoryExtractorDraft struct {
+	DocumentID      string `json:"documentId"`
+	Version         int64  `json:"version"`
+	BaseRevision    int64  `json:"baseRevision"`
+	LocalRevision   int64  `json:"localRevision"`
+	ExtractionJobID string `json:"extractionJobId"`
+	LayoutJobID     string `json:"layoutJobId"`
+}
+
+func (d HistoryExtractorDraft) Valid() bool {
+	if d.Version < 2 || d.Version == math.MaxInt64 || d.BaseRevision != 1 ||
+		d.LocalRevision <= d.BaseRevision || d.LocalRevision == math.MaxInt64 {
+		return false
+	}
+	for _, raw := range []string{d.DocumentID, d.ExtractionJobID, d.LayoutJobID} {
+		id, err := uuid.Parse(raw)
+		if err != nil || id == uuid.Nil || id.String() != raw {
+			return false
+		}
+	}
+	return d.DocumentID != d.ExtractionJobID && d.DocumentID != d.LayoutJobID && d.ExtractionJobID != d.LayoutJobID
+}
+
 type HistoryDraftInput struct {
 	CanonicalVersion int64                   `json:"canonicalVersion"`
 	Source           HistoryExtractionSource `json:"historySource"`
 	DryRun           bool                    `json:"dryRun"`
 	PlanHash         string                  `json:"planHash,omitempty"`
 	FailedJobID      string                  `json:"historyFailedJobId,omitempty"`
+	ExtractorDraft   *HistoryExtractorDraft  `json:"historyExtractorDraft,omitempty"`
 	Pages            []HistoryPage           `json:"pages"`
 	Components       []Component             `json:"components"`
 	Provenance       []HistoryOrigin         `json:"provenance"`
@@ -45,7 +71,21 @@ type HistoryDraftResult struct {
 	Replay      bool   `json:"replay"`
 }
 
+// ExpectedVersion is the original online If-Match, including on replay.
+func (in HistoryDraftInput) ExpectedVersion() int64 {
+	if in.ExtractorDraft != nil {
+		return in.ExtractorDraft.Version
+	}
+	if in.FailedJobID != "" {
+		return 1
+	}
+	return 0
+}
+
 func (in HistoryDraftInput) Valid() bool {
+	if in.ExtractorDraft != nil && (in.FailedJobID != "" || !in.ExtractorDraft.Valid()) {
+		return false
+	}
 	return in.CanonicalVersion > 0 && in.Source.Valid() && (in.FailedJobID == "" || uuid.Validate(in.FailedJobID) == nil) &&
 		((in.DryRun && in.PlanHash == "") || (!in.DryRun && hashPattern.MatchString(in.PlanHash))) &&
 		len(in.Pages) >= 4 && len(in.Pages) <= 40 && len(in.Components) >= 6 && len(in.Components) <= 256 && len(in.Provenance) > 0 && len(in.Provenance) <= 50000
@@ -96,13 +136,14 @@ func BuildHistoryDraft(issueID string, in HistoryDraftInput, canonical Canonical
 // and source ranges without rebuilding it with newer presentation defaults.
 func HistoryImportChecksum(in HistoryDraftInput, canonical CanonicalMetadata, d Document) (string, error) {
 	plan, err := json.Marshal(struct {
-		Version   int64
-		Source    HistoryExtractionSource
-		FailedJob string
-		Metadata  CanonicalMetadata
-		Draft     Document
-		Locations []HistoryOrigin
-	}{in.CanonicalVersion, in.Source, in.FailedJobID, canonical, d, in.Provenance})
+		Version        int64
+		Source         HistoryExtractionSource
+		FailedJob      string
+		Metadata       CanonicalMetadata
+		Draft          Document
+		Locations      []HistoryOrigin
+		ExtractorDraft *HistoryExtractorDraft `json:"historyExtractorDraft,omitempty"`
+	}{in.CanonicalVersion, in.Source, in.FailedJobID, canonical, d, in.Provenance, in.ExtractorDraft})
 	if err != nil {
 		return "", err
 	}
