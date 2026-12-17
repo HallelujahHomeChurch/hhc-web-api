@@ -295,6 +295,9 @@ func queryVersions(ctx context.Context, query bulletinQueryer, ids ...string) ([
 }
 
 func (r *Repository) PutVersion(ctx context.Context, id string, expected int64, input bulletins.PutVersionInput, actor string, now time.Time) (bulletins.Issue, error) {
+	if input.PreserveHistoricalReading && r.auditOutbox == nil {
+		return bulletins.Issue{}, bulletins.ErrAuditUnavailable
+	}
 	if err := r.validateBulletinAudit(ctx, actor); err != nil {
 		return bulletins.Issue{}, err
 	}
@@ -336,6 +339,18 @@ func (r *Repository) PutVersion(ctx context.Context, id string, expected int64, 
 	if existingStatus == "unpublishing" || existingStatus == "unpublish_failed" {
 		return bulletins.Issue{}, bulletins.ErrNotPublishable
 	}
+	if input.PreserveHistoricalReading {
+		if input.Series != "general" || input.Locale != "zh-Hans" || input.AutoPublish || input.NotifySubscribers || input.CompletionCommand.Key == "" {
+			return bulletins.Issue{}, bulletins.ErrInvalid
+		}
+		if err = beginHansPDFCarry(ctx, tx, id, expected, input, actor, now); err != nil {
+			return bulletins.Issue{}, err
+		}
+	} else if input.Series == "general" && input.Locale == "zh-Hans" {
+		if err = rejectUnboundHansPDF(ctx, tx, id); err != nil {
+			return bulletins.Issue{}, err
+		}
+	}
 	var versionID string
 	err = tx.QueryRowContext(ctx, `
 		INSERT INTO hhc_web.bulletin_version(id,issue_id,series,locale,title,subtitle,pdf_asset_id,pdf_file_name,status,version,created_by,updated_by,created_at,updated_at)
@@ -348,6 +363,16 @@ func (r *Repository) PutVersion(ctx context.Context, id string, expected int64, 
 		RETURNING id::text`, platform.NewID(), id, input.Series, input.Locale, input.Title, input.Subtitle, input.PDFAssetID, input.PDFFileName, actor, now).Scan(&versionID)
 	if err != nil {
 		return bulletins.Issue{}, err
+	}
+	if input.PreserveHistoricalReading {
+		// Completion has verified the uploaded checksum. Publication still waits
+		// for the normal scan, public grant and publication workflow.
+		if err = productAffected(tx.ExecContext(ctx, `UPDATE hhc_web.bulletin_version
+ SET verified_pdf_asset_id=pdf_asset_id,pdf_sha256=$3
+ WHERE id=$1 AND pdf_asset_id=$2 AND series='general' AND locale='zh-Hans'
+ AND status='draft' AND $3::text ~ '^[0-9a-f]{64}$'`, versionID, input.PDFAssetID, input.HistoryPDFSHA256)); err != nil {
+			return bulletins.Issue{}, err
+		}
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE hhc_web.bulletin_issue SET status='draft',version=version+1,updated_by=$2,updated_at=$3 WHERE id=$1`, id, actor, now); err != nil {
 		return bulletins.Issue{}, err

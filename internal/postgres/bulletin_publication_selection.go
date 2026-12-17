@@ -21,6 +21,9 @@ func (r *Repository) StartPublishSelection(ctx context.Context, issue string, in
 	if input.OnlinePublication == "pdf_only" && (input.OnlineVersion == nil || *input.OnlineVersion < 0) {
 		return bulletins.Workflow{}, bulletins.ErrInvalid
 	}
+	if input.PreserveHistoricalReading && r.auditOutbox == nil {
+		return bulletins.Workflow{}, bulletins.ErrAuditUnavailable
+	}
 	if err := r.validateBulletinAudit(ctx, actor); err != nil {
 		return bulletins.Workflow{}, err
 	}
@@ -40,6 +43,15 @@ func (r *Repository) StartPublishSelection(ctx context.Context, issue string, in
 	}
 	if canonical != expected {
 		return bulletins.Workflow{}, bulletins.ErrPrecondition
+	}
+	if input.PreserveHistoricalReading {
+		if enabled || input.Series != "general" || input.Locale != "zh-Hans" || input.NotifySubscribers || input.OnlinePublication != "" || input.OnlineVersion != nil || input.VerifiedHistory != nil {
+			return bulletins.Workflow{}, bulletins.ErrInvalid
+		}
+	} else if input.Series == "general" && input.Locale == "zh-Hans" {
+		if err = rejectUnboundHansPDF(ctx, tx, issue); err != nil {
+			return bulletins.Workflow{}, err
+		}
 	}
 	if enabled && input.OnlinePublication == "" {
 		return bulletins.Workflow{}, bulletins.ErrAutomaticPublicationActive
@@ -118,6 +130,11 @@ func (r *Repository) StartPublishSelection(ctx context.Context, issue string, in
 			return workflow, err
 		}
 	}
+	if input.PreserveHistoricalReading {
+		if err = publishHansPDFCarry(ctx, tx, issue, expected, workflow, actor, now); err != nil {
+			return bulletins.Workflow{}, err
+		}
+	}
 	// Legacy response remains readable; known terminal history never implies an
 	// active grant. The request itself cannot turn disabled authority on.
 	if r.explicitOnlinePublication {
@@ -159,4 +176,24 @@ func completedPublishedBulletinPDF(ctx context.Context, tx *sql.Tx, issue, serie
 		return nil, err
 	}
 	return &workflow, nil
+}
+
+// Called with the issue locked. An ordinary PDF write must not invalidate a
+// published historical pair or replace an in-flight supplemental original.
+func rejectUnboundHansPDF(ctx context.Context, tx *sql.Tx, issue string) error {
+	var protected bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS (
+ SELECT FROM hhc_web.bulletin_hans_pdf_carry WHERE issue_id=$1 AND phase='attach'
+ AND NOT EXISTS (SELECT FROM hhc_web.bulletin_hans_pdf_carry WHERE issue_id=$1 AND phase='publish')
+ ) OR EXISTS (
+ SELECT FROM hhc_web.online_bulletin_document d
+ JOIN hhc_web.bulletin_history_current h ON h.document_id=d.id
+ WHERE d.issue_id=$1 AND d.series='general')`, issue).Scan(&protected)
+	if err != nil {
+		return err
+	}
+	if protected {
+		return bulletins.ErrConflict
+	}
+	return nil
 }

@@ -95,6 +95,9 @@ func TestHistoryEvidence(t *testing.T) {
 			if state("zh-Hant").PublishedRevision == nil || state("zh-Hans").PublishedRevision == nil {
 				t.Fatal("missing paired publication")
 			}
+			if !hansPDF {
+				testSupplementalHansPDF(t, repo, id, now)
+			}
 			call("withdraw", "")
 			var human int
 			check(repo.db.QueryRow(`SELECT count(*) FROM hhc_web.online_bulletin_confirmation c JOIN hhc_web.online_bulletin_document d ON d.id=c.document_id WHERE d.issue_id=$1`, id).Scan(&human))
