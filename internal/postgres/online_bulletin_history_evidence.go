@@ -63,11 +63,11 @@ func (r *Repository) checkHistoryReview(ctx context.Context, tx *sql.Tx, a, b re
 	// A layout retry may restore the imported bytes, but an edited Local
 	// cannot borrow the old provenance or a failed job from another document.
 	var raw, input, measurement, metadata []byte
-	var draftJSON, ranges, sourceMetadata []byte
+	var draftJSON, ranges, sourceMetadata, extractorDraft []byte
 	var receipt onlinebulletins.HistoryDraftInput
 	err := tx.QueryRowContext(ctx, `SELECT h.plan_checksum,encode(sha256(convert_to(h.provenance::text,'UTF8')),'hex'),j.id::text,
  j.canonical_metadata,r.document_json,prior.document_json,j.measurement_json,
- imported.document_json,h.provenance,firstjob.canonical_metadata,h.issue_version,coalesce(h.failed_job_id::text,'')
+ imported.document_json,h.provenance,firstjob.canonical_metadata,h.issue_version,coalesce(h.failed_job_id::text,''),h.extractor_draft
  FROM hhc_web.bulletin_history_import h
  JOIN hhc_web.online_bulletin_document s ON s.id=h.document_id AND s.base_revision=h.revision
  JOIN hhc_web.online_bulletin_revision imported ON imported.document_id=s.id AND imported.revision=h.revision
@@ -83,6 +83,16 @@ func (r *Repository) checkHistoryReview(ctx context.Context, tx *sql.Tx, a, b re
  WHERE s.id=$1 AND d.id=$2 AND d.content_locale=$3 AND h.source_asset_id=$4
  AND (d.id<>s.id OR h.issue_version=i.version)
  AND imported.extractor_version='history-structured' AND imported.source_asset_checksum=$5
+ AND (h.extractor_draft IS NULL OR EXISTS (
+  SELECT FROM hhc_web.online_bulletin_extraction_job prior_extraction
+  JOIN hhc_web.online_bulletin_layout_job prior_layout ON prior_layout.document_id=prior_extraction.document_id
+  WHERE prior_extraction.document_id=s.id AND prior_extraction.id=(h.extractor_draft->>'extractionJobId')::uuid
+  AND prior_extraction.status='review_ready' AND prior_extraction.superseded
+  AND prior_extraction.result_revision=(h.extractor_draft->>'baseRevision')::bigint
+  AND prior_extraction.source_asset_id=h.source_asset_id AND prior_extraction.source_asset_checksum=$5
+  AND prior_layout.id=(h.extractor_draft->>'layoutJobId')::uuid AND prior_layout.status='ready'
+  AND prior_layout.result_revision=h.revision-1 AND prior_layout.source_revision=h.revision-2
+  AND prior_layout.canonical_metadata=firstjob.canonical_metadata))
  AND original.document_json=imported.document_json AND original.content_hash=imported.content_hash
  AND firstjob.canonical_metadata=sl.canonical_metadata
  AND (firstjob.id=sl.id OR (firstjob.status='failed' AND sl.source_revision=h.revision+1))
@@ -98,7 +108,7 @@ func (r *Repository) checkHistoryReview(ctx context.Context, tx *sql.Tx, a, b re
  AND NOT EXISTS(SELECT FROM hhc_web.online_bulletin_update_job u WHERE u.document_id IN (s.id,d.id) AND u.status IN ('queued','planning'))
  AND NOT EXISTS(SELECT FROM hhc_web.online_bulletin_extraction_job x WHERE x.document_id=s.id AND NOT x.superseded)
  AND NOT EXISTS(SELECT FROM hhc_web.online_bulletin_conversion_job x WHERE x.issue_id=i.id AND x.status IN ('queued','converting'))
- FOR UPDATE OF h,j,v`, a.ID, selected.ID, review.Locale, asset, in.SourceChecksum).Scan(&binding.ImportChecksum, &binding.ProvenanceChecksum, &binding.LayoutID, &metadata, &raw, &input, &measurement, &draftJSON, &ranges, &sourceMetadata, &receipt.CanonicalVersion, &receipt.FailedJobID)
+ FOR UPDATE OF h,j,v`, a.ID, selected.ID, review.Locale, asset, in.SourceChecksum).Scan(&binding.ImportChecksum, &binding.ProvenanceChecksum, &binding.LayoutID, &metadata, &raw, &input, &measurement, &draftJSON, &ranges, &sourceMetadata, &receipt.CanonicalVersion, &receipt.FailedJobID, &extractorDraft)
 	if errors.Is(err, sql.ErrNoRows) {
 		return binding, bulletins.ErrConflict
 	}
@@ -109,6 +119,14 @@ func (r *Repository) checkHistoryReview(ctx context.Context, tx *sql.Tx, a, b re
 	var canonical onlinebulletins.CanonicalMetadata
 	if json.Unmarshal(draftJSON, &original) != nil || json.Unmarshal(ranges, &receipt.Provenance) != nil || json.Unmarshal(sourceMetadata, &canonical) != nil {
 		return binding, bulletins.ErrConflict
+	}
+	// An absent pin must stay nil so legacy imports retain their exact digest.
+	if extractorDraft != nil {
+		var draft onlinebulletins.HistoryExtractorDraft
+		if json.Unmarshal(extractorDraft, &draft) != nil || !draft.Valid() || draft.DocumentID != a.ID || receipt.FailedJobID != "" {
+			return binding, bulletins.ErrConflict
+		}
+		receipt.ExtractorDraft = &draft
 	}
 	receipt.Source = onlinebulletins.HistoryExtractionSource{Number: canonical.IssueNumber, Date: canonical.Date, SHA: in.SourceChecksum, AssetID: asset}
 	if digest, err := onlinebulletins.HistoryImportChecksum(receipt, canonical, original); err != nil || digest != binding.ImportChecksum {
