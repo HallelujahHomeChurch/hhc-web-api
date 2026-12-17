@@ -772,10 +772,8 @@ jobs:
             | jq -e 'select(all(.properties.configuration.secrets[]; (.value // "") == ""))' > "$RUNNER_TEMP/extractor-rollback.json"
           echo "PREVIOUS_EXTRACTOR_SNAPSHOT=$RUNNER_TEMP/extractor-rollback.json" >> "$GITHUB_ENV"
           jq '[.properties.configuration.secrets[] | {name:.name,url:.keyVaultUrl}]' "$RUNNER_TEMP/extractor-rollback.json" | python3 scripts/private-ai.py --pdf-predecessor
-          old_pdf="$(jq -r 'any(.properties.template.containers[0].env[]; .name=="HHC_AI_PDF_TOKEN")' "$RUNNER_TEMP/extractor-rollback.json")"
-          if [[ "$old_pdf" != "$(python3 scripts/private-ai.py --pdf)" ]]; then
-            echo "PDF_ROUTE_CHANGED=true" >> "$GITHUB_ENV"
-          fi
+          pdf_changed="$(jq '[.properties.template.containers[0].env[] | select(.name|startswith("HHC_AI_") or startswith("AZURE_OPENAI_"))]' "$RUNNER_TEMP/extractor-rollback.json" | python3 scripts/private-ai.py --pdf-route-changed)"
+          echo "PDF_ROUTE_CHANGED=$pdf_changed" >> "$GITHUB_ENV"
           previous_extractor="$(az containerapp job list -g "$RESOURCE_GROUP" --query "[?name=='hhc-web-bulletin-extractor'].properties.template.containers[0].image | [0]" -o tsv --only-show-errors)"
           if [[ -n "$previous_extractor" ]]; then
             echo "PREVIOUS_EXTRACTOR_IMAGE_REF=$(resolve_image_ref "$previous_extractor")" >> "$GITHUB_ENV"
@@ -925,7 +923,7 @@ jobs:
           ./scripts/verify-rollout.sh
       - name: Verify Azure model consumer activation
         run: |
-          az containerapp revision show -g "$RESOURCE_GROUP" -n "$API_APP_NAME" --revision "$CANDIDATE_REVISION" --query properties.template.containers[0].env -o json --only-show-errors | jq -e --arg llm "$BULLETIN_LLM_EXTRACTION_ENABLED" --arg model "$AZURE_OPENAI_DEPLOYMENT" 'any(.[]; .name=="BULLETIN_LLM_EXTRACTION_ENABLED" and .value==$llm) and any(.[]; .name=="AZURE_OPENAI_DEPLOYMENT" and .value==$model)' >/dev/null
+          az containerapp revision show -g "$RESOURCE_GROUP" -n "$API_APP_NAME" --revision "$CANDIDATE_REVISION" --query properties.template.containers[0].env -o json --only-show-errors | python3 scripts/private-ai.py --verify-api
       - name: Verify translation guardrail
         run: |
           account_id="$(az cognitiveservices account show -g "$RESOURCE_GROUP" -n "$AZURE_OPENAI_ACCOUNT_NAME" --query id -o tsv --only-show-errors)"

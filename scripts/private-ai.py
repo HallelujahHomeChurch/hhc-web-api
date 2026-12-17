@@ -16,6 +16,53 @@ def validate(cfg):
         raise ValueError("missing pinned versions")
     return "true" if cfg["enabled"] else "false"
 
+def route(env):
+    fields = {}
+    for item in env:
+        key = item["name"]
+        if not key.startswith(("HHC_AI_", "AZURE_OPENAI_")):
+            continue
+        if key in fields:
+            raise ValueError("duplicate AI routing field")
+        if key.endswith(("_KEY", "_TOKEN")):
+            if not item.get("secretRef") or item.get("value"):
+                raise ValueError("invalid AI reference")
+            fields[key] = item["secretRef"]
+        else:
+            fields[key] = item.get("value")
+    return fields
+
+def expected_route(cfg, azure, pdf):
+    validate(cfg)
+    fields = {}
+    if cfg["pdfEnabled" if pdf else "enabled"]:
+        fields["HHC_AI_URL"] = cfg["origin"]
+        if pdf:
+            fields["HHC_AI_PDF_TOKEN"] = "ai-pdf-token"
+        else:
+            fields["HHC_AI_CMS_TOKEN"] = "ai-cms-token"
+    elif azure.get("AZURE_OPENAI_ENDPOINT"):
+        for key in ("AZURE_OPENAI_ENDPOINT","AZURE_OPENAI_DEPLOYMENT","AZURE_OPENAI_RAI_POLICY"):
+            fields[key] = azure[key]
+        fields["AZURE_OPENAI_API_KEY"] = "azure-openai-api-key"
+    if not pdf and cfg["assistantEnabled"]:
+        fields["HHC_AI_ASSISTANT_URL"] = cfg["origin"]
+        fields["HHC_AI_ASSISTANT_TOKEN"] = "ai-assistant-token"
+    return fields
+
+def pdf_route_changed(cfg, env, azure=None):
+    previous = route(env)
+    if "HHC_AI_URL" in previous or "HHC_AI_PDF_TOKEN" in previous:
+        if previous.get("HHC_AI_PDF_TOKEN") != "ai-pdf-token" or len(previous) != 2:
+            raise ValueError("invalid prior PDF route")
+        validate(dict(cfg, origin=previous["HHC_AI_URL"]))
+    return previous != expected_route(cfg, azure or {}, True)
+
+def verify_api(cfg, env, azure):
+    flags = [v.get("value") for v in env if v["name"] == "BULLETIN_LLM_EXTRACTION_ENABLED"]
+    if flags != [azure["BULLETIN_LLM_EXTRACTION_ENABLED"]] or route(env) != expected_route(cfg, azure, False):
+        raise ValueError("unexpected CMS model activation")
+
 def check_catalog(cfg, slots, vault, runtime, azure, pdf=False):
     validate(cfg)
     allowed = {}
@@ -35,6 +82,10 @@ if __name__ == "__main__":
     if sys.argv[1:] in (["--predecessor"],["--pdf-predecessor"]):
         check_catalog(cfg, json.load(sys.stdin), os.environ["LEGACY_KEY_VAULT_NAME"],
                       os.environ["RUNTIME_KEY_VAULT_NAME"], bool(os.getenv("AZURE_OPENAI_ENDPOINT") and os.getenv("AZURE_OPENAI_DEPLOYMENT")), pdf=sys.argv[1]=="--pdf-predecessor")
+    elif sys.argv[1:] == ["--pdf-route-changed"]:
+        print("true" if pdf_route_changed(cfg, json.load(sys.stdin), os.environ) else "false")
+    elif sys.argv[1:] == ["--verify-api"]:
+        verify_api(cfg, json.load(sys.stdin), os.environ)
     elif sys.argv[1:] == ["--pdf"]:
         validate(cfg)
         print("true" if cfg["pdfEnabled"] else "false")

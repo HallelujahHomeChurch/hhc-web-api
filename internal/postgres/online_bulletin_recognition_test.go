@@ -26,6 +26,18 @@ func TestRecognitionCheckpointIsImmutableAndLeaseFenced(t *testing.T) {
 	first.Result.SemanticSHA256 = ""
 	first.Usage.Requests = 1
 	first.TotalUsage = first.Usage
+	failed := first
+	failed.Page = 2
+	failed.Result.Page = 2
+	failed.ErrorCode = "recognition_failed"
+	if err := repo.SaveRecognitionCheckpoint(t.Context(), *job, failed, now); err != nil {
+		t.Fatal(err)
+	}
+	request := failed
+	request.ErrorCode = ""
+	if _, err := repo.LoadRecognitionCheckpoint(t.Context(), *job, request, now); !errors.Is(err, onlinebulletins.ErrRecognition) {
+		t.Fatal("ambiguous first read may be replayed", err)
+	}
 	if err := repo.SaveRecognitionCheckpoint(t.Context(), *job, first, now); err != nil {
 		t.Fatal(err)
 	}
