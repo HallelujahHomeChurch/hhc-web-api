@@ -56,6 +56,14 @@ def pdf_route_changed(cfg, env, azure=None):
         if previous.get("HHC_AI_PDF_TOKEN") != "ai-pdf-token" or len(previous) != 2:
             raise ValueError("invalid prior PDF route")
         validate(dict(cfg, origin=previous["HHC_AI_URL"]))
+    elif previous:
+        if (previous.get("AZURE_OPENAI_API_KEY") != "azure-openai-api-key"
+                or not str(previous.get("AZURE_OPENAI_ENDPOINT", "")).startswith("https://")
+                or not previous.get("AZURE_OPENAI_DEPLOYMENT")
+                or not previous.get("AZURE_OPENAI_RAI_POLICY") or len(previous) != 4):
+            raise ValueError("invalid prior Azure route")
+    elif (azure or {}).get("BULLETIN_LLM_EXTRACTION_ENABLED") == "true":
+        raise ValueError("stage a PDF route with LLM extraction disabled before activation")
     return previous != expected_route(cfg, azure or {}, True)
 
 def verify_api(cfg, env, azure):

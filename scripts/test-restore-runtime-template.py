@@ -52,6 +52,12 @@ class Restore(unittest.TestCase):
             changed(active,[route[0],dict(route[1],secretRef="wrong-slot")])
         azure=dict(AZURE_OPENAI_ENDPOINT="https://fixture.invalid",AZURE_OPENAI_DEPLOYMENT="fixture",AZURE_OPENAI_RAI_POLICY="policy",BULLETIN_LLM_EXTRACTION_ENABLED="true")
         legacy=[dict(name=k,value=v) for k,v in azure.items()]+[dict(name="AZURE_OPENAI_API_KEY",secretRef="azure-openai-api-key")]
+        with self.assertRaises(ValueError):
+            changed(active,[],azure)
+        self.assertTrue(changed(active,[],dict(azure,BULLETIN_LLM_EXTRACTION_ENABLED="false")))
+        self.assertFalse(changed(active,route,azure))
+        with self.assertRaises(ValueError):
+            changed(active,legacy[:1],azure)
         self.assertFalse(changed(direct,legacy,azure))
         self.assertTrue(changed(direct,legacy,dict(azure,AZURE_OPENAI_ENDPOINT="https://changed.invalid")))
         self.assertTrue(changed(direct,legacy,dict(azure,AZURE_OPENAI_DEPLOYMENT="changed")))

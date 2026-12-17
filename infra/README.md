@@ -335,7 +335,10 @@ false. Keep Azure settings available during the rollback window. Review a
 complete what-if for both resources, including scoped identity sets and the
 removed environment entries. If producer rollout fails after the extractor
 was accepted, restore the old PDF route on the compatible image. Do not
-downgrade a consumer that may already have new-format work.
+downgrade a consumer that may already have new-format work. When no model
+route exists, first deploy the PDF route with BULLETIN_LLM_EXTRACTION_ENABLED
+set to false. Verify it before enabling extraction in a later release. Route
+preflight rejects activation without a restorable predecessor.
 
 The assistant uses its own assistantEnabled route flag and HHC_AI_ASSISTANT_URL
 so CMS routing can be reverted independently. Separate STAFF_ASSISTANT_ENABLED,
