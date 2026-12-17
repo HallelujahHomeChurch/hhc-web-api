@@ -3,12 +3,13 @@ package staffassistant
 import (
 	"context"
 	"encoding/json"
-	"github.com/HallelujahHomeChurch/hhc-web-api/internal/airesponses"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/HallelujahHomeChurch/hhc-web-api/internal/airesponses"
 )
 
 func TestSuggestOnlyApprovedTerms(t *testing.T) {
@@ -27,7 +28,7 @@ func TestSuggestOnlyApprovedTerms(t *testing.T) {
 	var audit []Event
 	svc := SuggestionService{Client: airesponses.Azure(server.URL, "assistant", "key", "policy", server.Client()), Reserve: func(context.Context, string) error { reservations++; return nil }, Audit: func(e Event) { audit = append(audit, e) }}
 	suggest := func(codes ...string) (Intent, error) { return svc.Suggest(t.Context(), "test-actor", codes) }
-	for _, codes := range [][]string{nil, {"unknown"}, {"test-actor", "pay"}, {"publish"}, {"passport"}, {"fee", "SQL"}, {"count"}} {
+	for _, codes := range [][]string{nil, {"unknown"}, {"test-actor", "pay"}, {"publish"}, {"passport"}, {"fee", "SQL"}, {"count"}, {"shuttle", "checkin"}, {"fee", "shuttle"}} {
 		if _, err := suggest(codes...); err != ErrInvalid {
 			t.Fatal("invalid terms accepted")
 		}

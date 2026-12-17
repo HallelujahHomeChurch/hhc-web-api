@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"io"
-
 	"strings"
 	"time"
 	"unicode/utf8"

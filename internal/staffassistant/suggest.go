@@ -85,7 +85,9 @@ func candidates(codes []string) ([]string, []string, error) {
 	if seen["review"] || seen["late"] || seen["capacity"] {
 		keys = append(keys, "review")
 	}
-	if len(keys) == 0 {
+	// Only the two payment states are alternatives within the same task.
+	// Reject mixed groups before reserving budget or contacting a provider.
+	if len(keys) != 1 && !(len(keys) == 2 && keys[0] == "settled" && keys[1] == "outstanding") {
 		return nil, nil, ErrInvalid
 	}
 	return words, keys, nil

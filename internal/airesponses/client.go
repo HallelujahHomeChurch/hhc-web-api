@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -18,6 +17,8 @@ import (
 
 	"github.com/openai/openai-go/v4/option"
 	"github.com/openai/openai-go/v4/responses"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 )
 
 var ErrUnavailable = errors.New("responses provider unavailable")
@@ -141,6 +142,10 @@ func call(ctx context.Context, svc *responses.ResponseService, body []byte, max 
 	started := time.Now()
 	defer func() {
 		// Provider accounting excludes prompts, deployment URLs, IDs and raw errors.
+		span := trace.SpanFromContext(ctx)
+		if !span.IsRecording() {
+			return
+		}
 		var envelope struct {
 			Usage struct {
 				Input  int64 `json:"input_tokens"`
@@ -148,7 +153,14 @@ func call(ctx context.Context, svc *responses.ResponseService, body []byte, max 
 			}
 		}
 		_ = json.Unmarshal(result.Body, &envelope)
-		slog.Info("responses attempt", "provider", provider, "status", result.Status, "quota_exhausted", exhausted(result), "input_tokens", envelope.Usage.Input, "output_tokens", envelope.Usage.Output, "duration_ms", time.Since(started).Milliseconds())
+		span.AddEvent("responses.attempt", trace.WithAttributes(
+			attribute.String("provider", provider),
+			attribute.Int("status", result.Status),
+			attribute.Bool("quota_exhausted", exhausted(result)),
+			attribute.Int64("input_tokens", envelope.Usage.Input),
+			attribute.Int64("output_tokens", envelope.Usage.Output),
+			attribute.Int64("duration_ms", time.Since(started).Milliseconds()),
+		))
 	}()
 	// Bound even error bodies before the SDK reads or decodes them.
 	limit := option.WithMiddleware(func(r *http.Request, next option.MiddlewareNext) (*http.Response, error) {
