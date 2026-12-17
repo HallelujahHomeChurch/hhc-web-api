@@ -1,4 +1,4 @@
-FROM --platform=$BUILDPLATFORM golang:1.26.10-bookworm@sha256:632dff7351799a5a9954a48dc06670ade72ee44e8c351cdc0e5a57af2fea21af AS build-base
+FROM --platform=$BUILDPLATFORM golang:1.26.12-bookworm@sha256:3b99e9aac875be108f84977411858dff8155b1ee26f154a4c025139f7b3353ff AS build-base
 ARG TARGETARCH
 WORKDIR /src
 COPY go.mod go.sum ./
@@ -19,6 +19,8 @@ RUN --mount=type=cache,target=/root/.cache/go-build CGO_ENABLED=0 GOOS=linux GOA
 FROM build-base AS worker-build
 COPY cmd/bulletin-watermark-worker/ ./cmd/bulletin-watermark-worker/
 # Explicit worker inputs keep API entrypoint changes out of this build cache.
+COPY internal/airesponses/ ./internal/airesponses/
+COPY internal/staffassistant/ ./internal/staffassistant/
 COPY internal/auditclient/ ./internal/auditclient/
 COPY internal/platform/ ./internal/platform/
 COPY internal/assetclient/ ./internal/assetclient/

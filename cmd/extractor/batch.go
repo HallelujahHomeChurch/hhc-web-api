@@ -154,6 +154,9 @@ func runBatch(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+		if err := client.ConfigurePrimary(os.Getenv); err != nil {
+			return errInvalidJob
+		}
 		coverage, err := onlinebulletins.LoadRecognitionFontCoverage(filepath.Join(filepath.Dir(templateManifestFile), "font-coverage.json"), assets)
 		if err != nil {
 			return err
@@ -275,7 +278,11 @@ func runBatch(ctx context.Context) error {
 		}
 	}
 	if cfg.AzureEndpoint != "" && cfg.AzureDeployment != "" && cfg.AzureAPIKey != "" && cfg.AzureRAIPolicy != "" {
-		worker.Classify = onlinebulletins.NewAzureClassifier(cfg.AzureEndpoint, cfg.AzureDeployment, cfg.AzureAPIKey, nil, cfg.AzureRAIPolicy).Classify
+		classifier := onlinebulletins.NewAzureClassifier(cfg.AzureEndpoint, cfg.AzureDeployment, cfg.AzureAPIKey, nil, cfg.AzureRAIPolicy)
+		if err := classifier.ConfigurePrimary(os.Getenv); err != nil {
+			return errInvalidJob
+		}
+		worker.Classify = classifier.Classify
 	}
 	queue, err := onlinebulletins.NewWakeQueue(cfg.QueueURL, cfg.PoisonQueueURL, cfg.LLMEnabled)
 	if err != nil {

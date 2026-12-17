@@ -1,48 +1,30 @@
 package onlinebulletins
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"io"
-	"net/http"
+
 	"strings"
 	"time"
 	"unicode/utf8"
 )
 
-// Shared bounded Azure transport; callers validate their own typed result.
+// Shared bounded Responses transport; callers validate their own typed result.
 func (c *AzureExtractor) respond(parent context.Context, payload []byte, result any) (RecognitionUsage, error) {
 	var usage RecognitionUsage
 	ctx, cancel := context.WithTimeout(parent, 90*time.Second)
 	defer cancel()
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint+"/openai/v1/responses", bytes.NewReader(payload))
-	if err != nil {
-		return usage, ErrRecognition
-	}
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("api-key", c.apiKey)
-	if c.policy != "" {
-		request.Header.Set("x-policy-id", c.policy)
-	}
 	started := time.Now()
-	response, err := c.client.Do(request)
+	response, err := c.client.Do(ctx, payload, 4<<20)
 	usage.Requests, usage.Duration = 1, time.Since(started)
-	if err != nil {
-		if ctx.Err() != nil {
-			return usage, ctx.Err()
-		}
-		return usage, ErrRecognition
-	}
-	defer response.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(response.Body, (4<<20)+1))
-	usage.Duration = time.Since(started)
-	if err != nil && ctx.Err() != nil {
+	if ctx.Err() != nil {
 		return usage, ctx.Err()
 	}
-	if err != nil || len(data) > 4<<20 || response.StatusCode < 200 || response.StatusCode >= 300 {
+	if err != nil || response.Status < 200 || response.Status >= 300 {
 		return usage, ErrRecognition
 	}
+	data := response.Body
 	var envelope struct {
 		Status     string          `json:"status"`
 		Model      string          `json:"model"`
@@ -65,6 +47,9 @@ func (c *AzureExtractor) respond(parent context.Context, payload []byte, result 
 		} `json:"usage"`
 	}
 	if json.Unmarshal(data, &envelope) != nil || !recognitionModelName.MatchString(envelope.Model) || envelope.Usage.Input == nil || envelope.Usage.Output == nil {
+		return usage, ErrRecognition
+	}
+	if response.Provider == "openai" && envelope.Model != response.Model {
 		return usage, ErrRecognition
 	}
 	usage = RecognitionUsage{Model: envelope.Model, InputTokens: *envelope.Usage.Input, OutputTokens: *envelope.Usage.Output, ReasoningTokens: envelope.Usage.Details.Reasoning, Requests: 1, Duration: time.Since(started)}

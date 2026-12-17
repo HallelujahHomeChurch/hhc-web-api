@@ -442,7 +442,7 @@ func (b canceledBody) Close() error             { return nil }
 func TestCanceledResponseBodyKeepsTimeoutClassification(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	client, err := NewAzureExtractor("https://example.invalid", "candidate", "key", "", &http.Client{Transport: canceledBodyTransport{cancel}})
+	client, err := NewAzureExtractor("https://fixture.openai.azure.com", "candidate", "key", "", &http.Client{Transport: canceledBodyTransport{cancel}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -521,5 +521,21 @@ func TestRepairAfterTwoInvalidReadsRequiresBlindAgreement(t *testing.T) {
 				t.Fatal("unconfirmed repair accepted")
 			}
 		})
+	}
+}
+
+func TestRecognitionPrimaryMustPinEvidenceModel(t *testing.T) {
+	c, err := NewAzureExtractor("https://fixture.cognitiveservices.azure.com", RecognitionDeployment, "key", "policy", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := map[string]string{"CMS_OPENAI_RECOGNITION_MODEL": "wrong", "CMS_OPENAI_API_KEY": "key", "CMS_OPENAI_PROXY_URL": "https://proxy.invalid"}
+	get := func(k string) string { return settings[k] }
+	if c.ConfigurePrimary(get) == nil {
+		t.Fatal("accepted unrelated model")
+	}
+	settings["CMS_OPENAI_RECOGNITION_MODEL"] = RecognitionModelName + "-" + RecognitionModelVersion
+	if err := c.ConfigurePrimary(get); err != nil {
+		t.Fatal(err)
 	}
 }
