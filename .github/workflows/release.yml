@@ -187,7 +187,7 @@ jobs:
           fi
           [[ "$BULLETIN_LLM_EXTRACTION_ENABLED" == false || "$BULLETIN_LLM_EXTRACTION_ENABLED" == true ]] || exit 1
           private_ai="$(python3 scripts/private-ai.py)"
-          if [[ "$BULLETIN_LLM_EXTRACTION_ENABLED" == true && "$private_ai" != true ]]; then
+          if [[ "$BULLETIN_LLM_EXTRACTION_ENABLED" == true && "$(python3 scripts/private-ai.py --pdf)" != true ]]; then
             [[ "$BULLETIN_EXTRACTION_ENABLED" == true && -n "$AZURE_OPENAI_ENDPOINT" && -n "$AZURE_OPENAI_DEPLOYMENT" ]] || exit 1
           fi
           if [[ "$BULLETIN_LLM_EXTRACTION_ENABLED" == true ]]; then
@@ -702,7 +702,7 @@ jobs:
             if [[ "$AZURE_OPENAI_DEPLOYMENT" == hhc-content-ai ]]; then
               az cognitiveservices account deployment show -g "$RESOURCE_GROUP" -n "$AZURE_OPENAI_ACCOUNT_NAME" --deployment-name hhc-content-ai -o json --only-show-errors | jq -e '.properties.provisioningState == "Succeeded" and .properties.model.name == "gpt-6-luna" and .properties.model.version == "2026-09-22" and .properties.versionUpgradeOption == "NoAutoUpgrade"' >/dev/null
             fi
-            if [[ "$(python3 scripts/private-ai.py)" == false ]]; then
+            if [[ "$(python3 scripts/private-ai.py)" == false || "$(python3 scripts/private-ai.py --pdf)" == false ]]; then
             translation_secret_name="$(az keyvault secret show --vault-name "$RUNTIME_KEY_VAULT_NAME" \
               --name hhc-web-azure-openai-api-key --query name --output tsv --only-show-errors)"
             [[ "$translation_secret_name" == "hhc-web-azure-openai-api-key" ]]
@@ -771,6 +771,10 @@ jobs:
           az containerapp job show -g "$RESOURCE_GROUP" -n hhc-web-bulletin-extractor -o json --only-show-errors \
             | jq -e 'select(all(.properties.configuration.secrets[]; (.value // "") == ""))' > "$RUNNER_TEMP/extractor-rollback.json"
           echo "PREVIOUS_EXTRACTOR_SNAPSHOT=$RUNNER_TEMP/extractor-rollback.json" >> "$GITHUB_ENV"
+          old_pdf="$(jq -r 'any(.properties.template.containers[0].env[]; .name=="HHC_AI_PDF_TOKEN")' "$RUNNER_TEMP/extractor-rollback.json")"
+          if [[ "$old_pdf" != "$(python3 scripts/private-ai.py --pdf)" ]]; then
+            echo "PDF_ROUTE_CHANGED=true" >> "$GITHUB_ENV"
+          fi
           previous_extractor="$(az containerapp job list -g "$RESOURCE_GROUP" --query "[?name=='hhc-web-bulletin-extractor'].properties.template.containers[0].image | [0]" -o tsv --only-show-errors)"
           if [[ -n "$previous_extractor" ]]; then
             echo "PREVIOUS_EXTRACTOR_IMAGE_REF=$(resolve_image_ref "$previous_extractor")" >> "$GITHUB_ENV"
@@ -998,6 +1002,9 @@ jobs:
           )"
           export FAILED_DEPLOYMENTS
           RUNTIME_ENV_MANIFEST=infra/runtime-env.json python3 scripts/verify-release-runtime.py recovery
+      - name: Restore only the prior PDF route on the compatible image
+        if: ${{ failure() && env.PDF_ROUTE_CHANGED == 'true' && env.EXTRACTOR_COMPATIBLE_DEPLOYED == 'true' }}
+        run: ./scripts/rollback-bulletin-extractor.sh --route-only
       - name: Restore previous extractor trigger and image
         if: ${{ failure() && (steps.recovery.outputs.required == 'true' || env.EXTRACTOR_RECOVERY_REQUIRED == 'true') && steps.deploy_extractor.outcome != 'skipped' && env.EXTRACTOR_COMPATIBLE_DEPLOYED != 'true' }}
         run: ./scripts/rollback-bulletin-extractor.sh

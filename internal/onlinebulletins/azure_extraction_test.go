@@ -539,3 +539,30 @@ func TestRecognitionPrimaryMustPinEvidenceModel(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestResumeFirstReadStillNeedsOneIndependentPass(t *testing.T) {
+	calls := 0
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls++
+		json.NewEncoder(w).Encode(recognitionResponse(recognitionResultFixture()))
+	}))
+	defer server.Close()
+	client, err := NewAzureExtractor(server.URL, "candidate", "fixture", "", server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := recognitionFixture(t)
+	first, usage, err := client.RecognizePage(t.Context(), input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved := RecognitionCheckpoint{Phase: "recognition", Page: input.Page, Result: first, Usage: usage, TotalUsage: usage}
+	got, total, err := client.resumeVerifiedPage(t.Context(), input, &saved, nil)
+	if err != nil || calls != 2 || got.SemanticSHA256 == "" || total.Requests != 2 {
+		t.Fatal("expected one new blind pass", calls, total.Requests, err)
+	}
+	saved.ErrorCode = "failed"
+	if _, _, err = client.resumeVerifiedPage(t.Context(), input, &saved, nil); err == nil || calls != 2 {
+		t.Fatal("unsafe resume")
+	}
+}

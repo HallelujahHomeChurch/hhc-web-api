@@ -67,7 +67,7 @@ func ClassifyBodySections(ctx context.Context, document *Document, classify func
 				continue
 			}
 			batch := blocks[start:end]
-			values, err := classify(ctx, batch)
+			values, err := classify(airesponses.WithReviewPass(ctx, start), batch)
 			if err == nil && validClassifications(batch, values) {
 				result = append(result, values...)
 			}

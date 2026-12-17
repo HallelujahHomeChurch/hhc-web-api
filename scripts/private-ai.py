@@ -6,9 +6,9 @@ import os
 import sys
 
 def validate(cfg):
-    if set(cfg) != {"enabled", "origin", "cms", "assistant", "pdf"} or type(cfg["enabled"]) is not bool:
+    if set(cfg) != {"enabled", "assistantEnabled", "pdfEnabled", "origin", "cms", "assistant", "pdf"} or any(type(cfg[k]) is not bool for k in ("enabled","pdfEnabled")):
         raise ValueError("invalid private AI bindings")
-    if not cfg["enabled"] and all(cfg[k] == "" for k in ("origin", "cms", "assistant", "pdf")):
+    if not cfg["enabled"] and not cfg["assistantEnabled"] and not cfg["pdfEnabled"] and all(cfg[k] == "" for k in ("origin", "cms", "assistant", "pdf")):
         return "false"
     if not re.fullmatch(r"https://hhc-ai-api\.internal\.[a-z0-9-]+\.[a-z0-9-]+\.azurecontainerapps\.io", cfg["origin"]):
         raise ValueError("invalid private origin")
@@ -35,6 +35,9 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["--predecessor"]:
         check_catalog(cfg, json.load(sys.stdin), os.environ["LEGACY_KEY_VAULT_NAME"],
                       os.environ["RUNTIME_KEY_VAULT_NAME"], bool(os.getenv("AZURE_OPENAI_ENDPOINT") and os.getenv("AZURE_OPENAI_DEPLOYMENT")))
+    elif sys.argv[1:] == ["--pdf"]:
+        validate(cfg)
+        print("true" if cfg["pdfEnabled"] else "false")
     elif len(sys.argv) == 1:
         print(validate(cfg))
     else:

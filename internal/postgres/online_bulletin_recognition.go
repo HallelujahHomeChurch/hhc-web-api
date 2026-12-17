@@ -45,7 +45,7 @@ func (r *Repository) LoadRecognitionCheckpoint(ctx context.Context, job onlinebu
 		return nil, err
 	}
 	var raw []byte
-	err = tx.QueryRowContext(ctx, `SELECT checkpoint_json FROM hhc_web.online_bulletin_recognition_checkpoint WHERE job_id=$1 AND source_page=$2 AND phase='verified'`, job.ID, key.Page).Scan(&raw)
+	err = tx.QueryRowContext(ctx, `SELECT checkpoint_json FROM hhc_web.online_bulletin_recognition_checkpoint WHERE job_id=$1 AND source_page=$2 AND (phase='verified' OR (phase='recognition' AND coalesce(checkpoint_json->>'errorCode','')='')) ORDER BY (phase='verified') DESC,created_at DESC,id DESC LIMIT 1`, job.ID, key.Page).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, tx.Commit()
 	}
@@ -53,7 +53,7 @@ func (r *Repository) LoadRecognitionCheckpoint(ctx context.Context, job onlinebu
 		return nil, err
 	}
 	var saved onlinebulletins.RecognitionCheckpoint
-	if json.Unmarshal(raw, &saved) != nil || saved.Page != key.Page || saved.InputSHA256 != key.InputSHA256 || saved.ProtocolSHA256 != key.ProtocolSHA256 || saved.Deployment != key.Deployment || saved.ModelVersion != key.ModelVersion || saved.Canonical != job.Canonical.Metadata || !recognitionCheckpointHash.MatchString(saved.Result.SemanticSHA256) || !validRecognitionCheckpoint(saved) {
+	if json.Unmarshal(raw, &saved) != nil || saved.Page != key.Page || saved.InputSHA256 != key.InputSHA256 || saved.ProtocolSHA256 != key.ProtocolSHA256 || saved.Deployment != key.Deployment || saved.ModelVersion != key.ModelVersion || saved.Canonical != job.Canonical.Metadata || (saved.Phase != "recognition" && (saved.Phase != "verified" || !recognitionCheckpointHash.MatchString(saved.Result.SemanticSHA256))) || !validRecognitionCheckpoint(saved) {
 		return nil, onlinebulletins.ErrExtractionJob
 	}
 	return &saved, tx.Commit()

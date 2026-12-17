@@ -44,4 +44,10 @@ func TestPrivateAssistantCannotUseCMSToken(t *testing.T) {
 	if configuredAssistant(get, repo) == nil {
 		t.Fatal("private route disabled")
 	}
+	delete(env, "HHC_AI_URL")
+	delete(env, "HHC_AI_CMS_TOKEN")
+	env["HHC_AI_ASSISTANT_URL"] = "https://hhc-ai-api.internal"
+	if configuredAssistant(get, repo) == nil {
+		t.Fatal("assistant must work during CMS rollback")
+	}
 }

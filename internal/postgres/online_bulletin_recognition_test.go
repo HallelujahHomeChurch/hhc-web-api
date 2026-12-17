@@ -21,11 +21,23 @@ func TestRecognitionCheckpointIsImmutableAndLeaseFenced(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkpoint := onlinebulletins.RecognitionCheckpoint{Canonical: job.Canonical.Metadata, Page: 1, Phase: "verified", InputSHA256: strings.Repeat("b", 64), ProtocolSHA256: strings.Repeat("c", 64), Deployment: "hhc-bulletin-ai", ModelVersion: "2026-10-26", Result: onlinebulletins.RecognitionResult{SemanticSHA256: strings.Repeat("d", 64), Page: 1, Blocks: []onlinebulletins.RecognitionBlock{}, UnassignedIDs: []string{}}, Usage: onlinebulletins.RecognitionUsage{Model: "hhc-bulletin-ai", InputTokens: 100, OutputTokens: 20}}
+	first := checkpoint
+	first.Phase = "recognition"
+	first.Result.SemanticSHA256 = ""
+	first.Usage.Requests = 1
+	first.TotalUsage = first.Usage
+	if err := repo.SaveRecognitionCheckpoint(t.Context(), *job, first, now); err != nil {
+		t.Fatal(err)
+	}
+	prior, err := repo.LoadRecognitionCheckpoint(t.Context(), *job, checkpoint, now)
+	if err != nil || prior == nil || prior.Phase != "recognition" {
+		t.Fatal("lost first pass", err)
+	}
 	if err := repo.SaveRecognitionCheckpoint(context.Background(), *job, checkpoint, now); err != nil {
 		t.Fatal(err)
 	}
 	saved, err := repo.LoadRecognitionCheckpoint(context.Background(), *job, checkpoint, now)
-	if err != nil || saved == nil || saved.Result.Page != 1 || saved.Usage.InputTokens != 100 {
+	if err != nil || saved == nil || saved.Phase != "verified" || saved.Result.Page != 1 || saved.Usage.InputTokens != 100 {
 		t.Fatal("checkpoint not resumable", saved, err)
 	}
 	if err := repo.SaveRecognitionCheckpoint(context.Background(), *job, checkpoint, now); err != nil {

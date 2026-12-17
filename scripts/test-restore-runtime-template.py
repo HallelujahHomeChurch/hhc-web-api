@@ -35,8 +35,8 @@ class Restore(unittest.TestCase):
     def test_ai_switch_preserves_each_predecessor(self):
         import runpy
         check=runpy.run_path(str(Path(__file__).with_name("private-ai.py")))["check_catalog"]
-        direct=dict(enabled=False,cms="",assistant="",pdf="",origin="")
-        private=dict(enabled=True,cms="a"*32,assistant="b"*32,pdf="c"*32,origin="https://hhc-ai-api.internal.test.region.azurecontainerapps.io")
+        direct=dict(enabled=False,pdfEnabled=False,assistantEnabled=False,cms="",assistant="",pdf="",origin="")
+        private=dict(enabled=True,pdfEnabled=False,assistantEnabled=False,cms="a"*32,assistant="b"*32,pdf="c"*32,origin="https://hhc-ai-api.internal.test.region.azurecontainerapps.io")
         old=[dict(name="azure-openai-api-key",url="https://runtime.vault.azure.net/secrets/hhc-web-azure-openai-api-key")]
         both=old+[dict(name=f"ai-{key}-token",url=f"https://legacy.vault.azure.net/secrets/hhc-ai-api-{key}-token/{private[key]}") for key in ("cms","assistant")]
         check(private,old,"legacy","runtime",True)

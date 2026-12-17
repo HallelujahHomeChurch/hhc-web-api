@@ -27,8 +27,14 @@ func configuredAssistant(getenv func(string) string, repo *postgres.Repository) 
 	policy := strings.TrimSpace(getenv("STAFF_ASSISTANT_AZURE_POLICY"))
 	endpoint := getenv("STAFF_ASSISTANT_AZURE_ENDPOINT")
 	azure := airesponses.Azure(endpoint, getenv("STAFF_ASSISTANT_AZURE_DEPLOYMENT"), getenv("STAFF_ASSISTANT_AZURE_API_KEY"), policy, nil)
-	client, err := azure.OptIn(getenv, "ASSISTANT")
-	if err != nil || (!airesponses.PrivateEnabled(getenv, "ASSISTANT") && (policy == "" || !strings.HasPrefix(endpoint, "https://"))) || minute < 1 || day < 1 || month < 1 || repo == nil {
+	assistantEnv := func(k string) string {
+		if k == "HHC_AI_URL" && getenv("HHC_AI_ASSISTANT_URL") != "" {
+			return getenv("HHC_AI_ASSISTANT_URL")
+		}
+		return getenv(k)
+	}
+	client, err := azure.OptIn(assistantEnv, "ASSISTANT")
+	if err != nil || (!airesponses.PrivateEnabled(assistantEnv, "ASSISTANT") && (policy == "" || !strings.HasPrefix(endpoint, "https://"))) || minute < 1 || day < 1 || month < 1 || repo == nil {
 		slog.Warn("staff assistant unavailable: incomplete configuration")
 		return nil
 	}

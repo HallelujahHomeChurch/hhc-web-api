@@ -205,7 +205,7 @@ func runBatch(ctx context.Context) error {
 			} else {
 				inference, cancel := context.WithTimeout(ctx, 20*time.Second)
 				var err error
-				evidence, err = client.PlanLayoutRepair(inference, job, issues)
+				evidence, err = client.PlanLayoutRepair(airesponses.WithReviewPass(airesponses.WithReviewJob(inference, "layout/"+job.ID), len(job.RepairSteps)), job, issues)
 				cancel()
 				slog.Info("bulletin layout repair inference", "job", job.ID, "revision", job.Revision, "model", evidence.Usage.Model, "requests", evidence.Usage.Requests, "inputTokens", evidence.Usage.InputTokens, "outputTokens", evidence.Usage.OutputTokens, "planReady", err == nil)
 				if evidence.InputSHA256 != "" {

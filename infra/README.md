@@ -328,3 +328,16 @@ routing set enabled=false while retaining the same complete set of pins.
 Do not clear or rotate pins until all old revisions and jobs have drained.
 The extractor restores its exact captured identity set, configuration and
 template on failure. Never approve an incomplete what-if or unknown deletion.
+
+Set enabled for CMS, assistantEnabled for the assistant and pdfEnabled for the extractor in
+separate changes. First stage the complete pinned catalog with all flags
+false. Keep Azure settings available during the rollback window. Review a
+complete what-if for both resources, including scoped identity sets and the
+removed environment entries. If producer rollout fails after the extractor
+was accepted, restore the old PDF route on the compatible image. Do not
+downgrade a consumer that may already have new-format work.
+
+The assistant uses its own assistantEnabled route flag and HHC_AI_ASSISTANT_URL
+so CMS routing can be reverted independently. Separate STAFF_ASSISTANT_ENABLED,
+console and reviewed usage limits are still required. A route change alone
+never admits staff. Confirm pins before switching one caller at a time.

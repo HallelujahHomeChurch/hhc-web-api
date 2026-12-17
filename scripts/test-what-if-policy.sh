@@ -5,6 +5,12 @@ eval "$(python3 scripts/test_no_cloud.py)"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
+# Exercise legacy fixtures independently of the checked-in rollout phase.
+python3 scripts/private-ai.py >/dev/null
+mkdir -p "$tmp/baseline/scripts" "$tmp/baseline/infra"
+cp scripts/check-what-if.sh scripts/private-ai.py scripts/deployment_config.py "$tmp/baseline/scripts/"
+cd "$tmp/baseline"
+echo '{"enabled":false,"pdfEnabled":false,"assistantEnabled":false,"origin":"","cms":"","assistant":"","pdf":""}' > infra/private-ai.json
 cat >"$tmp/safe.json" <<'JSON'
 {"changes":[
   {"resourceId":"/subscriptions/test/resourceGroups/example-group/providers/Microsoft.App/containerApps/hhc-web-api","changeType":"Modify","delta":[{"path":"properties.template.containers","propertyChangeType":"Array","children":[{"path":"image","propertyChangeType":"Modify"}]}]},
@@ -222,20 +228,50 @@ jq '.changes[0].changeType="Modify"
 mkdir -p "$tmp/private/scripts" "$tmp/private/infra"
 cp scripts/check-what-if.sh scripts/private-ai.py scripts/deployment_config.py "$tmp/private/scripts/"
 cat > "$tmp/private/infra/private-ai.json" <<'JSON'
-{"enabled":true,"origin":"https://hhc-ai-api.internal.test.region.azurecontainerapps.io","cms":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","assistant":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","pdf":"cccccccccccccccccccccccccccccccc"}
+{"enabled":true,"assistantEnabled":true,"pdfEnabled":true,"origin":"https://hhc-ai-api.internal.test.region.azurecontainerapps.io","cms":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","assistant":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","pdf":"cccccccccccccccccccccccccccccccc"}
 JSON
 jq '"/subscriptions/test/resourceGroups/hhc-ai-api/providers/Microsoft.ManagedIdentity/userAssignedIdentities/hhc-ai-api-caller-pdf" as $id |
   .changes[0].after |= (
     .identity.userAssignedIdentities[$id]={} |
-    .properties.configuration.secrets[1]={name:"ai-pdf-token",identity:$id,keyVaultUrl:"https://example-legacy-kv.vault.azure.net/secrets/hhc-ai-api-pdf-token/cccccccccccccccccccccccccccccccc"} |
-    .properties.template.containers[0].env |= (map(select(.name | startswith("AZURE_OPENAI_") | not)) +
+    .properties.configuration.secrets[2]={name:"ai-pdf-token",identity:$id,keyVaultUrl:"https://example-legacy-kv.vault.azure.net/secrets/hhc-ai-api-pdf-token/cccccccccccccccccccccccccccccccc"} |
+    .properties.template.containers[0].env |= (map(select(.name == "AZURE_OPENAI_DEPLOYMENT" or (.name | startswith("AZURE_OPENAI_") | not))) +
     [{name:"HHC_AI_URL",value:"https://hhc-ai-api.internal.test.region.azurecontainerapps.io"},{name:"HHC_AI_PDF_TOKEN",secretRef:"ai-pdf-token"}]))' "$tmp/extractor-ai.json" > "$tmp/shared.json"
 (cd "$tmp/private"; ./scripts/check-what-if.sh "$tmp/shared.json")
-for mutation in '.properties.configuration.secrets[1].identity="other"' '.properties.configuration.secrets[1].keyVaultUrl+="0"' '.properties.template.containers[0].env+=[{name:"AZURE_OPENAI_API_KEY",value:"x"}]'; do
+for mutation in '.properties.configuration.secrets[2].identity="other"' '.properties.configuration.secrets[2].keyVaultUrl+="0"' '.properties.template.containers[0].env+=[{name:"AZURE_OPENAI_API_KEY",value:"x"}]'; do
   jq ".changes[0].after |= ($mutation)" "$tmp/shared.json" > "$tmp/mixed.json"
   if (cd "$tmp/private"; ./scripts/check-what-if.sh "$tmp/mixed.json"); then exit 1; fi
 done
 
+(
+  cd "$tmp/private"
+  echo '{"changes":[]}' > empty.json
+  if ./scripts/check-what-if.sh empty.json; then exit 1; fi
+  if ./scripts/check-what-if.sh "$tmp/shared.json" preview; then exit 1; fi
+  jq --slurpfile direct "$tmp/extractor-ai.json" '
+    .changes[0].before=$direct[0].changes[0].after |
+    .changes[0] |= (.delta=[.before.properties.template.containers[0].env|to_entries[]|select(.value.name=="AZURE_OPENAI_API_KEY")|{propertyChangeType:"Delete",path:"properties.template.containers[0].env[\(.key)]",before:.value}]) |
+    "/subscriptions/test/resourceGroups/hhc-ai-api/providers/Microsoft.ManagedIdentity/userAssignedIdentities/hhc-ai-api-caller-" as $prefix |
+    .changes[0].after.properties.configuration.secrets[0].identity as $api |
+    .changes+=[{resourceId:"/subscriptions/test/resourceGroups/example-group/providers/Microsoft.App/containerApps/hhc-web-api",changeType:"Modify",delta:[],after:{
+      identity:{type:"UserAssigned",userAssignedIdentities:{($api):{},($prefix+"cms"):{},($prefix+"assistant"):{}}},
+      properties:{configuration:{secrets:[["cms","aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],["assistant","bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]]|map({name:("ai-"+.[0]+"-token"),identity:($prefix+.[0]),keyVaultUrl:("https://example-legacy-kv.vault.azure.net/secrets/hhc-ai-api-"+.[0]+"-token/"+.[1])})},
+      template:{containers:[{name:"hhc-web-api",env:[{name:"HHC_AI_URL",value:"https://hhc-ai-api.internal.test.region.azurecontainerapps.io"},{name:"HHC_AI_CMS_TOKEN",secretRef:"ai-cms-token"},{name:"HHC_AI_ASSISTANT_URL",value:"https://hhc-ai-api.internal.test.region.azurecontainerapps.io"},{name:"HHC_AI_ASSISTANT_TOKEN",secretRef:"ai-assistant-token"}]}]}}
+    }}]' "$tmp/shared.json" > forward.json
+  ./scripts/check-what-if.sh forward.json preview
+  for change in '.changes[1].after.identity.userAssignedIdentities.extra={}' '.changes[1].after.properties.configuration.secrets[0].identity="other"' '.changes[0].delta[0].before.name="DATABASE_URL"' '.changes[0].delta[0].path="properties.configuration.secrets[0]"'; do
+    jq "$change" forward.json > unsafe.json
+    if ./scripts/check-what-if.sh unsafe.json preview; then echo "Unsafe transition accepted" >&2; exit 1; fi
+  done
+  jq '.pdfEnabled=false' infra/private-ai.json > updated && mv updated infra/private-ai.json
+  jq '.changes[0] |= (.after as $private | .after=.before | .before=$private |
+     .after.identity=$private.identity | .after.properties.configuration.secrets=$private.properties.configuration.secrets |
+     .delta=[.before.properties.template.containers[0].env|to_entries[]|select(.value.name=="HHC_AI_PDF_TOKEN")|{propertyChangeType:"Delete",path:"properties.template.containers[0].env[\(.key)]",before:.value}])' forward.json > reverse.json
+  ./scripts/check-what-if.sh reverse.json preview
+  jq '.assistantEnabled=false' infra/private-ai.json > updated && mv updated infra/private-ai.json
+  jq '.changes[1] |= (.before=.after | .after.properties.template.containers[0].env |= map(select(.name|startswith("HHC_AI_ASSISTANT_")|not)) |
+     .delta=[.before.properties.template.containers[0].env|to_entries[]|select(.value.name=="HHC_AI_ASSISTANT_TOKEN")|{propertyChangeType:"Delete",path:"properties.template.containers[0].env[\(.key)]",before:.value}])' reverse.json > assistant-off.json
+  ./scripts/check-what-if.sh assistant-off.json preview
+)
 jq '.changes[0].after.properties.configuration.replicaTimeout=720 | .changes[0].after.properties.template.containers[0].env |= (map(if .name=="BULLETIN_EXTRACTION_ENABLED" then .value="true" else . end) + [{name:"BULLETIN_LLM_EXTRACTION_ENABLED",value:"true"}])' "$tmp/extractor-ai.json" > "$tmp/extractor-llm.json"
 ./scripts/check-what-if.sh "$tmp/extractor-llm.json"
 jq '.changes[0].after.properties.template.containers[0].env += [{name:"BULLETIN_SOURCE_PAPER_LAYOUT_ENABLED",value:"true"}]' "$tmp/extractor-llm.json" > "$tmp/extractor-v12.json"

@@ -79,3 +79,17 @@ func TestReviewLostResponseRetainsLedgerIdentity(t *testing.T) {
 		t.Fatal("unsafe ledger identities")
 	}
 }
+
+func TestReclaimedPageSharesItsOriginalPassIDs(t *testing.T) {
+	seen := map[string]bool{}
+	for _, job := range []string{"recognition/a/1", "recognition/a/2", "recognition/b/1", "layout/a", "classify/a"} {
+		for pass := range 4 {
+			id := func() string { return privateRequestID(WithReviewPass(WithReviewJob(t.Context(), job), pass)) }
+			first := id()
+			if seen[first] || first != id() {
+				t.Fatal("lost or duplicate pass identity")
+			}
+			seen[first] = true
+		}
+	}
+}
