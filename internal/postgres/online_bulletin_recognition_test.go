@@ -33,6 +33,15 @@ func TestRecognitionCheckpointIsImmutableAndLeaseFenced(t *testing.T) {
 	if err != nil || prior == nil || prior.Phase != "recognition" {
 		t.Fatal("lost first pass", err)
 	}
+	disagreed := first
+	disagreed.Phase = "verification"
+	disagreed.ErrorCode = "recognition_failed"
+	if err := repo.SaveRecognitionCheckpoint(t.Context(), *job, disagreed, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.LoadRecognitionCheckpoint(t.Context(), *job, checkpoint, now); !errors.Is(err, onlinebulletins.ErrRecognition) {
+		t.Fatal("unsafe restart after verification", err)
+	}
 	if err := repo.SaveRecognitionCheckpoint(context.Background(), *job, checkpoint, now); err != nil {
 		t.Fatal(err)
 	}

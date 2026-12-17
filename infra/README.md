@@ -341,3 +341,10 @@ The assistant uses its own assistantEnabled route flag and HHC_AI_ASSISTANT_URL
 so CMS routing can be reverted independently. Separate STAFF_ASSISTANT_ENABLED,
 console and reviewed usage limits are still required. A route change alone
 never admits staff. Confirm pins before switching one caller at a time.
+
+With private CMS routing active, switching off assistant routing deliberately
+disables AI suggestions. The local catalog remains available. Never fall back
+to a direct provider on missing configuration or a failed inference. A single
+successful PDF first read can resume at its independent verification. After
+an interrupted disagreement or repair without a verified checkpoint, stop
+for review of evidence and charges before creating another job.

@@ -315,14 +315,14 @@ jq -e --argjson aiConfig "$(cat infra/private-ai.json)" --argjson targets "$(pyt
     | ($change.after.properties.template.containers[0].env // []) as $new
     | ((if $private then ["AZURE_OPENAI_ENDPOINT","AZURE_OPENAI_API_KEY","AZURE_OPENAI_RAI_POLICY"]
        elif $pdf then ["HHC_AI_URL","HHC_AI_PDF_TOKEN"] else ["HHC_AI_URL","HHC_AI_CMS_TOKEN"] end) + (if ($pdf or $aiConfig.assistantEnabled) then [] else ["HHC_AI_ASSISTANT_URL","HHC_AI_ASSISTANT_TOKEN"] end)) as $removed
+    | ([range(1;($pp|length)+1) as $n | $change|getpath($pp[0:$n])|objects|.path?|strings]
+        | join(".") | gsub("\\[(?<i>[0-9]+)\\]"; ".\(.i)")
+        | [capture("^properties[.]template[.]containers[.]0[.]env[.](?<index>[0-9]+)([.](?<field>value|secretRef))?$")] | .[0]) as $match
     | $pinned and $change.changeType=="Modify" and ($pdf or ($change.resourceId|is_hhc_web_api_resource))
       and $prop.after==null and $prop.children==null and $pp[0]=="delta"
       and ([$old[].name] | unique | length)==($old|length)
       and all($old[]; .name as $name | any($new[]; .name==$name) or (($removed|index($name))!=null))
-      and ([range(1;($pp|length)+1) as $n | $change|getpath($pp[0:$n])|objects|.path?|strings]
-        | join(".") | gsub("\\[(?<i>[0-9]+)\\]"; ".\(.i)")
-        | [capture("^properties[.]template[.]containers[.]0[.]env[.](?<index>[0-9]+)([.](?<field>value|secretRef))?$")] | .[0]) as $match
-    | $match!=null and ($old[($match.index|tonumber)] as $entry |
+      and ($match|type)=="object" and ($old[($match.index|tonumber)] as $entry |
        ($removed|index($entry.name))!=null and all($new[];.name!=$entry.name)
        and $prop.before!=null and $prop.before==(if $match.field then $entry[$match.field] else $entry end));
   ((.changes|type)=="array" and (.changes|length)>0)

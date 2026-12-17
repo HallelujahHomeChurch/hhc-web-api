@@ -771,6 +771,7 @@ jobs:
           az containerapp job show -g "$RESOURCE_GROUP" -n hhc-web-bulletin-extractor -o json --only-show-errors \
             | jq -e 'select(all(.properties.configuration.secrets[]; (.value // "") == ""))' > "$RUNNER_TEMP/extractor-rollback.json"
           echo "PREVIOUS_EXTRACTOR_SNAPSHOT=$RUNNER_TEMP/extractor-rollback.json" >> "$GITHUB_ENV"
+          jq '[.properties.configuration.secrets[] | {name:.name,url:.keyVaultUrl}]' "$RUNNER_TEMP/extractor-rollback.json" | python3 scripts/private-ai.py --pdf-predecessor
           old_pdf="$(jq -r 'any(.properties.template.containers[0].env[]; .name=="HHC_AI_PDF_TOKEN")' "$RUNNER_TEMP/extractor-rollback.json")"
           if [[ "$old_pdf" != "$(python3 scripts/private-ai.py --pdf)" ]]; then
             echo "PDF_ROUTE_CHANGED=true" >> "$GITHUB_ENV"

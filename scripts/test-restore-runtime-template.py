@@ -39,6 +39,12 @@ class Restore(unittest.TestCase):
         private=dict(enabled=True,pdfEnabled=False,assistantEnabled=False,cms="a"*32,assistant="b"*32,pdf="c"*32,origin="https://hhc-ai-api.internal.test.region.azurecontainerapps.io")
         old=[dict(name="azure-openai-api-key",url="https://runtime.vault.azure.net/secrets/hhc-web-azure-openai-api-key")]
         both=old+[dict(name=f"ai-{key}-token",url=f"https://legacy.vault.azure.net/secrets/hhc-ai-api-{key}-token/{private[key]}") for key in ("cms","assistant")]
+        pdf=[dict(name="ai-pdf-token",url="https://legacy.vault.azure.net/secrets/hhc-ai-api-pdf-token/"+private["pdf"])]
+        check(private,pdf,"legacy","runtime",True,pdf=True)
+        with self.assertRaises(ValueError):
+            check(dict(private,pdf="e"*32),pdf,"legacy","runtime",True,pdf=True)
+        with self.assertRaises(ValueError):
+            check(dict(private,assistantEnabled="false"),pdf,"legacy","runtime",True,pdf=True)
         check(private,old,"legacy","runtime",True)
         check(dict(private,enabled=False),both,"legacy","runtime",True)
         for cfg,azure in [(direct,True),(private,False),(dict(private,cms="e"*32),True)]:

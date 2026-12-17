@@ -56,6 +56,18 @@ func (r *Repository) LoadRecognitionCheckpoint(ctx context.Context, job onlinebu
 	if json.Unmarshal(raw, &saved) != nil || saved.Page != key.Page || saved.InputSHA256 != key.InputSHA256 || saved.ProtocolSHA256 != key.ProtocolSHA256 || saved.Deployment != key.Deployment || saved.ModelVersion != key.ModelVersion || saved.Canonical != job.Canonical.Metadata || (saved.Phase != "recognition" && (saved.Phase != "verified" || !recognitionCheckpointHash.MatchString(saved.Result.SemanticSHA256))) || !validRecognitionCheckpoint(saved) {
 		return nil, onlinebulletins.ErrExtractionJob
 	}
+	if saved.Phase == "recognition" {
+		// Only a lone, successful first read is safe to resume. A later
+		// unverified attempt may represent a disagreement, a failed repair or
+		// an ambiguous charge. Do not overwrite it by starting a new pass.
+		var count int
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM hhc_web.online_bulletin_recognition_checkpoint WHERE job_id=$1 AND source_page=$2`, job.ID, key.Page).Scan(&count); err != nil {
+			return nil, err
+		}
+		if count != 1 {
+			return nil, onlinebulletins.ErrRecognition
+		}
+	}
 	return &saved, tx.Commit()
 }
 
