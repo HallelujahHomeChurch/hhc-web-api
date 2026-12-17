@@ -55,3 +55,27 @@ func TestPrivateRoutes(t *testing.T) {
 		t.Fatal(calls.Load())
 	}
 }
+
+func TestReviewLostResponseRetainsLedgerIdentity(t *testing.T) {
+	ids := make(chan string, 4)
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ids <- r.Header.Get("X-Request-ID")
+		http.Error(w, "unknown", 502)
+	}))
+	defer srv.Close()
+	p := privateRoute{client: srv.Client(), endpoint: srv.URL, token: strings.Repeat("fixture", 8)}
+	for _, job := range []string{"conversion/a", "conversion/a", "conversion/a", "conversion/b"} {
+		pass := 0
+		if len(ids) == 2 {
+			pass = 1
+		}
+		ctx := WithReviewPass(WithReviewJob(t.Context(), job), pass)
+		if _, err := p.do(ctx, []byte(payload), 1024); err == nil {
+			t.Fatal("accepted ambiguous result")
+		}
+	}
+	first, retry, second, other := <-ids, <-ids, <-ids, <-ids
+	if first != retry || first == second || first == other || uuid.MustParse(first).Version() != 4 {
+		t.Fatal("unsafe ledger identities")
+	}
+}

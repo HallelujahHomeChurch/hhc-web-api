@@ -320,3 +320,11 @@ and assistant bindings only. The extractor receives PDF only. The deployment
 name is retained as non-secret release metadata. Review the existing what-if
 and rollback gates before retiring the old provider bindings and permissions.
 The evaluation identity belongs only to a controlled offline runner.
+
+During the rollback window keep the original Azure endpoint, deployment and
+vault slot available even when private routing is enabled. The App keeps both
+catalogs. The revision gets only its selected bindings. To revert to direct
+routing set enabled=false while retaining the same complete set of pins.
+Do not clear or rotate pins until all old revisions and jobs have drained.
+The extractor restores its exact captured identity set, configuration and
+template on failure. Never approve an incomplete what-if or unknown deletion.

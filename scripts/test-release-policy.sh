@@ -295,7 +295,10 @@ grep -Fq 'raiPolicies/$AZURE_OPENAI_RAI_POLICY?api-version=2024-10-01' "$workflo
 grep -Fq '. as $policy' "$workflow"
 grep -Fq '$policy.properties.contentFilters[]' "$workflow"
 grep -Fq 'var translationConfigured = !empty(azureOpenAIEndpoint) && !empty(azureOpenAIDeployment)' infra/main.bicep
-test "$(grep -Fc 'translationConfigured ? [' infra/main.bicep)" -eq 3
+test "$(grep -Fc 'translationConfigured ? [' infra/main.bicep)" -eq 2
+grep -Fq 'var translationEnvironment = translationConfigured && !privateAI.enabled ? [' infra/main.bicep
+grep -Fq 'keepPrivateBindings ? take(aiBindings, 2) : [], translationConfigured ? [' infra/main.bicep
+grep -Fq 'var keepPrivateBindings = privateAI.enabled || !empty(privateAI.cms)' infra/main.bicep
 test "$(grep -Fc 'cmsTranslationEnabled ? [' infra/main.bicep)" -eq 0
 grep -Fq "{ name: 'CMS_TRANSLATION_ENABLED', value: cmsTranslationEnabled ? 'true' : 'false' }" infra/main.bicep
 grep -Fq "keyVaultUrl: '\${runtimeVault.properties.vaultUri}secrets/hhc-web-azure-openai-api-key'" infra/main.bicep

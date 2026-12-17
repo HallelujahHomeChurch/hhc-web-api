@@ -32,6 +32,19 @@ class Restore(unittest.TestCase):
                 self.assertTrue(payload['configuration']['dapr']['enabled'])
             else:self.assertNotIn('configuration',payload)
 
+    def test_ai_switch_preserves_each_predecessor(self):
+        import runpy
+        check=runpy.run_path(str(Path(__file__).with_name("private-ai.py")))["check_catalog"]
+        direct=dict(enabled=False,cms="",assistant="",pdf="",origin="")
+        private=dict(enabled=True,cms="a"*32,assistant="b"*32,pdf="c"*32,origin="https://hhc-ai-api.internal.test.region.azurecontainerapps.io")
+        old=[dict(name="azure-openai-api-key",url="https://runtime.vault.azure.net/secrets/hhc-web-azure-openai-api-key")]
+        both=old+[dict(name=f"ai-{key}-token",url=f"https://legacy.vault.azure.net/secrets/hhc-ai-api-{key}-token/{private[key]}") for key in ("cms","assistant")]
+        check(private,old,"legacy","runtime",True)
+        check(dict(private,enabled=False),both,"legacy","runtime",True)
+        for cfg,azure in [(direct,True),(private,False),(dict(private,cms="e"*32),True)]:
+            with self.assertRaises(ValueError):
+                check(cfg,both,"legacy","runtime",azure)
+
     def test_azure_failure_is_redacted(self):
         with patch.object(restore.subprocess,'run',return_value=subprocess.CompletedProcess([],1,'','sensitive-marker')):
             with self.assertRaisesRegex(ValueError,'values withheld') as caught:restore.azure('anything')

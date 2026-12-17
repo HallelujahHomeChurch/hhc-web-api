@@ -736,6 +736,8 @@ jobs:
             printf '%s/%s@%s\n' "$ACR_LOGIN_SERVER" "$repository" "$digest"
           }
 
+          az containerapp show -g "$RESOURCE_GROUP" -n "$API_APP_NAME" --only-show-errors \
+            --query 'properties.configuration.secrets[].{name:name,url:keyVaultUrl}' -o json | python3 scripts/private-ai.py --predecessor
           revision="$(az containerapp show -g "$RESOURCE_GROUP" -n "$API_APP_NAME" \
             --query properties.latestReadyRevisionName -o tsv --only-show-errors)"
           test -n "$revision"

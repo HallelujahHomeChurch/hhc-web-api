@@ -15,7 +15,12 @@ jq -e --arg image "$previous" --arg scope "${scope}/providers/Microsoft.App/jobs
  | select(all(.properties.configuration.secrets[]; (.value // "") == ""))
  | select(.properties.configuration.dapr == null and ((.properties.configuration.identitySettings // []) | length) == 0)
  | select(all(.properties.template.containers[]; .imageType == null or .imageType == "ContainerImage"))
- | {properties:{configuration:(.properties.configuration | del(.dapr,.identitySettings)),template:.properties.template}}
+ | ($scope | sub("/providers/Microsoft.App/jobs/hhc-web-bulletin-extractor$";"")) as $group
+ | ($group + "/providers/Microsoft.ManagedIdentity/userAssignedIdentities/hhc-web-api-identity") as $api
+ | (($group|split("/resourceGroups/")[0])+"/resourceGroups/hhc-ai-api/providers/Microsoft.ManagedIdentity/userAssignedIdentities/hhc-ai-api-caller-pdf") as $pdf
+ | (any(.properties.template.containers[0].env[]; .name=="HHC_AI_PDF_TOKEN" and .secretRef=="ai-pdf-token")) as $private
+ | select(.identity.type=="UserAssigned" and ((.identity.userAssignedIdentities|keys|map(ascii_downcase)|sort)==((if $private then [$api,$pdf] else [$api] end)|map(ascii_downcase)|sort)))
+ | {identity:{type:.identity.type,userAssignedIdentities:(.identity.userAssignedIdentities|map_values({}))},properties:{configuration:(.properties.configuration | del(.dapr,.identitySettings)),template:.properties.template}}
  | .properties.template.containers |= map(del(.imageType))
  | .properties.configuration.scheduleTriggerConfig = (.properties.configuration.scheduleTriggerConfig // null)
  | .properties.configuration.eventTriggerConfig = (.properties.configuration.eventTriggerConfig // null)
@@ -33,6 +38,7 @@ for attempt in {1..60}; do
 done
 [[ "$state" == Succeeded ]]
 jq -e --slurpfile target "$work/payload.json" '
+ select(.identity.type==$target[0].identity.type and ((.identity.userAssignedIdentities|keys|map(ascii_downcase)|sort)==($target[0].identity.userAssignedIdentities|keys|map(ascii_downcase)|sort))) |
  {configuration:(.properties.configuration | del(.dapr,.identitySettings)),
   template:(.properties.template | .containers |= map(del(.imageType)))}
  | .configuration.scheduleTriggerConfig = (.configuration.scheduleTriggerConfig // null)

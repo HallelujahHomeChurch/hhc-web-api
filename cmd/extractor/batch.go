@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"time"
 
+	"github.com/HallelujahHomeChurch/hhc-web-api/internal/airesponses"
 	"github.com/HallelujahHomeChurch/hhc-web-api/internal/assetclient"
 	"github.com/HallelujahHomeChurch/hhc-web-api/internal/config"
 	"github.com/HallelujahHomeChurch/hhc-web-api/internal/onlinebulletins"
@@ -179,11 +180,14 @@ func runBatch(ctx context.Context) error {
 			}
 			var saved []onlinebulletins.UpdateAttempt
 			for _, attempt := range job.AssessmentAttempts {
+				if cfg.PrivateAI && attempt.ErrorCode != "" {
+					return onlinebulletins.ErrUpdatePlan
+				}
 				if attempt.ErrorCode == "" {
 					saved = append(saved, attempt)
 				}
 			}
-			_, err = client.ResumeVerifiedUpdate(ctx, input, saved, func(attempt onlinebulletins.UpdateAttempt) error {
+			_, err = client.ResumeVerifiedUpdate(airesponses.WithReviewJob(ctx, "conversion/"+job.ID), input, saved, func(attempt onlinebulletins.UpdateAttempt) error {
 				deadline := time.Now().Add(5 * time.Second)
 				if job.LeaseUntil.Before(deadline) {
 					deadline = job.LeaseUntil
@@ -225,7 +229,7 @@ func runBatch(ctx context.Context) error {
 			return result, err
 		}
 		worker.Update = func(ctx context.Context, job onlinebulletins.UpdateJob) (onlinebulletins.UpdateEvidence, error) {
-			return client.ResumeVerifiedUpdate(ctx, job.Input, job.SavedAttempts, func(attempt onlinebulletins.UpdateAttempt) error {
+			return client.ResumeVerifiedUpdate(airesponses.WithReviewJob(ctx, "update/"+job.ID), job.Input, job.SavedAttempts, func(attempt onlinebulletins.UpdateAttempt) error {
 				deadline := time.Now().Add(5 * time.Second)
 				if job.LeaseUntil.Before(deadline) {
 					deadline = job.LeaseUntil

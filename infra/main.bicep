@@ -84,7 +84,8 @@ var watermarkQueueUrl = 'https://${queueStorageAccountName}.queue.${az.environme
 var watermarkPoisonQueueUrl = 'https://${queueStorageAccountName}.queue.${az.environment().suffixes.storage}/${watermarkPoisonQueueName}'
 var azureOpenAIRaiPolicyName = 'hhc-cms-translation-v1'
 var privateAI = loadJsonContent('private-ai.json')
-var translationConfigured = !empty(azureOpenAIEndpoint) && !empty(azureOpenAIDeployment) && !privateAI.enabled
+var translationConfigured = !empty(azureOpenAIEndpoint) && !empty(azureOpenAIDeployment)
+var keepPrivateBindings = privateAI.enabled || !empty(privateAI.cms)
 var aiBindings = [for purpose in ['cms', 'assistant', 'pdf']: {
   name: 'ai-${purpose}-token'
   identity: resourceId('hhc-ai-api', 'Microsoft.ManagedIdentity/userAssignedIdentities', 'hhc-ai-api-caller-${purpose}')
@@ -118,7 +119,7 @@ var commonEnvironment = [
   { name: 'PUBLIC_BASE_URL', value: 'https://www.alive.org.tw/assets' }
   { name: 'OUTBOX_MAX_ATTEMPTS', value: '20' }
 ]
-var translationEnvironment = translationConfigured ? [
+var translationEnvironment = translationConfigured && !privateAI.enabled ? [
   { name: 'AZURE_OPENAI_ENDPOINT', value: azureOpenAIEndpoint }
   { name: 'AZURE_OPENAI_DEPLOYMENT', value: azureOpenAIDeployment }
   { name: 'AZURE_OPENAI_API_KEY', secretRef: 'azure-openai-api-key' }
@@ -331,7 +332,7 @@ resource api 'Microsoft.App/containerApps@2025-01-01' = if (deployRuntime) {
   location: location
   identity: {
     type: 'UserAssigned'
-    userAssignedIdentities: union({ '${apiIdentity.id}': {} }, privateAI.enabled ? {
+    userAssignedIdentities: union({ '${apiIdentity.id}': {} }, keepPrivateBindings ? {
       '${aiBindings[0].identity}': {}
       '${aiBindings[1].identity}': {}
     } : {})
@@ -373,7 +374,7 @@ resource api 'Microsoft.App/containerApps@2025-01-01' = if (deployRuntime) {
           keyVaultUrl: '${runtimeVault.properties.vaultUri}secrets/database-url'
           identity: apiIdentity.id
         }
-      ], privateAI.enabled ? take(aiBindings, 2) : translationConfigured ? [
+      ], keepPrivateBindings ? take(aiBindings, 2) : [], translationConfigured ? [
         {
           name: 'azure-openai-api-key'
           keyVaultUrl: '${runtimeVault.properties.vaultUri}secrets/hhc-web-azure-openai-api-key'

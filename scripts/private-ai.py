@@ -2,19 +2,40 @@
 from pathlib import Path
 import json
 import re
+import os
+import sys
 
 def validate(cfg):
     if set(cfg) != {"enabled", "origin", "cms", "assistant", "pdf"} or type(cfg["enabled"]) is not bool:
         raise ValueError("invalid private AI bindings")
-    if not cfg["enabled"]:
-        if any(cfg[k] != "" for k in ("origin", "cms", "assistant", "pdf")):
-            raise ValueError("partial AI settings")
+    if not cfg["enabled"] and all(cfg[k] == "" for k in ("origin", "cms", "assistant", "pdf")):
         return "false"
     if not re.fullmatch(r"https://hhc-ai-api\.internal\.[a-z0-9-]+\.[a-z0-9-]+\.azurecontainerapps\.io", cfg["origin"]):
         raise ValueError("invalid private origin")
     if not all(re.fullmatch(r"[a-f0-9]{32}", cfg[k]) for k in ("cms", "assistant", "pdf")):
         raise ValueError("missing pinned versions")
-    return "true"
+    return "true" if cfg["enabled"] else "false"
+
+def check_catalog(cfg, slots, vault, runtime, azure):
+    validate(cfg)
+    allowed = {}
+    if cfg["cms"]:
+        for key in ("cms","assistant"):
+            allowed[f"ai-{key}-token"] = f"https://{vault}.vault.azure.net/secrets/hhc-ai-api-{key}-token/{cfg[key]}"
+    if azure:
+        allowed["azure-openai-api-key"] = f"https://{runtime}.vault.azure.net/secrets/hhc-web-azure-openai-api-key"
+    for slot in slots:
+        name = slot["name"]
+        if name in ("ai-cms-token","ai-assistant-token","azure-openai-api-key"):
+            if name not in allowed or slot.get("url") != allowed.pop(name):
+                raise ValueError("cannot remove or rotate a predecessor binding")
 
 if __name__ == "__main__":
-    print(validate(json.loads((Path(__file__).resolve().parents[1] / "infra/private-ai.json").read_text())))
+    cfg = json.loads((Path(__file__).resolve().parents[1] / "infra/private-ai.json").read_text())
+    if sys.argv[1:] == ["--predecessor"]:
+        check_catalog(cfg, json.load(sys.stdin), os.environ["LEGACY_KEY_VAULT_NAME"],
+                      os.environ["RUNTIME_KEY_VAULT_NAME"], bool(os.getenv("AZURE_OPENAI_ENDPOINT") and os.getenv("AZURE_OPENAI_DEPLOYMENT")))
+    elif len(sys.argv) == 1:
+        print(validate(cfg))
+    else:
+        raise SystemExit(2)

@@ -3,10 +3,12 @@ package airesponses
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"io"
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/google/uuid"
@@ -50,6 +52,34 @@ func privateClient(get func(string) string, work string) (*Client, error) {
 	return &Client{deployment: "private", remote: route}, nil
 }
 
+type reviewJobKey struct{}
+type reviewPassKey struct{}
+
+// WithReviewJob binds the two independent PDF verification passes to the
+// durable job, never to the worker lease or retry number.
+func WithReviewJob(ctx context.Context, job string) context.Context {
+	return context.WithValue(ctx, reviewJobKey{}, job)
+}
+
+func WithReviewPass(ctx context.Context, pass int) context.Context {
+	return context.WithValue(ctx, reviewPassKey{}, pass)
+}
+
+func privateRequestID(ctx context.Context) string {
+	job, _ := ctx.Value(reviewJobKey{}).(string)
+	pass, ok := ctx.Value(reviewPassKey{}).(int)
+	if job == "" || !ok {
+		return uuid.NewString()
+	}
+	// The job ID already carries random entropy. Domain-separate the two
+	// streams and encode the resulting bits in the service UUIDv4 envelope.
+	sum := sha256.Sum256([]byte("hhc.review.v1/" + job + "/" + strconv.Itoa(pass)))
+	id := uuid.UUID(sum[:16])
+	id[6] = id[6]&15 | 64
+	id[8] = id[8]&63 | 128
+	return id.String()
+}
+
 // The private service owns all provider decisions. Do not forward caller
 // headers, retry, or make a second request after an ambiguous result.
 func (p *privateRoute) do(ctx context.Context, body []byte, max int64) (Result, error) {
@@ -59,7 +89,7 @@ func (p *privateRoute) do(ctx context.Context, body []byte, max int64) (Result, 
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+p.token)
-	req.Header.Set("X-Request-ID", uuid.NewString())
+	req.Header.Set("X-Request-ID", privateRequestID(ctx))
 	if p.revision != "" {
 		req.Header.Set("X-AI-Expected-Revision", p.revision)
 	}
