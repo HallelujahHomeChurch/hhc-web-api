@@ -32,3 +32,16 @@ func TestAssistantConsoleDoesNotDependOnRegistration(t *testing.T) {
 		t.Fatal("registration unexpectedly disabled")
 	}
 }
+
+func TestPrivateAssistantCannotUseCMSToken(t *testing.T) {
+	env := map[string]string{"STAFF_ASSISTANT_ENABLED": "true", "STAFF_ASSISTANT_CONSOLE_ENABLED": "true", "STAFF_ASSISTANT_PER_MINUTE": "2", "STAFF_ASSISTANT_PER_DAY": "3", "STAFF_ASSISTANT_MONTHLY_LIMIT": "10", "HHC_AI_URL": "https://hhc-ai-api.internal", "HHC_AI_CMS_TOKEN": "synthetic-service-identity-for-tests"}
+	get := func(k string) string { return env[k] }
+	repo := postgres.New(nil)
+	if configuredAssistant(get, repo) != nil {
+		t.Fatal("CMS token reused")
+	}
+	env["HHC_AI_ASSISTANT_TOKEN"] = "independent-assistant-service-token-for-tests"
+	if configuredAssistant(get, repo) == nil {
+		t.Fatal("private route disabled")
+	}
+}

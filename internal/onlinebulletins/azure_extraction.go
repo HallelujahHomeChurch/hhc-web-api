@@ -100,6 +100,14 @@ func NewAzureExtractor(endpoint, deployment, key, policy string, client *http.Cl
 	return &AzureExtractor{deployment, provider}, nil
 }
 
+func NewPrivateExtractor(getenv func(string) string) (*AzureExtractor, error) {
+	c := &AzureExtractor{deployment: RecognitionDeployment}
+	if err := c.ConfigurePrimary(getenv); err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
 func (c *AzureExtractor) ConfigurePrimary(getenv func(string) string) error {
 	// Recognition evidence pins the model and revision, including verification and repair.
 	if m := getenv("CMS_OPENAI_RECOGNITION_MODEL"); m != "" && m != RecognitionModelName+"-"+RecognitionModelVersion {

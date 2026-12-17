@@ -3,6 +3,9 @@ package airesponses
 // OptIn is called only at the composition root. Each operation needs a
 // separate explicit model, even if it shares a project and proxy.
 func (c *Client) OptIn(getenv func(string) string, workload string) (*Client, error) {
+	if PrivateEnabled(getenv, privateOwner[workload]) {
+		return privateClient(getenv, workload)
+	}
 	if c == nil {
 		return nil, ErrUnavailable
 	}

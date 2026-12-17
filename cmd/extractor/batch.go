@@ -150,11 +150,17 @@ func runBatch(ctx context.Context) error {
 	}
 
 	if cfg.LLMEnabled {
-		client, err := onlinebulletins.NewAzureExtractor(cfg.AzureEndpoint, onlinebulletins.RecognitionDeployment, cfg.AzureAPIKey, cfg.AzureRAIPolicy, nil)
-		if err != nil {
-			return err
+		var client *onlinebulletins.AzureExtractor
+		var err error
+		if cfg.PrivateAI {
+			client, err = onlinebulletins.NewPrivateExtractor(os.Getenv)
+		} else {
+			client, err = onlinebulletins.NewAzureExtractor(cfg.AzureEndpoint, onlinebulletins.RecognitionDeployment, cfg.AzureAPIKey, cfg.AzureRAIPolicy, nil)
+			if err == nil {
+				err = client.ConfigurePrimary(os.Getenv)
+			}
 		}
-		if err := client.ConfigurePrimary(os.Getenv); err != nil {
+		if err != nil {
 			return errInvalidJob
 		}
 		coverage, err := onlinebulletins.LoadRecognitionFontCoverage(filepath.Join(filepath.Dir(templateManifestFile), "font-coverage.json"), assets)
@@ -277,12 +283,11 @@ func runBatch(ctx context.Context) error {
 			return runner.Run(ctx, job, geometry, pages, images)
 		}
 	}
-	if cfg.AzureEndpoint != "" && cfg.AzureDeployment != "" && cfg.AzureAPIKey != "" && cfg.AzureRAIPolicy != "" {
+	if cfg.PrivateAI || cfg.AzureEndpoint != "" && cfg.AzureDeployment != "" && cfg.AzureAPIKey != "" && cfg.AzureRAIPolicy != "" {
 		classifier := onlinebulletins.NewAzureClassifier(cfg.AzureEndpoint, cfg.AzureDeployment, cfg.AzureAPIKey, nil, cfg.AzureRAIPolicy)
-		if err := classifier.ConfigurePrimary(os.Getenv); err != nil {
-			return errInvalidJob
+		if err := classifier.ConfigurePrimary(os.Getenv); err == nil {
+			worker.Classify = classifier.Classify
 		}
-		worker.Classify = classifier.Classify
 	}
 	queue, err := onlinebulletins.NewWakeQueue(cfg.QueueURL, cfg.PoisonQueueURL, cfg.LLMEnabled)
 	if err != nil {
