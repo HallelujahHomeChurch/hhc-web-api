@@ -186,8 +186,12 @@ jobs:
             exit 1
           fi
           [[ "$BULLETIN_LLM_EXTRACTION_ENABLED" == false || "$BULLETIN_LLM_EXTRACTION_ENABLED" == true ]] || exit 1
-          if [[ "$BULLETIN_LLM_EXTRACTION_ENABLED" == true ]]; then
+          private_ai="$(python3 scripts/private-ai.py)"
+          if [[ "$BULLETIN_LLM_EXTRACTION_ENABLED" == true && "$private_ai" != true ]]; then
             [[ "$BULLETIN_EXTRACTION_ENABLED" == true && -n "$AZURE_OPENAI_ENDPOINT" && -n "$AZURE_OPENAI_DEPLOYMENT" ]] || exit 1
+          fi
+          if [[ "$BULLETIN_LLM_EXTRACTION_ENABLED" == true ]]; then
+            [[ "$BULLETIN_EXTRACTION_ENABLED" == true ]] || exit 1
           fi
           test -n "$BULLETIN_EXTRACTOR_ASSET_AUDIENCE"
           case "${BULLETIN_WORKER_IDENTITY_ENABLED:-false}:${BULLETIN_WORKER_ASSET_AUTH:-dapr}" in
@@ -198,6 +202,7 @@ jobs:
             test -n "${!name:-}" || { echo "Missing repository variable: ${name}" >&2; exit 1; }
           done
           translation_configured=false
+          if [[ "$private_ai" == true ]]; then translation_configured=true; fi
           if [[ -n "$AZURE_OPENAI_ENDPOINT" || -n "$AZURE_OPENAI_DEPLOYMENT" ]]; then
             test -n "$AZURE_OPENAI_ENDPOINT" && test -n "$AZURE_OPENAI_DEPLOYMENT" || {
               echo "AZURE_OPENAI_ENDPOINT and AZURE_OPENAI_DEPLOYMENT must be configured together" >&2
@@ -697,9 +702,11 @@ jobs:
             if [[ "$AZURE_OPENAI_DEPLOYMENT" == hhc-content-ai ]]; then
               az cognitiveservices account deployment show -g "$RESOURCE_GROUP" -n "$AZURE_OPENAI_ACCOUNT_NAME" --deployment-name hhc-content-ai -o json --only-show-errors | jq -e '.properties.provisioningState == "Succeeded" and .properties.model.name == "gpt-6-luna" and .properties.model.version == "2026-09-22" and .properties.versionUpgradeOption == "NoAutoUpgrade"' >/dev/null
             fi
+            if [[ "$(python3 scripts/private-ai.py)" == false ]]; then
             translation_secret_name="$(az keyvault secret show --vault-name "$RUNTIME_KEY_VAULT_NAME" \
               --name hhc-web-azure-openai-api-key --query name --output tsv --only-show-errors)"
             [[ "$translation_secret_name" == "hhc-web-azure-openai-api-key" ]]
+            fi
           fi
           if [[ -n "$VIDEO_MEDIA_BASE_URL" ]]; then
             video_secret_name="$(az keyvault secret show --vault-name "$RUNTIME_KEY_VAULT_NAME" \

@@ -309,3 +309,14 @@ with the same revision and inputs. Build, migrations, extractor, watermark
 and content-import deployments belong to the normal release. A newer Bicep
 revision needs a successful default-off normal release before this workflow
 can use its image. The source release evidence must still be available.
+
+### Shared inference cutover
+
+Keep private-ai.json disabled until the service, scoped caller identities,
+versioned secret references and a private synthetic smoke test are accepted.
+In a separate reviewed change set enabled, the exact internal HTTPS origin and
+three 32-character secret version IDs. Do not store tokens. API receives CMS
+and assistant bindings only. The extractor receives PDF only. The deployment
+name is retained as non-secret release metadata. Review the existing what-if
+and rollback gates before retiring the old provider bindings and permissions.
+The evaluation identity belongs only to a controlled offline runner.

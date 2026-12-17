@@ -100,6 +100,15 @@ func NewAzureExtractor(endpoint, deployment, key, policy string, client *http.Cl
 	return &AzureExtractor{deployment, provider}, nil
 }
 
+// Evaluation has its own credential. Never trust a CLI-supplied provider URL.
+func NewPrivateEvaluator(getenv func(string) string) (*AzureExtractor, error) {
+	client, err := (*airesponses.Client)(nil).OptIn(getenv, "EVALUATION")
+	if err != nil {
+		return nil, err
+	}
+	return &AzureExtractor{getenv("HHC_AI_EVAL_MODEL"), client}, nil
+}
+
 func NewPrivateExtractor(getenv func(string) string) (*AzureExtractor, error) {
 	c := &AzureExtractor{deployment: RecognitionDeployment}
 	if err := c.ConfigurePrimary(getenv); err != nil {

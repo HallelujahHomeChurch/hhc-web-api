@@ -219,6 +219,23 @@ jq '.changes[0].changeType="Modify"
     {name:"AZURE_OPENAI_API_KEY",secretRef:"azure-openai-api-key",value:null},
     {name:"AZURE_OPENAI_RAI_POLICY",value:"hhc-cms-translation-v1"}]' "$tmp/extractor.json" > "$tmp/extractor-ai.json"
 ./scripts/check-what-if.sh "$tmp/extractor-ai.json"
+mkdir -p "$tmp/private/scripts" "$tmp/private/infra"
+cp scripts/check-what-if.sh scripts/private-ai.py scripts/deployment_config.py "$tmp/private/scripts/"
+cat > "$tmp/private/infra/private-ai.json" <<'JSON'
+{"enabled":true,"origin":"https://hhc-ai-api.internal.test.region.azurecontainerapps.io","cms":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","assistant":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","pdf":"cccccccccccccccccccccccccccccccc"}
+JSON
+jq '"/subscriptions/test/resourceGroups/hhc-ai-api/providers/Microsoft.ManagedIdentity/userAssignedIdentities/hhc-ai-api-caller-pdf" as $id |
+  .changes[0].after |= (
+    .identity.userAssignedIdentities[$id]={} |
+    .properties.configuration.secrets[1]={name:"ai-pdf-token",identity:$id,keyVaultUrl:"https://example-legacy-kv.vault.azure.net/secrets/hhc-ai-api-pdf-token/cccccccccccccccccccccccccccccccc"} |
+    .properties.template.containers[0].env |= (map(select(.name | startswith("AZURE_OPENAI_") | not)) +
+    [{name:"HHC_AI_URL",value:"https://hhc-ai-api.internal.test.region.azurecontainerapps.io"},{name:"HHC_AI_PDF_TOKEN",secretRef:"ai-pdf-token"}]))' "$tmp/extractor-ai.json" > "$tmp/shared.json"
+(cd "$tmp/private"; ./scripts/check-what-if.sh "$tmp/shared.json")
+for mutation in '.properties.configuration.secrets[1].identity="other"' '.properties.configuration.secrets[1].keyVaultUrl+="0"' '.properties.template.containers[0].env+=[{name:"AZURE_OPENAI_API_KEY",value:"x"}]'; do
+  jq ".changes[0].after |= ($mutation)" "$tmp/shared.json" > "$tmp/mixed.json"
+  if (cd "$tmp/private"; ./scripts/check-what-if.sh "$tmp/mixed.json"); then exit 1; fi
+done
+
 jq '.changes[0].after.properties.configuration.replicaTimeout=720 | .changes[0].after.properties.template.containers[0].env |= (map(if .name=="BULLETIN_EXTRACTION_ENABLED" then .value="true" else . end) + [{name:"BULLETIN_LLM_EXTRACTION_ENABLED",value:"true"}])' "$tmp/extractor-ai.json" > "$tmp/extractor-llm.json"
 ./scripts/check-what-if.sh "$tmp/extractor-llm.json"
 jq '.changes[0].after.properties.template.containers[0].env += [{name:"BULLETIN_SOURCE_PAPER_LAYOUT_ENABLED",value:"true"}]' "$tmp/extractor-llm.json" > "$tmp/extractor-v12.json"

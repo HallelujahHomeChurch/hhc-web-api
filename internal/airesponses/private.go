@@ -12,13 +12,13 @@ import (
 	"github.com/google/uuid"
 )
 
-var privateOwner = map[string]string{"TRANSLATION": "CMS", "SUMMARY": "CMS", "RECOGNITION": "PDF", "CLASSIFICATION": "PDF", "ASSISTANT": "ASSISTANT"}
+var privateOwner = map[string]string{"EVALUATION": "EVAL", "TRANSLATION": "CMS", "SUMMARY": "CMS", "RECOGNITION": "PDF", "CLASSIFICATION": "PDF", "ASSISTANT": "ASSISTANT"}
 var privateHost = regexp.MustCompile(`^hhc-ai-api\.internal(\.[a-z0-9-]+\.[a-z0-9-]+\.azurecontainerapps\.io)?$`)
 var privateToken = regexp.MustCompile(`^[a-zA-Z0-9_.~-]{32,256}$`)
 
 type privateRoute struct {
-	client          *http.Client
-	endpoint, token string
+	client                    *http.Client
+	endpoint, token, revision string
 }
 
 func PrivateEnabled(get func(string) string, caller string) bool {
@@ -40,7 +40,14 @@ func privateClient(get func(string) string, work string) (*Client, error) {
 	transport.Proxy = nil
 	client := &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	endpoint := strings.TrimRight(origin, "/") + "/priv/v1/" + strings.ToLower(work) + "/responses"
-	return &Client{deployment: "private", remote: &privateRoute{client, endpoint, token}}, nil
+	route := &privateRoute{client: client, endpoint: endpoint, token: token}
+	if work == "EVALUATION" {
+		route.revision = get("HHC_AI_EVAL_MODEL")
+		if !modelName.MatchString(route.revision) {
+			return nil, ErrUnavailable
+		}
+	}
+	return &Client{deployment: "private", remote: route}, nil
 }
 
 // The private service owns all provider decisions. Do not forward caller
@@ -53,6 +60,9 @@ func (p *privateRoute) do(ctx context.Context, body []byte, max int64) (Result, 
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+p.token)
 	req.Header.Set("X-Request-ID", uuid.NewString())
+	if p.revision != "" {
+		req.Header.Set("X-AI-Expected-Revision", p.revision)
+	}
 	res, err := p.client.Do(req)
 	if err != nil {
 		return Result{}, ErrUnavailable

@@ -33,3 +33,13 @@ POST /api/admin/staff-assistant/registration/suggest requires trusted Gateway us
 ## Console assistant
 
 Enable STAFF_ASSISTANT_ENABLED and STAFF_ASSISTANT_CONSOLE_ENABLED with the dedicated assistant configuration above. This does not require or enable registration. Both entry points share the same attempt limits when enabled. The only new edge operation is POST /api/admin/staff-assistant/suggest (human staff with cms:staff-assistant:use). One topic plus approved task cues, at most twelve unique codes. No free text, permissions, IDs or data. The answer is a versioned task code, never executable arguments. Resolve it in the client against current capabilities and require confirmation before using existing read-only clients. No downstream business access is granted by the assistant. Turn off the console flag to disable remote suggestions independently.
+
+## Private inference
+
+When HHC_AI_URL is set, translation and summary require HHC_AI_CMS_TOKEN,
+assistant suggestions require HHC_AI_ASSISTANT_TOKEN and extraction requires
+HHC_AI_PDF_TOKEN. The direct configuration above applies only before cutover.
+The standalone bulletin-eval command always requires the private origin,
+HHC_AI_EVAL_TOKEN and HHC_AI_EVAL_MODEL (exact model revision). Run it on
+the private network with the evaluation identity. Never attach that identity
+to the CMS or extractor. Missing configuration fails closed.
