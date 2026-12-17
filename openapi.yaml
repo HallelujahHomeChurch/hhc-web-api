@@ -312,6 +312,54 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/ErrorEnvelope' }
         '503': { $ref: '#/components/responses/Error' }
+  /admin/staff-assistant/registration/suggest:
+    post:
+      operationId: suggestRegistrationTask
+      summary: Suggest one read-only task from controlled registration terms
+      description: No free text, event, filter, identity, totals, URLs or executable tools. Native tasks require separate authorization.
+      tags: [Admin]
+      x-hhc-visibility: admin
+      x-hhc-callers: [api-gateway]
+      x-hhc-cache: private, no-store
+      servers: [{ url: https://admin.alive.org.tw/api }]
+      security: [{ daprApiToken: [], daprCallerAppId: [], trustedUserId: [], trustedAuthProvider: [], trustedScopes: [] }, { cmsServiceCaller: [], cmsServiceToken: [], trustedUserId: [], trustedAuthProvider: [], trustedScopes: [] }]
+      x-required-scopes: [cms:staff-assistant:use]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: array
+              minItems: 1
+              maxItems: 16
+              items:
+                type: string
+                enum: [who, count, balance, fee, pay, paid, partial, not, already, register, passport, missing, out, back, shuttle, how, checkin, late, review, capacity]
+      responses:
+        '200':
+          description: One task suggestion for explicit confirmation
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta, error]
+                properties:
+                  meta: { type: object }
+                  error: { type: 'null' }
+                  data:
+                    type: object
+                    additionalProperties: false
+                    required: [v, action, key, scope]
+                    properties:
+                      v: { type: integer, enum: [1] }
+                      action: { type: string, enum: [guide, clarify, summary] }
+                      key: { type: string, enum: [outstanding, settled, not_registered, passport_pending, shuttle_out, shuttle_back, direction, check_in, review] }
+                      scope: { type: string, enum: [event, none] }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/AdminUnauthorized' }
+        '403': { $ref: '#/components/responses/AdminForbidden' }
+        '429': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
   /admin/broadcast-defaults/chat:
     get:
       operationId: getBroadcastChatDefaults

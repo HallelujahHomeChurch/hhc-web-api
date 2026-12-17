@@ -6,12 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"net"
 	"net/http"
 	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/HallelujahHomeChurch/hhc-web-api/internal/airesponses"
 )
 
 const maxResponseBytes = 1 << 20
@@ -23,24 +24,31 @@ var (
 )
 
 type AzureOpenAI struct {
-	endpoint   string
-	deployment string
-	apiKey     string
-	policyName string
-	httpClient *http.Client
-	timeout    time.Duration
+	deployment         string
+	translate, summary *airesponses.Client
+	timeout            time.Duration
 }
 
 func NewAzureOpenAI(endpoint, deployment, apiKey string, httpClient *http.Client, timeout time.Duration, policyName string) *AzureOpenAI {
-	if httpClient == nil {
-		httpClient = http.DefaultClient
-	}
-	privateClient := *httpClient
-	privateClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	client := airesponses.Azure(endpoint, deployment, apiKey, strings.TrimSpace(policyName), httpClient)
 	if timeout <= 0 {
 		timeout = 40 * time.Second
 	}
-	return &AzureOpenAI{endpoint: strings.TrimRight(endpoint, "/"), deployment: deployment, apiKey: apiKey, policyName: strings.TrimSpace(policyName), httpClient: &privateClient, timeout: timeout}
+	return &AzureOpenAI{deployment: deployment, translate: client, summary: client, timeout: timeout}
+}
+
+// ConfigurePrimary runs once, before the generator is shared.
+func (c *AzureOpenAI) ConfigurePrimary(getenv func(string) string) error {
+	translate, err := c.translate.OptIn(getenv, "TRANSLATION")
+	if err != nil {
+		return err
+	}
+	summary, err := c.summary.OptIn(getenv, "SUMMARY")
+	if err != nil {
+		return err
+	}
+	c.translate, c.summary = translate, summary
+	return nil
 }
 
 func (c *AzureOpenAI) Generate(ctx context.Context, request Request) (Result, error) {
@@ -50,36 +58,27 @@ func (c *AzureOpenAI) Generate(ctx context.Context, request Request) (Result, er
 	}
 	requestContext, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
-	httpRequest, err := http.NewRequestWithContext(requestContext, http.MethodPost, c.endpoint+"/openai/v1/responses", bytes.NewReader(body))
+	client := c.translate
+	if request.Purpose == "summary" {
+		client = c.summary
+	}
+	resp, err := client.Do(requestContext, body, maxResponseBytes)
+	result := Result{Provider: resp.Provider, Deployment: resp.Model}
 	if err != nil {
-		return Result{}, ErrProvider
-	}
-	httpRequest.Header.Set("Content-Type", "application/json")
-	httpRequest.Header.Set("api-key", c.apiKey)
-	if c.policyName != "" {
-		httpRequest.Header.Set("x-policy-id", c.policyName)
-	}
-
-	response, err := c.httpClient.Do(httpRequest)
-	if err != nil {
-		var netError net.Error
-		if requestContext.Err() != nil || errors.As(err, &netError) && netError.Timeout() {
-			return Result{}, ErrTimeout
+		if requestContext.Err() != nil {
+			return result, ErrTimeout
 		}
-		return Result{}, ErrProvider
+		return result, ErrProvider
 	}
-	defer response.Body.Close()
-	responseBody, readErr := readBounded(response.Body)
-	if readErr != nil {
-		return Result{}, ErrProvider
-	}
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		if isContentFiltered(responseBody) {
-			return Result{}, ErrContentFiltered
+	if resp.Status < 200 || resp.Status >= 300 {
+		if isContentFiltered(resp.Body) {
+			return result, ErrContentFiltered
 		}
-		return Result{}, ErrProvider
+		return result, ErrProvider
 	}
-	return parseResponse(responseBody, request)
+	parsed, err := parseResponse(resp.Body, request)
+	parsed.Provider, parsed.Deployment = resp.Provider, resp.Model
+	return parsed, err
 }
 
 func (c *AzureOpenAI) requestBody(request Request) ([]byte, error) {
@@ -186,14 +185,6 @@ func japaneseNewsTitleRuleSchema() map[string]any {
 		"required":             []string{"kind", "sequence", "sourceQualifier", "localizedQualifier", "sourceEventName", "localizedEventName"},
 		"additionalProperties": false,
 	}
-}
-
-func readBounded(reader io.Reader) ([]byte, error) {
-	body, err := io.ReadAll(io.LimitReader(reader, maxResponseBytes+1))
-	if err != nil || len(body) > maxResponseBytes {
-		return nil, ErrProvider
-	}
-	return body, nil
 }
 
 func parseResponse(body []byte, request Request) (Result, error) {

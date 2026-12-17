@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/HallelujahHomeChurch/hhc-web-api/internal/airesponses"
 )
 
 var ErrClassification = errors.New("bulletin classification unavailable")
@@ -113,24 +115,27 @@ func validClassifications(blocks []AmbiguousBlock, values []Classification) bool
 }
 
 type AzureClassifier struct {
-	endpoint, deployment, apiKey, policyName string
-	client                                   *http.Client
+	deployment string
+	client     *airesponses.Client
 }
 
 func NewAzureClassifier(endpoint, deployment, apiKey string, client *http.Client, policyName string) *AzureClassifier {
-	if client == nil {
-		client = http.DefaultClient
+	return &AzureClassifier{deployment, airesponses.Azure(endpoint, deployment, apiKey, strings.TrimSpace(policyName), client)}
+}
+
+func (c *AzureClassifier) ConfigurePrimary(getenv func(string) string) error {
+	client, err := c.client.OptIn(getenv, "CLASSIFICATION")
+	if err == nil {
+		c.client = client
 	}
-	privateClient := *client
-	privateClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return &AzureClassifier{strings.TrimRight(endpoint, "/"), deployment, apiKey, strings.TrimSpace(policyName), &privateClient}
+	return err
 }
 
 func (c *AzureClassifier) Classify(ctx context.Context, blocks []AmbiguousBlock) ([]Classification, error) {
 	if len(blocks) == 0 {
 		return nil, nil
 	}
-	if len(blocks) > 200 || c.endpoint == "" || c.deployment == "" || c.apiKey == "" {
+	if len(blocks) > 200 || c.client == nil {
 		return nil, ErrClassification
 	}
 	ids := make([]string, 0, len(blocks))
@@ -158,24 +163,11 @@ func (c *AzureClassifier) Classify(ctx context.Context, blocks []AmbiguousBlock)
 	})
 	ctx, cancel := context.WithTimeout(ctx, 40*time.Second)
 	defer cancel()
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint+"/openai/v1/responses", bytes.NewReader(payload))
-	if err != nil {
+	res, err := c.client.Do(ctx, payload, 1<<20)
+	if err != nil || res.Status < 200 || res.Status >= 300 {
 		return nil, ErrClassification
 	}
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("api-key", c.apiKey)
-	if c.policyName != "" {
-		request.Header.Set("x-policy-id", c.policyName)
-	}
-	response, err := c.client.Do(request)
-	if err != nil {
-		return nil, ErrClassification
-	}
-	defer response.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(response.Body, (1<<20)+1))
-	if err != nil || len(data) > 1<<20 || response.StatusCode < 200 || response.StatusCode >= 300 {
-		return nil, ErrClassification
-	}
+	data := res.Body
 	var envelope struct {
 		Status         string          `json:"status"`
 		Error          json.RawMessage `json:"error"`
