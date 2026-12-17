@@ -315,8 +315,8 @@ paths:
   /admin/staff-assistant/suggest:
     post:
       operationId: suggestConsoleTask
-      summary: Suggest one read-only task from controlled console terms
-      description: No free text, event, filter, identity, totals, URLs or executable tools. Native tasks require separate authorization.
+      summary: Suggest one console task from controlled terms
+      description: No free text, event, filter, identity, totals, URLs or executable tools. Only arrays beginning with agent and a topic can suggest an operation. Native actions require separate authorization and confirmation.
       tags: [Admin]
       x-hhc-visibility: admin
       x-hhc-callers: [api-gateway]
@@ -335,7 +335,7 @@ paths:
               uniqueItems: true
               items:
                 type: string
-                enum: [overview, pages, legal, news, bulletins, paper_trace, recordings, analytics, video_trace, live, notifications, schedules, users, correction, roles, principals, audit, members, units, meetings, resources, bookings, rosters, files, groups, donations, how, find, count, draft, delivery, today, attention, problem, publish, translate, upload, setup, review, send, archive, edit, vehicle, venue]
+                enum: [overview, pages, legal, news, bulletins, paper_trace, recordings, analytics, video_trace, live, notifications, schedules, users, correction, roles, principals, audit, members, units, meetings, resources, bookings, rosters, files, groups, donations, how, find, count, draft, delivery, today, attention, problem, publish, translate, upload, setup, review, send, archive, edit, vehicle, venue, agent, op_create, op_update, op_publish, op_withdraw, op_approve, op_reject, op_enable, op_disable, op_retry, op_inspect, op_translate]
       responses:
         '200':
           description: One task suggestion for explicit confirmation
@@ -353,7 +353,7 @@ paths:
                     required: [version, task]
                     properties:
                       version: { type: integer, enum: [1] }
-                      task: { type: string, enum: [overview.guide, pages.guide, legal.guide, news.guide, news.total, news.drafts, bulletins.guide, bulletins.total, bulletins.drafts, paper_trace.guide, recordings.guide, recordings.total, analytics.guide, video_trace.guide, live.guide, notifications.guide, notifications.total, notifications.delivery, schedules.guide, users.guide, users.total, correction.guide, roles.guide, roles.total, principals.guide, audit.guide, members.guide, units.guide, meetings.guide, meetings.total, resources.guide, resources.total, bookings.guide, bookings.today, bookings.attention, bookings.vehicle, bookings.venue, rosters.guide, files.guide, groups.guide, donations.guide] }
+                      task: { type: string, enum: [overview.guide, pages.guide, legal.guide, news.guide, news.total, news.drafts, bulletins.guide, bulletins.total, bulletins.drafts, paper_trace.guide, recordings.guide, recordings.total, analytics.guide, video_trace.guide, live.guide, notifications.guide, notifications.total, notifications.delivery, schedules.guide, users.guide, users.total, correction.guide, roles.guide, roles.total, principals.guide, audit.guide, members.guide, units.guide, meetings.guide, meetings.total, resources.guide, resources.total, bookings.guide, bookings.today, bookings.attention, bookings.vehicle, bookings.venue, rosters.guide, files.guide, groups.guide, donations.guide, overview.op_inspect, pages.op_publish, pages.op_withdraw, legal.op_inspect, news.op_create, news.op_update, news.op_publish, news.op_withdraw, news.op_translate, bulletins.op_inspect, bulletins.op_retry, bulletins.op_update, paper_trace.op_inspect, recordings.op_update, recordings.op_publish, recordings.op_withdraw, analytics.op_inspect, video_trace.op_inspect, live.op_create, notifications.op_create, schedules.op_inspect, users.op_disable, users.op_enable, correction.op_inspect, roles.op_create, principals.op_inspect, audit.op_inspect, members.op_approve, members.op_reject, units.op_update, meetings.op_enable, meetings.op_disable, resources.op_update, bookings.op_approve, bookings.op_reject, rosters.op_update, files.op_retry, groups.op_disable, donations.op_inspect] }
         '400': { $ref: '#/components/responses/Error' }
         '401': { $ref: '#/components/responses/AdminUnauthorized' }
         '403': { $ref: '#/components/responses/AdminForbidden' }

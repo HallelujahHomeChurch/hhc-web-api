@@ -2,6 +2,7 @@ package staffassistant
 
 import (
 	"context"
+	"slices"
 )
 
 // Console suggestions have a distinct contract. The task is never a URL,
@@ -71,9 +72,100 @@ var reads = map[string][]string{
 	"bookings":      {"today", "attention", "vehicle", "venue"},
 }
 
+// Operation selection is opt-in. Ordinary v1 requests can never receive
+// operation suggestions. The model cannot supply arguments or execute them.
+var verbs = map[string]string{
+	"op_create":   "新增",
+	"op_update":   "修改",
+	"op_publish":  "發布",
+	"op_withdraw": "下架",
+
+	"op_approve": "核准",
+	"op_reject":  "拒絕",
+	"op_enable":  "啟用",
+	"op_disable": "停用",
+
+	"op_retry":     "重試",
+	"op_inspect":   "查看",
+	"op_translate": "翻譯",
+}
+
+var operationKinds = map[string][]string{
+	"overview":      {"op_inspect"},
+	"pages":         {"op_publish", "op_withdraw"},
+	"legal":         {"op_inspect"},
+	"news":          {"op_create", "op_update", "op_publish", "op_withdraw", "op_translate"},
+	"bulletins":     {"op_inspect", "op_retry", "op_update"},
+	"paper_trace":   {"op_inspect"},
+	"recordings":    {"op_update", "op_publish", "op_withdraw"},
+	"analytics":     {"op_inspect"},
+	"video_trace":   {"op_inspect"},
+	"live":          {"op_create"},
+	"notifications": {"op_create"},
+	"schedules":     {"op_inspect"},
+	"users":         {"op_disable", "op_enable"},
+	"correction":    {"op_inspect"},
+	"roles":         {"op_create"},
+	"principals":    {"op_inspect"},
+	"audit":         {"op_inspect"},
+	"members":       {"op_approve", "op_reject"},
+	"units":         {"op_update"},
+	"meetings":      {"op_enable", "op_disable"},
+	"resources":     {"op_update"},
+	"bookings":      {"op_approve", "op_reject"},
+	"rosters":       {"op_update"},
+	"files":         {"op_retry"},
+	"groups":        {"op_disable"},
+	"donations":     {"op_inspect"},
+}
+
+func operationCandidates(codes []string) ([]string, []string, error) {
+	if len(codes) < 3 || len(codes) > 5 || topics[codes[1]] == "" {
+		return nil, nil, ErrInvalid
+	}
+	topic, verb := codes[1], codes[2]
+	// A draft request with no explicit verb can only suggest creating or
+	// editing a draft. Neither publication nor withdrawal is a candidate.
+	if topic == "news" && verb == "draft" && len(codes) == 4 && (codes[3] == "setup" || codes[3] == "edit") {
+		return []string{topics[topic], cues[verb], cues[codes[3]]}, []string{"news.op_create", "news.op_update"}, nil
+	}
+	if !slices.Contains(operationKinds[topic], verb) {
+		return nil, nil, ErrInvalid
+	}
+	words := []string{topics[topic], verbs[verb]}
+	seen := map[string]bool{}
+	for _, code := range codes[3:] {
+		if seen[code] {
+			return nil, nil, ErrInvalid
+		}
+		switch code {
+		case "draft":
+			if verb != "op_create" && verb != "op_update" && verb != "op_translate" {
+				return nil, nil, ErrInvalid
+			}
+		case "review":
+			if topic != "members" && topic != "bookings" {
+				return nil, nil, ErrInvalid
+			}
+		case "vehicle", "venue":
+			if topic != "bookings" || seen["venue"] || seen["vehicle"] {
+				return nil, nil, ErrInvalid
+			}
+		default:
+			return nil, nil, ErrInvalid
+		}
+		seen[code] = true
+		words = append(words, cues[code])
+	}
+	return words, []string{topic + "." + verb}, nil
+}
+
 func consoleCandidates(codes []string) ([]string, []string, error) {
 	if len(codes) == 0 || len(codes) > 12 {
 		return nil, nil, ErrInvalid
+	}
+	if codes[0] == "agent" {
+		return operationCandidates(codes)
 	}
 	seen := map[string]bool{}
 	var words, keys []string
@@ -104,7 +196,7 @@ func consoleCandidates(codes []string) ([]string, []string, error) {
 }
 
 func (s *SuggestionService) SuggestConsole(ctx context.Context, actor string, codes []string) (ConsoleSuggestion, error) {
-	const rules = "將受控的後台詞彙對應到一項工作。guide 為操作或排錯，total 為清單總數，drafts 為草稿數，delivery 為最近更新通知的投遞統計，today 為今日使用的預約數，attention 為預約待辦數，vehicle 和 venue 為車輛和場地各自的待辦數。不確定或範圍不符時選 unknown。"
+	const rules = "將受控的後台詞彙對應到一項工作。guide 為操作或排錯，total 為清單總數，drafts 為草稿數，delivery 為最近更新通知的投遞統計，today 為今日使用的預約數，attention 為預約待辦數，vehicle 和 venue 為車輛和場地各自的待辦數。op_ 開頭的用途只建議同工核對動作，沒有執行權。若意圖矛盾、不確定或範圍不符時選 unknown。"
 	key, err := s.pick(ctx, actor, codes, "console_task", rules, consoleCandidates)
 	if err != nil {
 		return ConsoleSuggestion{}, err
