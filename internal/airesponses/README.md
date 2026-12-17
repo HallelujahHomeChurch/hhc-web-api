@@ -1,5 +1,14 @@
 # Responses routing
 
+## Private inference (opt-in)
+
+Use HHC_AI_URL (the private HTTPS origin without a path) and independent service credentials. HHC_AI_CMS_TOKEN authorizes translation and summary. HHC_AI_ASSISTANT_TOKEN authorizes assistant suggestions. HHC_AI_PDF_TOKEN belongs only on the extractor for recognition (including verification, repair and updates) and classification. The application keeps the original assistant access controls, flags and attempt limits. The server owns model choice, a single provider key, the proxy and any Azure retry. The batch evaluation CLI is excluded.
+
+In this mode remove direct provider secrets, endpoints and primary overrides from the workload. Use reviewed secret references only. The client makes a single POST /priv/v1/{workload}/responses with a fresh request ID. Missing private credentials disable the affected optional feature, and required recognition fails closed. Mixed modes in one process are unsupported. Verify the exact recognition model, regional handling, permission and cost before activation. For rollback restore the full previous reviewed configuration, including direct credentials and removal of private variables. Do not silently fall back to direct credentials on errors.
+
+## Previous standalone mode (no private variables)
+
+
 Azure remains the default for translation, summaries and bulletin processing. No automatic provider discovery is performed. An explicit primary model opts **only that workload** into sending its existing payload to OpenAI through a CONNECT proxy. Treat this as a data processing change. Review content permissions, retention, geography, account data-sharing settings, rate limits, cost and model compatibility separately before activation. The Azure policy header applies only to Azure. Do not enable direct processing for restricted documents without approval.
 
 | Workload | Primary model variable | Azure fallback |

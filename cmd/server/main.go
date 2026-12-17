@@ -122,14 +122,15 @@ func run() error {
 	if cfg.Translation.Enabled {
 		generator := translation.NewAzureOpenAI(cfg.Translation.AzureEndpoint, cfg.Translation.AzureDeployment, cfg.Translation.AzureAPIKey, http.DefaultClient, cfg.Translation.ProviderTimeout, cfg.Translation.AzureRAIPolicy)
 		if err := generator.ConfigurePrimary(os.Getenv); err != nil {
-			return err
+			slog.Warn("AI configuration unavailable, translation and summary disabled")
+		} else {
+			aiService := translation.NewService(contentService, service, generator, repository, translation.ServiceConfig{
+				Deployment: cfg.Translation.AzureDeployment, HandlerTimeout: cfg.Translation.HandlerTimeout, SourceCharLimit: cfg.Translation.SourceCharLimit,
+				ActorLimit: cfg.Translation.ActorLimit, DeploymentLimit: cfg.Translation.DeploymentLimit,
+				ActorDailyLimit: cfg.Translation.ActorDailyLimit, DeploymentDailyLimit: cfg.Translation.DeploymentDailyLimit, Cooldown: cfg.Translation.Cooldown, Now: time.Now,
+			}, engagementClient)
+			previewer, summaryGenerator = aiService, aiService
 		}
-		aiService := translation.NewService(contentService, service, generator, repository, translation.ServiceConfig{
-			Deployment: cfg.Translation.AzureDeployment, HandlerTimeout: cfg.Translation.HandlerTimeout, SourceCharLimit: cfg.Translation.SourceCharLimit,
-			ActorLimit: cfg.Translation.ActorLimit, DeploymentLimit: cfg.Translation.DeploymentLimit,
-			ActorDailyLimit: cfg.Translation.ActorDailyLimit, DeploymentDailyLimit: cfg.Translation.DeploymentDailyLimit, Cooldown: cfg.Translation.Cooldown, Now: time.Now,
-		}, engagementClient)
-		previewer, summaryGenerator = aiService, aiService
 	}
 	handler := httpapi.NewWithTranslation(service, contentService, db, assetClient, cfg.AdminAllowedCaller, cfg.DaprAPIToken, cfg.AllowDevCaller, previewer, cfg.Translation.WriteDeadline, time.Now, engagementClient).
 		WithAuditOutbox(auditOutbox, time.Now).

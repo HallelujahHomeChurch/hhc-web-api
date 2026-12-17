@@ -25,6 +25,7 @@ var ErrUnavailable = errors.New("responses provider unavailable")
 var modelName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$`)
 
 type Client struct {
+	remote            *privateRoute
 	azure, primary    *responses.ResponseService
 	deployment, model string
 }
@@ -115,6 +116,9 @@ func exhausted(result Result) bool {
 func (c *Client) Do(ctx context.Context, body []byte, max int64) (Result, error) {
 	if c == nil || max <= 0 || max > 4<<20 {
 		return Result{}, ErrUnavailable
+	}
+	if c.remote != nil {
+		return c.remote.do(ctx, body, max)
 	}
 	if c.primary != nil {
 		var payload map[string]json.RawMessage

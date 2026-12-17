@@ -12,6 +12,7 @@ import (
 )
 
 type ExtractorConfig struct {
+	PrivateAI                                                   bool
 	PaperRendererVersion                                        string
 	AssetWorkload                                               AssetWorkloadConfig
 	LLMEnabled, PaperSourceLayout                               bool
@@ -56,6 +57,7 @@ func LoadExtractor() (ExtractorConfig, error) {
 		return cfg, err
 	}
 	cfg.AzureClientID = read("AZURE_CLIENT_ID")
+	cfg.PrivateAI = os.Getenv("HHC_AI_URL") != "" || os.Getenv("HHC_AI_PDF_TOKEN") != ""
 	cfg.AzureEndpoint = read("AZURE_OPENAI_ENDPOINT")
 	cfg.AzureDeployment = read("AZURE_OPENAI_DEPLOYMENT")
 	cfg.AzureAPIKey = read("AZURE_OPENAI_API_KEY")
@@ -67,7 +69,7 @@ func LoadExtractor() (ExtractorConfig, error) {
 		return cfg, fmt.Errorf("AZURE_CLIENT_ID must identify the extractor managed identity")
 	}
 	for name, value := range map[string]string{"ASSET_API_BASE_URL": cfg.AssetAPIBaseURL, "AZURE_OPENAI_ENDPOINT": cfg.AzureEndpoint} {
-		if name == "AZURE_OPENAI_ENDPOINT" && value == "" {
+		if name == "AZURE_OPENAI_ENDPOINT" && (cfg.PrivateAI || value == "") {
 			continue
 		}
 		parsed, err := url.Parse(value)
@@ -87,7 +89,7 @@ func LoadExtractor() (ExtractorConfig, error) {
 	if err != nil || cfg.MaxAttempts > 10 {
 		return cfg, fmt.Errorf("invalid BULLETIN_EXTRACTION_MAX_ATTEMPTS")
 	}
-	if cfg.LLMEnabled && (cfg.AzureEndpoint == "" || cfg.AzureAPIKey == "" || cfg.AzureRAIPolicy == "" || cfg.BatchSize != 1) {
+	if cfg.LLMEnabled && ((!cfg.PrivateAI && (cfg.AzureEndpoint == "" || cfg.AzureAPIKey == "" || cfg.AzureRAIPolicy == "")) || cfg.BatchSize != 1) {
 		return cfg, fmt.Errorf("full bulletin recognition requires Azure credentials and a single-document batch")
 	}
 	return cfg, nil
