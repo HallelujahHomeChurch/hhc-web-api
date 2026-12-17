@@ -62,7 +62,7 @@ func TestDirectionAndInvalidResponses(t *testing.T) {
 		}
 	}
 	for _, text := range []string{`{"status":"incomplete"}`, `{"status":"completed","output":[{"type":"function_call"}]}`, `{"status":"completed","output":[{"type":"message","status":"completed","content":[{"type":"output_text","text":"{\\"key\\":\\"review\\",\\"url\\":\\"/\\"}"}]}]}`} {
-		if _, err := parseSuggestion([]byte(text), []string{"review"}); err == nil {
+		if _, err := parseKey([]byte(text), []string{"review"}); err == nil {
 			t.Fatal("unexpected response")
 		}
 	}

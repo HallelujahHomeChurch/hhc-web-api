@@ -7,14 +7,13 @@ import (
 	"strings"
 
 	"github.com/HallelujahHomeChurch/hhc-web-api/internal/airesponses"
-	"github.com/HallelujahHomeChurch/hhc-web-api/internal/httpapi"
 	"github.com/HallelujahHomeChurch/hhc-web-api/internal/postgres"
 	"github.com/HallelujahHomeChurch/hhc-web-api/internal/staffassistant"
 )
 
 // An incomplete or disabled assistant never prevents ordinary CMS startup.
-func configuredAssistant(getenv func(string) string, repo *postgres.Repository) httpapi.Assistant {
-	if getenv("STAFF_ASSISTANT_ENABLED") != "true" || getenv("STAFF_ASSISTANT_REGISTRATION_ENABLED") != "true" {
+func configuredAssistant(getenv func(string) string, repo *postgres.Repository) *staffassistant.SuggestionService {
+	if getenv("STAFF_ASSISTANT_ENABLED") != "true" || (getenv("STAFF_ASSISTANT_REGISTRATION_ENABLED") != "true" && getenv("STAFF_ASSISTANT_CONSOLE_ENABLED") != "true") {
 		return nil
 	}
 	limit := func(k string) int {
