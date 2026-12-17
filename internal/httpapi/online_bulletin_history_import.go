@@ -34,8 +34,7 @@ func (h *Handler) adminOnlineHistoryImport(w http.ResponseWriter, r *http.Reques
 	}
 	var input onlinebulletins.HistoryDraftInput
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4<<20))
-	if err != nil || !decodeHistoryDraft(raw, &input) || !input.Valid() ||
-		(input.FailedJobID == "" && expected != 0) || (input.FailedJobID != "" && expected != 1) {
+	if err != nil || !decodeHistoryDraft(raw, &input) || !input.Valid() || expected != input.ExpectedVersion() {
 		handleError(w, bulletins.ErrInvalid)
 		return
 	}

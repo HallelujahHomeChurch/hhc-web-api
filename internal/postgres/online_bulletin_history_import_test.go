@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -19,7 +20,8 @@ func TestImportHistoryDraft(t *testing.T) {
 	t.Run("first", func(t *testing.T) { testImportHistoryDraft(t, false) })
 	t.Run("failed", func(t *testing.T) { testImportHistoryDraft(t, true) })
 }
-func testImportHistoryDraft(t *testing.T, failed bool) {
+func seedHistoryImport(t *testing.T, failed bool) (*Repository, string, onlinebulletins.HistoryDraftInput, time.Time) {
+	t.Helper()
 	db := accessDB(t)
 	ctx := bulletinAuditContext()
 	repo := New(db).WithAudit(NewAuditOutbox(db)).WithAutomaticBulletinExtraction(true).WithLLMBulletinExtraction(true).WithExplicitOnlinePublication(true)
@@ -67,25 +69,37 @@ func testImportHistoryDraft(t *testing.T, failed bool) {
 	check(repo.CompletePublish(context.Background(), e, "", "", now))
 	issue, err = repo.GetIssue(ctx, id)
 	check(err)
-	in := historyfixture.Input(src, issue.Version)
+	return repo, id, historyfixture.Input(src, issue.Version), now
+}
+
+func testImportHistoryDraft(t *testing.T, failed bool) {
+	repo, id, in, now := seedHistoryImport(t, failed)
+	ctx, actor := bulletinAuditContext(), postgresBulletinAuditActor
+	db, src := repo.db, in.Source
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	run := func(input onlinebulletins.HistoryDraftInput) (onlinebulletins.HistoryDraftResult, error) {
 		return repo.ImportHistoryDraft(ctx, id, input, actor, now)
 	}
-	if _, err = repo.ImportHistoryDraft(context.Background(), id, in, actor, now); !errors.Is(err, bulletins.ErrAuditUnavailable) {
+	if _, err := repo.ImportHistoryDraft(context.Background(), id, in, actor, now); !errors.Is(err, bulletins.ErrAuditUnavailable) {
 		t.Fatal("unaudited preview", err)
 	}
 	bad := in
 	bad.Source.SHA = strings.Repeat("d", 64)
-	if _, err = run(bad); !errors.Is(err, bulletins.ErrPrecondition) {
+	if _, err := run(bad); !errors.Is(err, bulletins.ErrPrecondition) {
 		t.Fatal("wrong PDF", err)
 	}
 	bad = in
 	bad.CanonicalVersion--
-	if _, err = run(bad); !errors.Is(err, bulletins.ErrPrecondition) {
+	if _, err := run(bad); !errors.Is(err, bulletins.ErrPrecondition) {
 		t.Fatal("stale source", err)
 	}
 	if failed {
-		q := onlinebulletins.QueueExtractionInput{CanonicalVersion: issue.Version, HistorySource: &src, SourceChecksum: src.SHA, SourceAssetID: src.AssetID}
+		q := onlinebulletins.QueueExtractionInput{CanonicalVersion: in.CanonicalVersion, HistorySource: &src, SourceChecksum: src.SHA, SourceAssetID: src.AssetID}
 		staged, err := repo.QueueOnlineBulletinExtraction(ctx, id, q, actor, now)
 		check(err)
 		in.FailedJobID = staged.Job.ID
@@ -187,7 +201,7 @@ func testImportHistoryDraft(t *testing.T, failed bool) {
 	if job == nil || job.ID != saved.LayoutJobID || job.DocumentID != saved.DocumentID || job.Revision != 1 || job.Automatic || job.Document.SourceAssetChecksum != src.SHA {
 		t.Fatal("missing or automatic private layout")
 	}
-	q := onlinebulletins.QueueExtractionInput{CanonicalVersion: issue.Version, HistorySource: &src, SourceChecksum: src.SHA, SourceAssetID: src.AssetID}
+	q := onlinebulletins.QueueExtractionInput{CanonicalVersion: in.CanonicalVersion, HistorySource: &src, SourceChecksum: src.SHA, SourceAssetID: src.AssetID}
 	if failed {
 		q.Retry = true
 		q.OnlineVersion = 1
@@ -200,5 +214,207 @@ func testImportHistoryDraft(t *testing.T, failed bool) {
 	check(err)
 	if after != saved {
 		t.Fatal("layout claim changed import receipt")
+	}
+}
+
+// Use the worker's repository contract with synthetic geometry and recognition
+// results. No external recognition service or production asset is involved.
+func historicalExtractorCandidate(job onlinebulletins.ExtractionJob, src onlinebulletins.HistoryExtractionSource) onlinebulletins.DocumentCandidate {
+	candidate := extractionCandidate(job)
+	candidate.Document.TemplateSnapshot = job.TemplateSnapshot
+	candidate.Document.LayoutManifest.RendererVersion = "v13"
+	candidate.Document.LayoutManifest.RendererArtifactSha256 = onlinebulletins.RendererV13SHA256
+	candidate.Evidence.Pages = []onlinebulletins.GeometryPage{{
+		Number: 1, Texts: []onlinebulletins.GeometryText{{Text: fmt.Sprintf("%d期 %s", src.Number, src.Date)}},
+	}}
+	candidate.Recognition = &onlinebulletins.RecognitionEvidence{
+		ProtocolSHA256: onlinebulletins.RecognitionProtocolSHA256(),
+		Deployment:     onlinebulletins.RecognitionDeployment,
+		ModelVersion:   onlinebulletins.RecognitionModelVersion,
+		SourceSHA256:   job.SourceAssetChecksum,
+	}
+	for i := range candidate.Document.Pages {
+		candidate.Recognition.Pages = append(candidate.Recognition.Pages, onlinebulletins.RecognitionPageEvidence{
+			Page: i + 1, InputSHA256: strings.Repeat("b", 64), SemanticSHA256: strings.Repeat("c", 64),
+			Usage: onlinebulletins.RecognitionUsage{Model: onlinebulletins.RecognitionModelName, Requests: 2},
+		})
+	}
+	return candidate
+}
+
+func TestImportHistoryDraftFromExtractor(t *testing.T) {
+	for _, mode := range []string{"direct", "retry", "edited"} {
+		t.Run(mode, func(t *testing.T) {
+			repo, id, in, now := seedHistoryImport(t, false)
+			ctx, actor := bulletinAuditContext(), postgresBulletinAuditActor
+			check := func(err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			run := func(input onlinebulletins.HistoryDraftInput) (onlinebulletins.HistoryDraftResult, error) {
+				return repo.ImportHistoryDraft(ctx, id, input, actor, now)
+			}
+			src := in.Source
+			stage, err := repo.QueueOnlineBulletinExtraction(ctx, id, onlinebulletins.QueueExtractionInput{
+				CanonicalVersion: in.CanonicalVersion, HistorySource: &src, SourceChecksum: src.SHA, SourceAssetID: src.AssetID,
+			}, actor, now)
+			check(err)
+			job, err := repo.ClaimOnlineBulletinExtraction(ctx, now, time.Minute, 3)
+			check(err)
+			if job == nil || job.ID != stage.Job.ID {
+				t.Fatal("missing extraction lease")
+			}
+			candidate := historicalExtractorCandidate(*job, src)
+			check(repo.CompleteOnlineBulletinExtraction(ctx, *job, candidate, nil, now))
+			claim := func() *onlinebulletins.LayoutJob {
+				t.Helper()
+				layout, err := repo.ClaimOnlineBulletinLayout(ctx, now, time.Minute, 3)
+				check(err)
+				if layout == nil || layout.DocumentID != job.DocumentID || layout.Automatic {
+					t.Fatal("missing private layout")
+				}
+				return layout
+			}
+			layout := claim()
+			if mode == "retry" {
+				check(repo.FailOnlineBulletinLayout(ctx, *layout, "layout_timeout", []onlinebulletins.ReviewIssue{{Code: "layout_validation_failed", Blocking: true}}, now, 1))
+				state, err := repo.OnlineBulletinState(ctx, id, "general", "zh-Hant")
+				check(err)
+				_, err = repo.RestoreOnlineBulletin(ctx, id, "general", "zh-Hant", onlinebulletins.RestoreInput{OnlineVersion: state.Version, CanonicalVersion: state.CanonicalVersion, Revision: state.Local.Revision}, actor, now)
+				check(err)
+				layout = claim()
+			}
+			check(repo.CompleteOnlineBulletinLayout(ctx, *layout, historicalMeasuredLayout(t, *layout), now))
+			prior, err := repo.OnlineBulletinState(ctx, id, "general", "zh-Hant")
+			check(err)
+			if prior.Local == nil || prior.Local.Revision != layout.Revision+1 {
+				t.Fatal("missing extracted draft")
+			}
+			pin := onlinebulletins.HistoryExtractorDraft{
+				DocumentID: job.DocumentID, Version: prior.Version, BaseRevision: 1,
+				LocalRevision: prior.Local.Revision, ExtractionJobID: job.ID, LayoutJobID: layout.ID,
+			}
+			in.ExtractorDraft = &pin
+			// Neither a different lease nor a different operator may claim this draft.
+			for _, mutate := range []func(*onlinebulletins.HistoryExtractorDraft){
+				func(d *onlinebulletins.HistoryExtractorDraft) { d.Version++ },
+				func(d *onlinebulletins.HistoryExtractorDraft) { d.LocalRevision++ },
+				func(d *onlinebulletins.HistoryExtractorDraft) { d.DocumentID = platform.NewID() },
+				func(d *onlinebulletins.HistoryExtractorDraft) { d.ExtractionJobID = platform.NewID() },
+				func(d *onlinebulletins.HistoryExtractorDraft) { d.LayoutJobID = platform.NewID() },
+			} {
+				bad, stale := in, pin
+				mutate(&stale)
+				bad.ExtractorDraft = &stale
+				if _, err := run(bad); !errors.Is(err, bulletins.ErrConflict) {
+					t.Fatal("accepted unpinned extraction", err)
+				}
+			}
+			other := platform.NewID()
+			if _, err := repo.ImportHistoryDraft(auditclient.WithProvenance(context.Background(), other, platform.NewID()), id, in, other, now); !errors.Is(err, bulletins.ErrConflict) {
+				t.Fatal("accepted other editor", err)
+			}
+			// Snapshot all pre-existing revisions, not just the current page count.
+			original := func() string {
+				t.Helper()
+				var data string
+				check(repo.db.QueryRow(`SELECT jsonb_agg(to_jsonb(r) ORDER BY revision)::text FROM hhc_web.online_bulletin_revision r WHERE document_id=$1 AND revision<=$2`, pin.DocumentID, pin.LocalRevision).Scan(&data))
+				return data
+			}
+			before := original()
+			preview, err := run(in)
+			check(err)
+			if !preview.DryRun || preview.LayoutJobID != "" || preview.Revision != pin.LocalRevision || preview.Version != pin.Version || preview.DocumentID != pin.DocumentID || len(preview.PlanHash) != 64 {
+				t.Fatal("invalid preview")
+			}
+			in.DryRun, in.PlanHash = false, preview.PlanHash
+			var pristine bool
+			check(repo.db.QueryRow(`SELECT d.version=$2 AND d.local_revision=$3 AND d.base_revision=1 AND NOT j.superseded
+ AND NOT EXISTS (SELECT FROM hhc_web.bulletin_history_import WHERE document_id=d.id)
+ AND NOT EXISTS (SELECT FROM hhc_web.online_bulletin_revision WHERE document_id=d.id AND revision>$3)
+ FROM hhc_web.online_bulletin_document d JOIN hhc_web.online_bulletin_extraction_job j ON j.document_id=d.id
+ WHERE d.id=$1 AND j.id=$4`, pin.DocumentID, pin.Version, pin.LocalRevision, pin.ExtractionJobID).Scan(&pristine))
+			if !pristine || before != original() {
+				t.Fatal("preview changed extraction")
+			}
+			bad, stale := in, pin
+			stale.LayoutJobID = platform.NewID()
+			bad.ExtractorDraft = &stale
+			if _, err := run(bad); !errors.Is(err, bulletins.ErrPrecondition) {
+				t.Fatal("plan did not bind the original layout", err)
+			}
+			if mode == "edited" {
+				components := prior.Local.Document.Components
+				components[1].BodySection.Blocks[0].Sentences[0].Spans[0].Text = "改"
+				_, err = repo.SaveOnlineBulletinDraft(ctx, id, "general", "zh-Hant", onlinebulletins.SaveDraftInput{
+					CanonicalVersion: in.CanonicalVersion, OnlineVersion: prior.Version, Components: components,
+				}, actor, now)
+				check(err)
+				edited := claim()
+				check(repo.CompleteOnlineBulletinLayout(ctx, *edited, historicalMeasuredLayout(t, *edited), now))
+				if _, err = run(in); !errors.Is(err, bulletins.ErrConflict) {
+					t.Fatal("overwrote a concurrent edit", err)
+				}
+				current, err := repo.OnlineBulletinState(ctx, id, "general", "zh-Hant")
+				check(err)
+				pin.LocalRevision, pin.Version, pin.LayoutJobID = current.Local.Revision, current.Version, edited.ID
+				in.DryRun, in.PlanHash = true, ""
+				if _, err = run(in); !errors.Is(err, bulletins.ErrConflict) {
+					t.Fatal("editor revision treated as extraction", err)
+				}
+				return
+			}
+			saved, err := run(in)
+			check(err)
+			if saved.Replay || saved.Revision != pin.LocalRevision+1 || saved.Version != pin.Version+1 || saved.DocumentID != pin.DocumentID || saved.LayoutJobID == "" {
+				t.Fatal("incorrect replacement receipt")
+			}
+			saved.Replay = true
+			replay, err := run(in)
+			check(err)
+			if replay != saved || before != original() {
+				t.Fatal("replay changed original revisions or receipt")
+			}
+			var preserved bool
+			check(repo.db.QueryRow(`SELECT d.base_revision=h.revision AND d.local_revision=h.revision AND d.version=h.document_version
+ AND d.published_revision IS NULL AND d.incoming_revision IS NULL AND h.extractor_draft=$2::jsonb AND h.failed_job_id IS NULL
+ AND j.status='review_ready' AND j.superseded AND j.result_revision=1 AND j.snapshot_sha256 IS NOT NULL
+ AND l.status='ready' AND l.result_revision=$3
+ AND (SELECT count(*) FROM hhc_web.online_bulletin_layout_job WHERE document_id=d.id AND status='queued')=1
+ AND NOT EXISTS(SELECT FROM hhc_web.outbox_event WHERE aggregate_id=d.issue_id AND event_type='bulletin.notification.submit')
+ FROM hhc_web.online_bulletin_document d JOIN hhc_web.bulletin_history_import h ON h.document_id=d.id
+ JOIN hhc_web.online_bulletin_extraction_job j ON j.document_id=d.id AND j.id=$4
+ JOIN hhc_web.online_bulletin_layout_job l ON l.document_id=d.id AND l.id=$5
+ WHERE d.id=$1`, pin.DocumentID, mustJSON(pin), pin.LocalRevision, pin.ExtractionJobID, pin.LayoutJobID).Scan(&preserved))
+			if !preserved {
+				t.Fatal("lost extraction proof or private import invariants")
+			}
+			replacement := claim()
+			if replacement.ID != saved.LayoutJobID || replacement.Revision != saved.Revision {
+				t.Fatal("wrong layout source")
+			}
+			check(repo.CompleteOnlineBulletinLayout(ctx, *replacement, historicalMeasuredLayout(t, *replacement), now))
+			current, err := repo.OnlineBulletinState(ctx, id, "general", "zh-Hant")
+			check(err)
+			review := onlinebulletins.HistoryReleaseInput{Action: "review", CanonicalVersion: current.CanonicalVersion, SourceChecksum: src.SHA, DryRun: true, Review: evidenceInput(current)}
+			_, err = repo.HistoryRelease(ctx, id, current.Version, review, actor, now)
+			check(err)
+			replay, err = run(in)
+			check(err)
+			if replay != saved || before != original() {
+				t.Fatal("completed layout changed import or original revisions")
+			}
+			// The receipt must still reconstruct the original plan, not just identify valid jobs.
+			_, err = repo.db.Exec(`UPDATE hhc_web.bulletin_history_import SET document_version=document_version+1, extractor_draft=jsonb_set(extractor_draft,'{version}',to_jsonb(document_version)) WHERE document_id=$1`, pin.DocumentID)
+			check(err)
+			if _, err = repo.HistoryRelease(ctx, id, current.Version, review, actor, now); !errors.Is(err, bulletins.ErrConflict) {
+				t.Fatal("accepted changed extraction version", err)
+			}
+			if _, err = run(in); !errors.Is(err, bulletins.ErrConflict) {
+				t.Fatal("replayed a changed extraction receipt", err)
+			}
+		})
 	}
 }
