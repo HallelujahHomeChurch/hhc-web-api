@@ -93,12 +93,28 @@ func candidates(codes []string) ([]string, []string, error) {
 	return words, keys, nil
 }
 
-func (s *SuggestionService) Suggest(ctx context.Context, actor string, codes []string) (i Intent, err error) {
+func (s *SuggestionService) Suggest(ctx context.Context, actor string, codes []string) (Intent, error) {
+	const rules = "Select one registration task from approved terms. 未繳、部分繳費或尚欠是 outstanding，已繳清是 settled，未報名是 not_registered，護照待補是 passport_pending，去程是 shuttle_out，回程是 shuttle_back，方向不明是 direction，報到是 check_in，審核、逾期或額滿是 review。混合、矛盾或不確定請選 unknown。"
+	key, err := s.pick(ctx, actor, codes, "registration_task", rules, candidates)
+	if err != nil {
+		return Intent{}, err
+	}
+	return registrationIntent(key)
+}
+
+func registrationIntent(key string) (Intent, error) {
+	if i, ok := suggestions[key]; ok && i.valid() {
+		return i, nil
+	}
+	return Intent{}, ErrInvalid
+}
+
+func (s *SuggestionService) pick(ctx context.Context, actor string, codes []string, schemaName, rules string, selectKeys func([]string) ([]string, []string, error)) (key string, err error) {
 	if s == nil || s.Client == nil || s.Reserve == nil || s.Audit == nil {
-		return Intent{}, ErrUnavailable
+		return "", ErrUnavailable
 	}
 	if actor == "" {
-		return Intent{}, ErrForbidden
+		return "", ErrForbidden
 	}
 	start := time.Now()
 	defer func() {
@@ -112,36 +128,36 @@ func (s *SuggestionService) Suggest(ctx context.Context, actor string, codes []s
 		default:
 			outcome = "unavailable"
 		}
-		s.Audit(Event{"suggest", outcome, time.Since(start)})
+		s.Audit(Event{schemaName, outcome, time.Since(start)})
 	}()
-	words, keys, err := candidates(codes)
+	words, keys, err := selectKeys(codes)
 	if err != nil {
-		return Intent{}, err
+		return "", err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
 	if err = s.Reserve(ctx, actor); err != nil {
 		if errors.Is(err, ErrLimit) {
-			return Intent{}, ErrLimit
+			return "", ErrLimit
 		}
-		return Intent{}, ErrUnavailable
+		return "", ErrUnavailable
 	}
 	keys = append(keys, "unknown")
 	schema := map[string]any{"type": "object", "additionalProperties": false, "required": []string{"key"}, "properties": map[string]any{"key": map[string]any{"type": "string", "enum": keys}}}
 	body, _ := json.Marshal(map[string]any{
 		"model": s.Client.Deployment(), "store": false, "background": false, "max_output_tokens": 256,
-		"instructions": "Select one registration task from approved terms. 未繳、部分繳費或尚欠是 outstanding，已繳清是 settled，未報名是 not_registered，護照待補是 passport_pending，去程是 shuttle_out，回程是 shuttle_back，方向不明是 direction，報到是 check_in，審核、逾期或額滿是 review。混合、矛盾或不確定請選 unknown。",
+		"instructions": rules,
 		"input":        strings.Join(words, " "),
-		"text":         map[string]any{"format": map[string]any{"type": "json_schema", "name": "registration_task", "strict": true, "schema": schema}},
+		"text":         map[string]any{"format": map[string]any{"type": "json_schema", "name": schemaName, "strict": true, "schema": schema}},
 	})
 	result, err := s.Client.Do(ctx, body, 32<<10)
 	if err != nil || result.Status != 200 {
-		return Intent{}, ErrUnavailable
+		return "", ErrUnavailable
 	}
-	return parseSuggestion(result.Body, keys)
+	return parseKey(result.Body, keys)
 }
 
-func parseSuggestion(raw []byte, allowed []string) (Intent, error) {
+func parseKey(raw []byte, allowed []string) (string, error) {
 	var r struct {
 		Status     string
 		Error      any
@@ -153,11 +169,11 @@ func parseSuggestion(raw []byte, allowed []string) (Intent, error) {
 		ContentFilters []struct{ Blocked bool } `json:"content_filters"`
 	}
 	if json.Unmarshal(raw, &r) != nil || r.Status != "completed" || r.Error != nil || r.Incomplete != nil {
-		return Intent{}, ErrUnavailable
+		return "", ErrUnavailable
 	}
 	for _, f := range r.ContentFilters {
 		if f.Blocked {
-			return Intent{}, ErrUnavailable
+			return "", ErrUnavailable
 		}
 	}
 	var text string
@@ -166,18 +182,18 @@ func parseSuggestion(raw []byte, allowed []string) (Intent, error) {
 			continue
 		}
 		if item.Type != "message" || item.Status != "completed" || len(item.Content) != 1 || item.Content[0].Type != "output_text" || text != "" || item.Content[0].Text == "" {
-			return Intent{}, ErrUnavailable
+			return "", ErrUnavailable
 		}
 		text = item.Content[0].Text
 	}
 	var compact bytes.Buffer
 	if json.Compact(&compact, []byte(text)) != nil {
-		return Intent{}, ErrInvalid
+		return "", ErrInvalid
 	}
 	for _, key := range allowed {
-		if compact.String() == `{"key":"`+key+`"}` && suggestions[key].valid() {
-			return suggestions[key], nil
+		if compact.String() == `{"key":"`+key+`"}` && key != "unknown" {
+			return key, nil
 		}
 	}
-	return Intent{}, ErrInvalid
+	return "", ErrInvalid
 }
