@@ -1287,6 +1287,22 @@ commit = "c" * 40
 version = "a" * 32
 flags = {module.FLAGS[key]: "false" for key in module.REQUIRED}
 flags.update(RELEASE=commit, BULLETIN_WATERMARK_PRIVACY_VERSION="v1")
+private = json.loads(Path("infra/private-ai.json").read_text())
+deployment = json.loads(Path("infra/runtime-env.json").read_text())["resources"][module.APP]["AZURE_OPENAI_DEPLOYMENT"]["value"]
+if private["enabled"]:
+    flags.update(HHC_AI_URL=private["origin"], AZURE_OPENAI_DEPLOYMENT=deployment)
+with patch.dict(os.environ, AZURE_OPENAI_DEPLOYMENT=deployment, AZURE_OPENAI_ENDPOINT="https://fixture.invalid/"):
+    f = {"azureOpenAIDeployment":deployment}
+    module.preserve_ai_route(f, {}, {"enabled":False}, deployment)
+    assert "azureOpenAIEndpoint" not in f
+    for bad, origin in [({}, "ok"), (f, "wrong"), (dict(f,azureOpenAIEndpoint="bad"), "ok")]:
+        try:
+            module.preserve_ai_route(bad, {"HHC_AI_URL":origin}, {"enabled":True,"origin":"ok"}, deployment)
+        except ValueError:
+            continue
+        raise AssertionError("mixed or incomplete AI route accepted")
+    module.preserve_ai_route(f, {"HHC_AI_URL":"ok"}, {"enabled":True,"origin":"ok"}, deployment)
+    assert f["azureOpenAIEndpoint"] == "https://fixture.invalid/"
 live = dict(image=image, cpu=0.5, memory="1Gi", env=[dict(name=n, value=v) for n, v in flags.items()])
 all_proofs = {key: True for key in ("nameMatches", "pinnedUriMatches", "identityMatches", "noInlineSecret", "bindingMatches")}
 
@@ -1319,7 +1335,8 @@ def simulate(transition, current_revision, *, bad_image=False, extra_resource=Fa
         env = dict(GITHUB_ACTIONS="true", GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_RUN_ID="7", GITHUB_RUN_ATTEMPT="1",
                    GITHUB_WORKFLOW_REF=f"{module.REPO}/.github/workflows/locations-alias.yml@refs/heads/main",
                    GITHUB_ENV=str(Path(tmp) / "env"), RUNNER_TEMP=tmp, CMS_LOCATIONS_EXPECTED_REVISION=current_revision,
-                   CMS_LOCATIONS_TRANSITION=transition, CMS_SOURCE_RELEASE_RUN="5")
+                   CMS_LOCATIONS_TRANSITION=transition, CMS_SOURCE_RELEASE_RUN="5",
+                   AZURE_OPENAI_DEPLOYMENT=deployment, AZURE_OPENAI_ENDPOINT="https://fixture.invalid/")
         with (patch.dict(os.environ, env), patch.object(module, "api", return_value={"id": 5}),
               patch.object(module, "evidence", return_value=dict(head=commit, apiDigest=image.rsplit("@",1)[1])),
               patch.object(module, "capture", return_value=state), patch.object(module, "az", side_effect=fake_az),

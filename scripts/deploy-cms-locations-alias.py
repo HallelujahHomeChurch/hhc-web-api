@@ -226,6 +226,20 @@ def preview(repo, shared, enabled, version, intent, suffix, client_id):
     return {"policyPassed": policy, "normalizationsPassed": normalizations, "aliasReferenceProof": proof, "changes": changes}
 
 
+def preserve_ai_route(flags, env, config, deployment):
+    # Preserve the catalog for rollback. The private template emits no
+    # Azure endpoint or key in the API container environment.
+    if config["enabled"]:
+        if (env.get("HHC_AI_URL") != config["origin"] or flags.get("azureOpenAIEndpoint")
+                or not deployment or flags.get("azureOpenAIDeployment") != deployment
+                or deployment != os.environ.get("AZURE_OPENAI_DEPLOYMENT")
+                or not os.environ.get("AZURE_OPENAI_ENDPOINT")):
+            raise ValueError("private AI route differs from the reviewed configuration")
+        flags["azureOpenAIEndpoint"] = os.environ["AZURE_OPENAI_ENDPOINT"]
+    elif "HHC_AI_URL" in env:
+        raise ValueError("unexpected private AI route")
+
+
 def main(operation):
     if (operation not in ("preview", "apply") or os.environ.get("GITHUB_ACTIONS") != "true"
             or os.environ.get("GITHUB_EVENT_NAME") != "workflow_dispatch"
@@ -244,13 +258,13 @@ def main(operation):
         raise ValueError("release run identity differs")
     release = evidence(REPO, run, "extractor-release-evidence")
     command(["git", "merge-base", "--is-ancestor", release["head"], "HEAD"], repo=repo)
-    command(["git", "diff", "--exit-code", release["head"], "HEAD", "--", "infra/main.bicep"], repo=repo)
+    command(["git", "diff", "--exit-code", release["head"], "HEAD", "--", "infra/main.bicep", "infra/private-ai.json", "infra/runtime-env.json"], repo=repo)
     state = capture(repo, revision, transition, version)
     if transition == "disable":
         require_gateway_dapr(repo)
     previous = state["CMS_LOCATIONS_PREVIOUS_ENABLED"], state["CMS_LOCATIONS_PREVIOUS_VERSION"]
     desired = state["CMS_LOCATIONS_ENABLED"], state["CMS_LOCATIONS_VERSION"]
-    names = json.dumps(list(FLAGS.values())).replace('"', "'")
+    names = json.dumps(list(FLAGS.values()) + ["HHC_AI_URL"]).replace('"', "'")
     live = json.loads(az(
         repo, "containerapp", "revision", "show", "-g", GROUP, "-n", APP, "--revision", revision,
         "--query", "{image:properties.template.containers[0].image,cpu:properties.template.containers[0].resources.cpu,"
@@ -275,6 +289,8 @@ def main(operation):
     command(["python3", "scripts/verify-release-runtime.py"], repo=repo, env=dict(runtime, GITHUB_ENV=""))
     if flags["studioWritersEnabled"] == "true" and not flags.get("streamKeyEncryptionID"):
         raise ValueError("missing enabled studio runtime setting")
+    preserve_ai_route(flags, env, json.loads((repo / "infra/private-ai.json").read_text()),
+                      json.loads((repo / "infra/runtime-env.json").read_text())["resources"][APP]["AZURE_OPENAI_DEPLOYMENT"]["value"])
     if bool(flags.get("azureOpenAIEndpoint")) != bool(flags.get("azureOpenAIDeployment")):
         raise ValueError("incomplete Azure OpenAI runtime settings")
     for parameter in ("azureOpenAIEndpoint", "videoMediaBaseURL"):
