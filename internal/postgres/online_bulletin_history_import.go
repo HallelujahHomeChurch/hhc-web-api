@@ -52,13 +52,17 @@ func (r *Repository) ImportHistoryDraft(ctx context.Context, issueID string, inp
 	if err != nil {
 		return out, bulletins.ErrInvalid
 	}
+	replayOnly := false
 	if input.DryRun {
 		submission, _, err := onlinebulletins.MarshalLayoutSubmission(doc, canonical)
 		if err != nil || len(submission) > onlinebulletins.MaxDocumentBytes {
 			return out, bulletins.ErrInvalid
 		}
 	} else if hash != input.PlanHash {
-		return out, bulletins.ErrPrecondition
+		if !onlinebulletins.MatchesPriorHistoryPlan(input, canonical, doc) {
+			return out, bulletins.ErrPrecondition
+		}
+		hash, replayOnly = input.PlanHash, true
 	}
 	out.DryRun, out.PlanHash = input.DryRun, hash
 	var origin any
@@ -82,6 +86,9 @@ func (r *Repository) ImportHistoryDraft(ctx context.Context, issueID string, inp
 		if !errors.Is(err, sql.ErrNoRows) {
 			return out, err
 		}
+	}
+	if replayOnly {
+		return out, bulletins.ErrPrecondition
 	}
 	version := int64(1)
 	job := input.FailedJobID

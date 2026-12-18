@@ -418,3 +418,48 @@ func TestImportHistoryDraftFromExtractor(t *testing.T) {
 		})
 	}
 }
+
+func TestPriorHistoryReceipt(t *testing.T) {
+	repo, id, in, now := seedHistoryImport(t, false)
+	ctx, actor := bulletinAuditContext(), postgresBulletinAuditActor
+	run := func(x onlinebulletins.HistoryDraftInput) (onlinebulletins.HistoryDraftResult, error) {
+		return repo.ImportHistoryDraft(ctx, id, x, actor, now)
+	}
+	md := onlinebulletins.CanonicalMetadata{Title: "Synthetic", Date: in.Source.Date, IssueNumber: in.Source.Number}
+	d, current, err := onlinebulletins.BuildHistoryDraft(id, in, md)
+	if err != nil {
+		t.Fatal(err)
+	}
+	back := d.LayoutManifest.Pages[len(d.LayoutManifest.Pages)-1]
+	back.Slots[0].Box = onlinebulletins.Box{X: .15, Y: .06, Width: .78, Height: .016}
+	old, err := onlinebulletins.HistoryImportChecksum(in, md, d)
+	if err != nil || old == current {
+		t.Fatal("expected a different historical layout", err)
+	}
+	in.DryRun, in.PlanHash = false, old
+	if _, err = run(in); !errors.Is(err, bulletins.ErrPrecondition) {
+		t.Fatal("old plan cannot start a new import", err)
+	}
+	newPlan := in
+	newPlan.PlanHash = current
+	saved, err := run(newPlan)
+	if err != nil || saved.Replay {
+		t.Fatal("new import", err)
+	}
+	// Model an existing receipt created under the earlier layout defaults.
+	if _, err = repo.db.Exec("UPDATE hhc_web.bulletin_history_import SET plan_checksum=$1 WHERE document_id=$2", old, saved.DocumentID); err != nil {
+		t.Fatal(err)
+	}
+	prior, err := run(in)
+	if err != nil || !prior.Replay || prior.DocumentID != saved.DocumentID || prior.LayoutJobID != saved.LayoutJobID || prior.PlanHash != old {
+		t.Fatal("missing original receipt", err)
+	}
+	other := platform.NewID()
+	if _, err = repo.ImportHistoryDraft(auditclient.WithProvenance(context.Background(), other, platform.NewID()), id, in, other, now); !errors.Is(err, bulletins.ErrPrecondition) {
+		t.Fatal("different actor", err)
+	}
+	in.Provenance[0].Box.X += .01
+	if _, err = run(in); !errors.Is(err, bulletins.ErrPrecondition) {
+		t.Fatal("changed source locations", err)
+	}
+}

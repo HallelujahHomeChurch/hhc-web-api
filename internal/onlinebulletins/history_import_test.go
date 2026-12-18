@@ -220,3 +220,42 @@ func TestHistoricalCoverWithoutVerse(t *testing.T) {
 	cv.WeeklyVerses = nil
 	reject(id, in, md)
 }
+
+func TestPriorHistoryPlanPreservesCurrentDraft(t *testing.T) {
+	const id = "11111111-1111-4111-8111-111111111111"
+	src := ob.HistoryExtractionSource{Number: 1500, Date: "2022-02-20", AssetID: strings.Repeat("c", 32), SHA: strings.Repeat("a", 64)}
+	md := ob.CanonicalMetadata{Date: src.Date, IssueNumber: src.Number, Title: "Example"}
+	in := historyfixture.Input(src, 5)
+	in.Components[4].Items = []ob.Item{{ID: "notice", Blocks: []ob.Block{{ID: "notice-text", Style: ob.ParagraphStyle{FontSize: 12, LineHeight: 16}, Sentences: []ob.Sentence{{ID: "notice-line", Spans: []ob.Span{{Text: "公告", FontRole: "body"}}}}}}}}
+	in.Provenance = append(in.Provenance, ob.HistoryOrigin{BlockID: "notice-text", Page: 4, End: 2, Box: ob.Box{X: .1, Y: .5, Width: .4, Height: .03}})
+	draft, current, err := ob.BuildHistoryDraft(id, in, md)
+	if err != nil {
+		t.Fatal(err)
+	}
+	back := draft.LayoutManifest.Pages[3]
+	if len(back.Slots) != 2 || back.Slots[1].Box.Y < .265 || len(draft.Components[0].Cover.WeeklyVerses) != 1 {
+		t.Fatal("wrong announcement order or missing verse")
+	}
+	prior, _, err := ob.BuildHistoryDraft(id, in, md)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range prior.LayoutManifest.Pages[3].Slots {
+		prior.LayoutManifest.Pages[3].Slots[i].Box = ob.Box{X: .15, Y: .06 + .019*float64(i), Width: .78, Height: .016}
+	}
+	in.PlanHash, err = ob.HistoryImportChecksum(in, md, prior)
+	if err != nil || in.PlanHash == current || ob.MatchesPriorHistoryPlan(in, md, draft) {
+		t.Fatal("preview cannot replay a receipt", err)
+	}
+	in.DryRun = false
+	if !ob.MatchesPriorHistoryPlan(in, md, draft) {
+		t.Fatal("prior plan not recognized")
+	}
+	if after, err := ob.HistoryImportChecksum(in, md, draft); err != nil || after != current {
+		t.Fatal("replay mutated draft", err)
+	}
+	in.Provenance[0].Box.X += .01
+	if ob.MatchesPriorHistoryPlan(in, md, draft) {
+		t.Fatal("accepted different source location")
+	}
+}
