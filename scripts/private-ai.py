@@ -6,8 +6,14 @@ import os
 import sys
 
 def validate(cfg):
-    if set(cfg) != {"enabled", "assistantEnabled", "pdfEnabled", "origin", "cms", "assistant", "pdf"} or any(type(cfg[k]) is not bool for k in ("enabled","assistantEnabled","pdfEnabled")):
+    if set(cfg) != {"enabled", "assistantEnabled", "assistantLimits", "pdfEnabled", "origin", "cms", "assistant", "pdf"} or any(type(cfg[k]) is not bool for k in ("enabled","assistantEnabled","pdfEnabled")):
         raise ValueError("invalid private AI bindings")
+    limits = cfg["assistantLimits"]
+    if not isinstance(limits, dict) or set(limits) != {"perMinute", "perDay", "monthly"}:
+        raise ValueError("invalid assistant limits")
+    minimum = 1 if cfg["assistantEnabled"] else 0
+    if any(type(value) is not int or not minimum <= value <= 2**31 - 1 for value in limits.values()):
+        raise ValueError("invalid assistant limit value")
     if not cfg["enabled"] and not cfg["assistantEnabled"] and not cfg["pdfEnabled"] and all(cfg[k] == "" for k in ("origin", "cms", "assistant", "pdf")):
         return "false"
     if not re.fullmatch(r"https://hhc-ai-api\.internal\.[a-z0-9-]+\.[a-z0-9-]+\.azurecontainerapps\.io", cfg["origin"]):
@@ -20,7 +26,7 @@ def route(env):
     fields = {}
     for item in env:
         key = item["name"]
-        if not key.startswith(("HHC_AI_", "AZURE_OPENAI_")):
+        if not key.startswith(("HHC_AI_", "AZURE_OPENAI_", "STAFF_ASSISTANT_")):
             continue
         if key in fields:
             raise ValueError("duplicate AI routing field")
@@ -29,6 +35,8 @@ def route(env):
                 raise ValueError("invalid AI reference")
             fields[key] = item["secretRef"]
         else:
+            if item.get("secretRef"):
+                raise ValueError("AI settings must use literal values")
             fields[key] = item.get("value")
     return fields
 
@@ -48,6 +56,11 @@ def expected_route(cfg, azure, pdf):
     if not pdf and cfg["assistantEnabled"]:
         fields["HHC_AI_ASSISTANT_URL"] = cfg["origin"]
         fields["HHC_AI_ASSISTANT_TOKEN"] = "ai-assistant-token"
+        fields["STAFF_ASSISTANT_ENABLED"] = "true"
+        fields["STAFF_ASSISTANT_CONSOLE_ENABLED"] = "true"
+        fields["STAFF_ASSISTANT_PER_MINUTE"] = str(cfg["assistantLimits"]["perMinute"])
+        fields["STAFF_ASSISTANT_PER_DAY"] = str(cfg["assistantLimits"]["perDay"])
+        fields["STAFF_ASSISTANT_MONTHLY_LIMIT"] = str(cfg["assistantLimits"]["monthly"])
     return fields
 
 def checked_route(env, azure):

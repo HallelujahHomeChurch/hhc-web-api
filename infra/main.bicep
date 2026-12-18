@@ -99,6 +99,11 @@ var cmsAIEnv = privateAI.enabled ? [
 var assistantAIEnv = privateAI.assistantEnabled ? [
   { name: 'HHC_AI_ASSISTANT_URL', value: privateAI.origin }
   { name: 'HHC_AI_ASSISTANT_TOKEN', secretRef: 'ai-assistant-token' }
+  { name: 'STAFF_ASSISTANT_ENABLED', value: 'true' }
+  { name: 'STAFF_ASSISTANT_CONSOLE_ENABLED', value: 'true' }
+  { name: 'STAFF_ASSISTANT_PER_MINUTE', value: string(privateAI.assistantLimits.perMinute) }
+  { name: 'STAFF_ASSISTANT_PER_DAY', value: string(privateAI.assistantLimits.perDay) }
+  { name: 'STAFF_ASSISTANT_MONTHLY_LIMIT', value: string(privateAI.assistantLimits.monthly) }
 ] : []
 var pdfAIEnv = privateAI.pdfEnabled ? [
   aiOrigin

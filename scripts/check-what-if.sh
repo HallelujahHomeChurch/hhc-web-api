@@ -288,6 +288,11 @@ jq -e --argjson aiConfig "$(cat infra/private-ai.json)" --argjson targets "$(pyt
       )
     );
 
+  def console_settings:
+    {STAFF_ASSISTANT_ENABLED:"true",STAFF_ASSISTANT_CONSOLE_ENABLED:"true",
+     STAFF_ASSISTANT_PER_MINUTE:($aiConfig.assistantLimits.perMinute|tostring),
+     STAFF_ASSISTANT_PER_DAY:($aiConfig.assistantLimits.perDay|tostring),
+     STAFF_ASSISTANT_MONTHLY_LIMIT:($aiConfig.assistantLimits.monthly|tostring)};
   def ai_api:
     . as $change | .after as $app
     | ($change.resourceId|split("/providers/")[0]) as $group
@@ -295,7 +300,10 @@ jq -e --argjson aiConfig "$(cat infra/private-ai.json)" --argjson targets "$(pyt
     | ($group+"/providers/Microsoft.ManagedIdentity/userAssignedIdentities/hhc-web-api-identity") as $api
     | $app.properties.template.containers[0] as $container
     | ($container.env|map({key:.name,value:.})|from_entries) as $env
-    | ($container.name=="hhc-web-api" and ($container.env|length)==($env|length))
+    | (if $aiConfig.assistantEnabled then console_settings else {} end) as $settings
+    | ([$env|keys[]|select(startswith("STAFF_ASSISTANT_"))]==($settings|keys))
+    and all($settings|to_entries[]; . as $s | $env[$s.key].value==$s.value and $env[$s.key].secretRef==null)
+    and ($container.name=="hhc-web-api" and ($container.env|length)==($env|length))
     and $app.identity.type=="UserAssigned"
     and (($app.identity.userAssignedIdentities|keys|map(ascii_downcase)|sort)==([$api,$prefix+"cms",$prefix+"assistant"]|map(ascii_downcase)|sort))
     and all(["cms","assistant"][]; . as $k |
@@ -314,7 +322,7 @@ jq -e --argjson aiConfig "$(cat infra/private-ai.json)" --argjson targets "$(pyt
     | ($change.before.properties.template.containers[0].env // []) as $old
     | ($change.after.properties.template.containers[0].env // []) as $new
     | ((if $private then ["AZURE_OPENAI_ENDPOINT","AZURE_OPENAI_API_KEY","AZURE_OPENAI_RAI_POLICY"]
-       elif $pdf then ["HHC_AI_URL","HHC_AI_PDF_TOKEN"] else ["HHC_AI_URL","HHC_AI_CMS_TOKEN"] end) + (if ($pdf or $aiConfig.assistantEnabled) then [] else ["HHC_AI_ASSISTANT_URL","HHC_AI_ASSISTANT_TOKEN"] end)) as $removed
+       elif $pdf then ["HHC_AI_URL","HHC_AI_PDF_TOKEN"] else ["HHC_AI_URL","HHC_AI_CMS_TOKEN"] end) + (if ($pdf or $aiConfig.assistantEnabled) then [] else ["HHC_AI_ASSISTANT_URL","HHC_AI_ASSISTANT_TOKEN"] + (console_settings|keys) end)) as $removed
     | ([range(1;($pp|length)+1) as $n | $change|getpath($pp[0:$n])|objects|.path?|strings]
         | join(".") | gsub("\\[(?<i>[0-9]+)\\]"; ".\(.i)")
         | [capture("^properties[.]template[.]containers[.]0[.]env[.](?<index>[0-9]+)([.](?<field>value|secretRef))?$")] | .[0]) as $match
@@ -326,6 +334,10 @@ jq -e --argjson aiConfig "$(cat infra/private-ai.json)" --argjson targets "$(pyt
        ($removed|index($entry.name))!=null and all($new[];.name!=$entry.name)
        and $prop.before!=null and $prop.before==(if $match.field then $entry[$match.field] else $entry end));
   ((.changes|type)=="array" and (.changes|length)>0)
+  and all(.changes[]; . as $change |
+    all(.after.properties.template.containers[]?;
+      if ($change.resourceId|is_hhc_web_api_resource) and .name=="hhc-web-api" and $aiConfig.assistantEnabled
+      then true else all(.env[]?; (.name|startswith("STAFF_ASSISTANT_"))|not) end))
   and (if $pinned and $mode=="preview" then
     ([.changes[]|select(.resourceId|is_hhc_web_api_resource)]|length)==1 and
     ([.changes[]|select(.resourceId|is_bulletin_extractor)]|length)==1

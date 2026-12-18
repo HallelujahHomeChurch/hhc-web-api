@@ -340,10 +340,17 @@ route exists, first deploy the PDF route with BULLETIN_LLM_EXTRACTION_ENABLED
 set to false. Verify it before enabling extraction in a later release. Route
 preflight rejects activation without a restorable predecessor.
 
-The assistant uses its own assistantEnabled route flag and HHC_AI_ASSISTANT_URL
-so CMS routing can be reverted independently. Separate STAFF_ASSISTANT_ENABLED,
-console and reviewed usage limits are still required. A route change alone
-never admits staff. Confirm pins before switching one caller at a time.
+Keep `assistantEnabled` false and `assistantLimits` at zero until console
+suggestions are approved. To activate, review three positive 32-bit integer
+attempt limits in `infra/private-ai.json` alongside the flag. `perMinute` and
+`perDay` apply to each actor. `monthly` covers all actors across replicas.
+Provider spending limits remain managed by hhc-ai-api.
+
+Only the CMS API receives the assistant URL, token, limits and the two flags
+`STAFF_ASSISTANT_ENABLED` and `STAFF_ASSISTANT_CONSOLE_ENABLED`. Staff still
+need the existing permission. Registration stays disabled. Turning off
+`assistantEnabled` removes these seven entries independently of CMS and PDF
+routing. Retain pinned secret references for rollback.
 
 With private CMS routing active, switching off assistant routing deliberately
 disables AI suggestions. The local catalog remains available. Never fall back

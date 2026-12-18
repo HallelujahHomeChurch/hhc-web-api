@@ -35,8 +35,9 @@ class Restore(unittest.TestCase):
     def test_ai_switch_preserves_each_predecessor(self):
         import runpy
         check=runpy.run_path(str(Path(__file__).with_name("private-ai.py")))["check_catalog"]
-        direct=dict(enabled=False,pdfEnabled=False,assistantEnabled=False,cms="",assistant="",pdf="",origin="")
-        private=dict(enabled=True,pdfEnabled=False,assistantEnabled=False,cms="a"*32,assistant="b"*32,pdf="c"*32,origin="https://hhc-ai-api.internal.test.region.azurecontainerapps.io")
+        off=dict(perMinute=0,perDay=0,monthly=0)
+        direct=dict(enabled=False,pdfEnabled=False,assistantEnabled=False,assistantLimits=off,cms="",assistant="",pdf="",origin="")
+        private=dict(enabled=True,pdfEnabled=False,assistantEnabled=False,assistantLimits=off,cms="a"*32,assistant="b"*32,pdf="c"*32,origin="https://hhc-ai-api.internal.test.region.azurecontainerapps.io")
         old=[dict(name="azure-openai-api-key",url="https://runtime.vault.azure.net/secrets/hhc-web-azure-openai-api-key")]
         both=old+[dict(name=f"ai-{key}-token",url=f"https://legacy.vault.azure.net/secrets/hhc-ai-api-{key}-token/{private[key]}") for key in ("cms","assistant")]
         pdf=[dict(name="ai-pdf-token",url="https://legacy.vault.azure.net/secrets/hhc-ai-api-pdf-token/"+private["pdf"])]
@@ -65,6 +66,34 @@ class Restore(unittest.TestCase):
         verify(direct,legacy,azure)
         api=[legacy[3],route[0],dict(name="HHC_AI_CMS_TOKEN",secretRef="ai-cms-token")]
         verify(private,api,azure)
+        limits=dict(perMinute=2,perDay=3,monthly=10)
+        console=dict(private,assistantEnabled=True,assistantLimits=limits)
+        settings=[
+            dict(name="HHC_AI_ASSISTANT_URL",value=private["origin"]),
+            dict(name="HHC_AI_ASSISTANT_TOKEN",secretRef="ai-assistant-token"),
+            dict(name="STAFF_ASSISTANT_ENABLED",value="true"),
+            dict(name="STAFF_ASSISTANT_CONSOLE_ENABLED",value="true"),
+            dict(name="STAFF_ASSISTANT_PER_MINUTE",value="2"),
+            dict(name="STAFF_ASSISTANT_PER_DAY",value="3"),
+            dict(name="STAFF_ASSISTANT_MONTHLY_LIMIT",value="10"),
+        ]
+        verify(console,api+settings,azure)
+        verify(dict(console,enabled=False),legacy+settings,azure)
+        self.assertFalse(changed(dict(console,pdfEnabled=True),route,azure))
+        for invalid in [None, {}, dict(limits,extra=1)] + [
+                dict(limits,**{key:value}) for key in limits for value in (0,-1,True,1.5,"2",2**31)]:
+            with self.assertRaises(ValueError):
+                verify(dict(console,assistantLimits=invalid),api+settings,azure)
+        for index in range(len(settings)):
+            with self.assertRaises(ValueError):
+                verify(console,api+settings[:index]+settings[index+1:],azure)
+        for extra in [settings[3],dict(name="STAFF_ASSISTANT_REGISTRATION_ENABLED",value="true")]:
+            with self.assertRaises(ValueError):
+                verify(console,api+settings+[extra],azure)
+            with self.assertRaises(ValueError):
+                verify(private,api+[extra],azure)
+            with self.assertRaises(ValueError):
+                changed(active,route+[extra],azure)
         metadata = dict(name="AZURE_OPENAI_DEPLOYMENT", value="fixture")
         verify(private, api+[metadata], azure)
         self.assertFalse(changed(active,route+[metadata],azure))

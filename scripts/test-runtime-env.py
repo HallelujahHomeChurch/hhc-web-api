@@ -31,7 +31,9 @@ class RuntimeEnvironment(unittest.TestCase):
                 runtime.parse(json.dumps({'resources':resources}))
 
     def test_ai_route_changes_require_normal_release(self):
-        for key in ("HHC_AI_URL","HHC_AI_ASSISTANT_TOKEN","AZURE_OPENAI_API_KEY","STAFF_ASSISTANT_AZURE_API_KEY","CMS_OPENAI_API_KEY"):
+        for key in ("HHC_AI_URL","HHC_AI_ASSISTANT_TOKEN","AZURE_OPENAI_API_KEY","STAFF_ASSISTANT_AZURE_API_KEY","CMS_OPENAI_API_KEY",
+                    "STAFF_ASSISTANT_ENABLED","STAFF_ASSISTANT_CONSOLE_ENABLED","STAFF_ASSISTANT_REGISTRATION_ENABLED",
+                    "STAFF_ASSISTANT_PER_MINUTE","STAFF_ASSISTANT_PER_DAY","STAFF_ASSISTANT_MONTHLY_LIMIT"):
             for value in (None,{"secretRef":"existing"},{"value":"fixture"}):
                 resources = copy.deepcopy(EMPTY)
                 resources["hhc-web-api"][key] = value

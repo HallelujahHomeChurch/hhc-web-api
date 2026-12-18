@@ -10,7 +10,7 @@ python3 scripts/private-ai.py >/dev/null
 mkdir -p "$tmp/baseline/scripts" "$tmp/baseline/infra"
 cp scripts/check-what-if.sh scripts/private-ai.py scripts/deployment_config.py "$tmp/baseline/scripts/"
 cd "$tmp/baseline"
-echo '{"enabled":false,"pdfEnabled":false,"assistantEnabled":false,"origin":"","cms":"","assistant":"","pdf":""}' > infra/private-ai.json
+echo '{"enabled":false,"pdfEnabled":false,"assistantEnabled":false,"assistantLimits":{"perMinute":0,"perDay":0,"monthly":0},"origin":"","cms":"","assistant":"","pdf":""}' > infra/private-ai.json
 cat >"$tmp/safe.json" <<'JSON'
 {"changes":[
   {"resourceId":"/subscriptions/test/resourceGroups/example-group/providers/Microsoft.App/containerApps/hhc-web-api","changeType":"Modify","delta":[{"path":"properties.template.containers","propertyChangeType":"Array","children":[{"path":"image","propertyChangeType":"Modify"}]}]},
@@ -23,6 +23,8 @@ cat >"$tmp/safe.json" <<'JSON'
 ]}
 JSON
 ./scripts/check-what-if.sh "$tmp/safe.json"
+jq '.changes[0].after.properties.template.containers=[{name:"hhc-web-api",env:[{name:"STAFF_ASSISTANT_ENABLED",value:"true"}]}]' "$tmp/safe.json" > "$tmp/unpinned.json"
+if ./scripts/check-what-if.sh "$tmp/unpinned.json" preview; then exit 1; fi
 
 cat >"$tmp/cms-http-scaler-retirement.json" <<'JSON'
 {"changes":[{"resourceId":"/subscriptions/test/resourceGroups/example-group/providers/Microsoft.App/containerApps/hhc-web-api","changeType":"Modify","after":{"properties":{"template":{"containers":[{"name":"hhc-web-api","resources":{"cpu":0.25,"memory":"0.5Gi"}}],"scale":{"minReplicas":1,"maxReplicas":12,"pollingInterval":30,"cooldownPeriod":300,"rules":[{"name":"cpu-scaler","custom":{"type":"cpu","metadata":{"type":"Utilization","value":"50"}}}]}}}},"delta":[{"path":"properties.template.scale.rules","propertyChangeType":"Array","children":[{"path":"1","propertyChangeType":"Delete","before":{"name":"http-scaler","http":{"metadata":{"concurrentRequests":"10"}}}}]}]}]}
@@ -228,7 +230,7 @@ jq '.changes[0].changeType="Modify"
 mkdir -p "$tmp/private/scripts" "$tmp/private/infra"
 cp scripts/check-what-if.sh scripts/private-ai.py scripts/deployment_config.py "$tmp/private/scripts/"
 cat > "$tmp/private/infra/private-ai.json" <<'JSON'
-{"enabled":true,"assistantEnabled":true,"pdfEnabled":true,"origin":"https://hhc-ai-api.internal.test.region.azurecontainerapps.io","cms":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","assistant":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","pdf":"cccccccccccccccccccccccccccccccc"}
+{"enabled":true,"assistantEnabled":true,"assistantLimits":{"perMinute":2,"perDay":3,"monthly":10},"pdfEnabled":true,"origin":"https://hhc-ai-api.internal.test.region.azurecontainerapps.io","cms":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","assistant":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","pdf":"cccccccccccccccccccccccccccccccc"}
 JSON
 jq '"/subscriptions/test/resourceGroups/hhc-ai-api/providers/Microsoft.ManagedIdentity/userAssignedIdentities/hhc-ai-api-caller-pdf" as $id |
   .changes[0].after |= (
@@ -255,10 +257,17 @@ done
     .changes+=[{resourceId:"/subscriptions/test/resourceGroups/example-group/providers/Microsoft.App/containerApps/hhc-web-api",changeType:"Modify",delta:[],after:{
       identity:{type:"UserAssigned",userAssignedIdentities:{($api):{},($prefix+"cms"):{},($prefix+"assistant"):{}}},
       properties:{configuration:{secrets:[["cms","aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],["assistant","bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]]|map({name:("ai-"+.[0]+"-token"),identity:($prefix+.[0]),keyVaultUrl:("https://example-legacy-kv.vault.azure.net/secrets/hhc-ai-api-"+.[0]+"-token/"+.[1])})},
-      template:{containers:[{name:"hhc-web-api",env:[{name:"HHC_AI_URL",value:"https://hhc-ai-api.internal.test.region.azurecontainerapps.io"},{name:"HHC_AI_CMS_TOKEN",secretRef:"ai-cms-token"},{name:"HHC_AI_ASSISTANT_URL",value:"https://hhc-ai-api.internal.test.region.azurecontainerapps.io"},{name:"HHC_AI_ASSISTANT_TOKEN",secretRef:"ai-assistant-token"}]}]}}
+      template:{containers:[{name:"hhc-web-api",env:[{name:"HHC_AI_URL",value:"https://hhc-ai-api.internal.test.region.azurecontainerapps.io"},{name:"HHC_AI_CMS_TOKEN",secretRef:"ai-cms-token"},{name:"HHC_AI_ASSISTANT_URL",value:"https://hhc-ai-api.internal.test.region.azurecontainerapps.io"},{name:"HHC_AI_ASSISTANT_TOKEN",secretRef:"ai-assistant-token"},
+        {name:"STAFF_ASSISTANT_ENABLED",value:"true"},{name:"STAFF_ASSISTANT_CONSOLE_ENABLED",value:"true"},
+        {name:"STAFF_ASSISTANT_PER_MINUTE",value:"2"},{name:"STAFF_ASSISTANT_PER_DAY",value:"3"},{name:"STAFF_ASSISTANT_MONTHLY_LIMIT",value:"10"}]}]}}
     }}]' "$tmp/shared.json" > forward.json
   ./scripts/check-what-if.sh forward.json preview
-  for change in '.changes[1].after.identity.userAssignedIdentities.extra={}' '.changes[1].after.properties.configuration.secrets[0].identity="other"' '.changes[0].delta[0].before.name="DATABASE_URL"' '.changes[0].delta[0].path="properties.configuration.secrets[0]"'; do
+  for change in \
+    '.changes[1].after.properties.template.containers[0].env |= map(select(.name!="STAFF_ASSISTANT_ENABLED"))' \
+    '(.changes[1].after.properties.template.containers[0].env[] | select(.name=="STAFF_ASSISTANT_PER_DAY")).value="4"' \
+    '.changes[1].after.properties.template.containers[0].env += [{name:"STAFF_ASSISTANT_REGISTRATION_ENABLED",value:"true"}]' \
+    '.changes[0].after.properties.template.containers[0].env += [{name:"STAFF_ASSISTANT_ENABLED",value:"true"}]' \
+    '.changes[1].after.identity.userAssignedIdentities.extra={}' '.changes[1].after.properties.configuration.secrets[0].identity="other"' '.changes[0].delta[0].before.name="DATABASE_URL"' '.changes[0].delta[0].path="properties.configuration.secrets[0]"'; do
     jq "$change" forward.json > unsafe.json
     if ./scripts/check-what-if.sh unsafe.json preview; then echo "Unsafe transition accepted" >&2; exit 1; fi
   done
@@ -268,9 +277,11 @@ done
      .delta=[.before.properties.template.containers[0].env|to_entries[]|select(.value.name=="HHC_AI_PDF_TOKEN")|{propertyChangeType:"Delete",path:"properties.template.containers[0].env[\(.key)]",before:.value}])' forward.json > reverse.json
   ./scripts/check-what-if.sh reverse.json preview
   jq '.assistantEnabled=false' infra/private-ai.json > updated && mv updated infra/private-ai.json
-  jq '.changes[1] |= (.before=.after | .after.properties.template.containers[0].env |= map(select(.name|startswith("HHC_AI_ASSISTANT_")|not)) |
-     .delta=[.before.properties.template.containers[0].env|to_entries[]|select(.value.name=="HHC_AI_ASSISTANT_TOKEN")|{propertyChangeType:"Delete",path:"properties.template.containers[0].env[\(.key)]",before:.value}])' reverse.json > assistant-off.json
+  jq '.changes[1] |= (.before=.after | .after.properties.template.containers[0].env |= map(select(.name|test("^(HHC_AI_ASSISTANT_|STAFF_ASSISTANT_)")|not)) |
+     .delta=[.before.properties.template.containers[0].env|to_entries[]|select(.value.name|test("^(HHC_AI_ASSISTANT_|STAFF_ASSISTANT_)"))|{propertyChangeType:"Delete",path:"properties.template.containers[0].env[\(.key)]",before:.value}])' reverse.json > assistant-off.json
   ./scripts/check-what-if.sh assistant-off.json preview
+  jq '.changes[1].after.properties.template.containers[0].env += [{name:"STAFF_ASSISTANT_ENABLED",value:"true"}]' assistant-off.json > stale.json
+  if ./scripts/check-what-if.sh stale.json preview; then exit 1; fi
 )
 jq '.changes[0].after.properties.configuration.replicaTimeout=720 | .changes[0].after.properties.template.containers[0].env |= (map(if .name=="BULLETIN_EXTRACTION_ENABLED" then .value="true" else . end) + [{name:"BULLETIN_LLM_EXTRACTION_ENABLED",value:"true"}])' "$tmp/extractor-ai.json" > "$tmp/extractor-llm.json"
 ./scripts/check-what-if.sh "$tmp/extractor-llm.json"
