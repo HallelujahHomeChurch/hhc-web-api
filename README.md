@@ -860,6 +860,9 @@ Member catalogue, live and upcoming lists, watch, VOD and live playback,
 admin broadcast list/detail/control, studio and source lists, and staff preview
 access use a 12-second context budget. This includes member entitlement checks,
 pool checkout and Asset calls. Earlier cancellation or deadlines still apply.
+After authorization, catalogue and VOD grant deadlines return 503 with a
+five-second Retry-After. An incoming request cancelled by the caller keeps
+its 499 classification.
 The Asset HTTP client retains its 10-second timeout. Chat streams, covers,
 ingest and unrelated writes keep their own budgets.
 
