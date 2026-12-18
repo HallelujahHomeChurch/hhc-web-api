@@ -394,6 +394,9 @@ func (cfg TranslationConfig) validate() error {
 	if cfg.SourceCharLimit <= 0 || cfg.ActorLimit <= 0 || cfg.DeploymentLimit <= 0 || cfg.ActorDailyLimit <= 0 || cfg.DeploymentDailyLimit <= 0 || cfg.Cooldown <= 0 {
 		return fmt.Errorf("invalid translation limits")
 	}
+	if cfg.PrivateAI && cfg.AzureAPIKey != "" {
+		return fmt.Errorf("private CMS inference cannot use a direct Azure credential")
+	}
 	if !cfg.Enabled || cfg.PrivateAI {
 		return nil
 	}

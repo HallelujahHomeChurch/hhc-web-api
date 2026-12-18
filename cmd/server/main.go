@@ -125,7 +125,7 @@ func run() error {
 			slog.Warn("AI configuration unavailable, translation and summary disabled")
 		} else {
 			aiService := translation.NewService(contentService, service, generator, repository, translation.ServiceConfig{
-				Deployment: cfg.Translation.AzureDeployment, HandlerTimeout: cfg.Translation.HandlerTimeout, SourceCharLimit: cfg.Translation.SourceCharLimit,
+				PrivateAI: cfg.Translation.PrivateAI, Deployment: cfg.Translation.AzureDeployment, HandlerTimeout: cfg.Translation.HandlerTimeout, SourceCharLimit: cfg.Translation.SourceCharLimit,
 				ActorLimit: cfg.Translation.ActorLimit, DeploymentLimit: cfg.Translation.DeploymentLimit,
 				ActorDailyLimit: cfg.Translation.ActorDailyLimit, DeploymentDailyLimit: cfg.Translation.DeploymentDailyLimit, Cooldown: cfg.Translation.Cooldown, Now: time.Now,
 			}, engagementClient)

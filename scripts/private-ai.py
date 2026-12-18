@@ -50,8 +50,20 @@ def expected_route(cfg, azure, pdf):
         fields["HHC_AI_ASSISTANT_TOKEN"] = "ai-assistant-token"
     return fields
 
+def checked_route(env, azure):
+    fields = route(env)
+    # The runtime manifest retains a non-secret deployment name for rollback.
+    # It is not a provider connection. Never drop endpoints, policies or keys.
+    key = "AZURE_OPENAI_DEPLOYMENT"
+    if "HHC_AI_URL" in fields and key in fields:
+        entry = next(item for item in env if item["name"] == key)
+        if not fields[key] or fields[key] != azure.get(key) or entry.get("secretRef"):
+            raise ValueError("unexpected private route deployment metadata")
+        del fields[key]
+    return fields
+
 def pdf_route_changed(cfg, env, azure=None):
-    previous = route(env)
+    previous = checked_route(env, azure or {})
     if "HHC_AI_URL" in previous or "HHC_AI_PDF_TOKEN" in previous:
         if previous.get("HHC_AI_PDF_TOKEN") != "ai-pdf-token" or len(previous) != 2:
             raise ValueError("invalid prior PDF route")
@@ -68,7 +80,7 @@ def pdf_route_changed(cfg, env, azure=None):
 
 def verify_api(cfg, env, azure):
     flags = [v.get("value") for v in env if v["name"] == "BULLETIN_LLM_EXTRACTION_ENABLED"]
-    if flags != [azure["BULLETIN_LLM_EXTRACTION_ENABLED"]] or route(env) != expected_route(cfg, azure, False):
+    if flags != [azure["BULLETIN_LLM_EXTRACTION_ENABLED"]] or checked_route(env, azure) != expected_route(cfg, azure, False):
         raise ValueError("unexpected CMS model activation")
 
 def check_catalog(cfg, slots, vault, runtime, azure, pdf=False):

@@ -32,6 +32,8 @@ def parse(text):
         for name, entry in overrides.items():
             if not re.fullmatch(r'[A-Z_][A-Z0-9_]*', name):
                 raise ValueError('Invalid environment name')
+            if name.startswith(('HHC_AI_', 'CMS_OPENAI_', 'STAFF_ASSISTANT_', 'AZURE_OPENAI_')) and name != 'AZURE_OPENAI_DEPLOYMENT':
+                raise ValueError('AI routes require the normal release process')
             if name == 'RELEASE':
                 raise ValueError('RELEASE is reserved for immutable artifact identity')
             if name in ('BULLETIN_EXTRACTION_ENABLED', 'BULLETIN_AUTO_EXTRACTION_ENABLED', 'BULLETIN_LLM_EXTRACTION_ENABLED') and entry not in ({'value': 'true'}, {'value': 'false'}):

@@ -35,6 +35,15 @@ func TestPrivateRoutes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		legacyKey := "AZURE_OPENAI_API_KEY"
+		if owner == "ASSISTANT" {
+			legacyKey = "STAFF_ASSISTANT_AZURE_API_KEY"
+		}
+		env[legacyKey] = "fixture"
+		if _, err := (*Client)(nil).OptIn(get, work); err == nil {
+			t.Error("mixed provider credentials allowed", work)
+		}
+		delete(env, legacyKey)
 		c.remote.client = srv.Client()
 		c.remote.endpoint = strings.Replace(c.remote.endpoint, env["HHC_AI_URL"], srv.URL, 1)
 		got, err := c.Do(t.Context(), []byte(payload), 1024)
