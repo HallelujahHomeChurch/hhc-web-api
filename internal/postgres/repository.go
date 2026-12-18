@@ -13,6 +13,7 @@ import (
 	"github.com/HallelujahHomeChurch/hhc-web-api/internal/auditclient"
 	"github.com/HallelujahHomeChurch/hhc-web-api/internal/bulletins"
 	"github.com/HallelujahHomeChurch/hhc-web-api/internal/content"
+	"github.com/HallelujahHomeChurch/hhc-web-api/internal/onlinebulletins"
 	"github.com/HallelujahHomeChurch/hhc-web-api/internal/platform"
 	"github.com/HallelujahHomeChurch/hhc-web-api/internal/publication"
 )
@@ -331,6 +332,7 @@ func (r *Repository) PutVersion(ctx context.Context, id string, expected int64, 
 	if issueStatus == "publishing" || issueStatus == "unpublishing" {
 		return bulletins.Issue{}, bulletins.ErrNotPublishable
 	}
+	var privateImport bool
 	var existingStatus string
 	err = tx.QueryRowContext(ctx, `SELECT status FROM hhc_web.bulletin_version WHERE issue_id=$1 AND series=$2 AND locale=$3`, id, input.Series, input.Locale).Scan(&existingStatus)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -350,6 +352,18 @@ func (r *Repository) PutVersion(ctx context.Context, id string, expected int64, 
 		if err = rejectUnboundHansPDF(ctx, tx, id); err != nil {
 			return bulletins.Issue{}, err
 		}
+		privateImport, err = privateHansImport(ctx, tx, id)
+		if err != nil {
+			return bulletins.Issue{}, err
+		}
+		if privateImport {
+			if _, err = hansPDFRequest(ctx, actor); err != nil {
+				return bulletins.Issue{}, err
+			}
+			if r.auditOutbox == nil || existingStatus != "" || input.AutoPublish || input.NotifySubscribers || !onlinebulletins.ValidSimplifiedRecoveryKey(input.CompletionCommand.Key) || input.VerifiedAttachmentSHA256 == "" {
+				return bulletins.Issue{}, bulletins.ErrConflict
+			}
+		}
 	}
 	var versionID string
 	err = tx.QueryRowContext(ctx, `
@@ -364,14 +378,25 @@ func (r *Repository) PutVersion(ctx context.Context, id string, expected int64, 
 	if err != nil {
 		return bulletins.Issue{}, err
 	}
-	if input.PreserveHistoricalReading {
+	var pin string
+	if input.PreserveHistoricalReading || privateImport {
+		sha := input.HistoryPDFSHA256
+		if privateImport {
+			sha = input.VerifiedAttachmentSHA256
+		}
 		// Completion has verified the uploaded checksum. Publication still waits
 		// for the normal scan, public grant and publication workflow.
 		if err = productAffected(tx.ExecContext(ctx, `UPDATE hhc_web.bulletin_version
  SET verified_pdf_asset_id=pdf_asset_id,pdf_sha256=$3
  WHERE id=$1 AND pdf_asset_id=$2 AND series='general' AND locale='zh-Hans'
- AND status='draft' AND $3::text ~ '^[0-9a-f]{64}$'`, versionID, input.PDFAssetID, input.HistoryPDFSHA256)); err != nil {
+ AND status='draft' AND $3::text ~ '^[0-9a-f]{64}$'`, versionID, input.PDFAssetID, sha)); err != nil {
 			return bulletins.Issue{}, err
+		}
+		if privateImport {
+			pin, err = privateImportPin(ctx, tx, id, expected, 0)
+			if err != nil {
+				return bulletins.Issue{}, err
+			}
 		}
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE hhc_web.bulletin_issue SET status='draft',version=version+1,updated_by=$2,updated_at=$3 WHERE id=$1`, id, actor, now); err != nil {
@@ -405,7 +430,18 @@ func (r *Repository) PutVersion(ctx context.Context, id string, expected int64, 
 	}
 	if input.CompletionCommand.Key != "" {
 		clearBulletinWorkflowDiagnostics(&issue)
-		if err = writeBulletinProductReceipt(ctx, tx, id, actor, "complete_upload", input.CompletionCommand.Key, input.CompletionCommand.InputHash[:], issue, now); err != nil {
+		var result any = issue
+		if privateImport {
+			currentPin, e := privateImportPin(ctx, tx, id, expected, 1)
+			if e != nil {
+				return bulletins.Issue{}, e
+			}
+			if currentPin != pin {
+				return bulletins.Issue{}, bulletins.ErrConflict
+			}
+			result = privateImportReceipt{Issue: issue, Pin: pin}
+		}
+		if err = writeBulletinProductReceipt(ctx, tx, id, actor, "complete_upload", input.CompletionCommand.Key, input.CompletionCommand.InputHash[:], result, now); err != nil {
 			return bulletins.Issue{}, err
 		}
 	}

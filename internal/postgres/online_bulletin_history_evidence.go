@@ -81,7 +81,7 @@ func (r *Repository) checkHistoryReview(ctx context.Context, tx *sql.Tx, a, b re
  JOIN hhc_web.online_bulletin_layout_job j ON j.document_id=d.id AND j.result_revision=r.revision AND j.status='ready'
  JOIN hhc_web.online_bulletin_revision prior ON prior.document_id=d.id AND prior.revision=j.source_revision
  WHERE s.id=$1 AND d.id=$2 AND d.content_locale=$3 AND h.source_asset_id=$4
- AND (d.id<>s.id OR h.issue_version=i.version)
+ AND (d.id<>s.id OR h.issue_version=i.version OR h.issue_version=i.version-2)
  AND imported.extractor_version='history-structured' AND imported.source_asset_checksum=$5
  AND (h.extractor_draft IS NULL OR EXISTS (
   SELECT FROM hhc_web.online_bulletin_extraction_job prior_extraction
@@ -114,6 +114,13 @@ func (r *Repository) checkHistoryReview(ctx context.Context, tx *sql.Tx, a, b re
 	}
 	if err != nil {
 		return binding, err
+	}
+	// Only an immutable attachment receipt and its completed workflow can
+	// explain the two issue increments. Rehash the import with its original version.
+	if selected.ID == a.ID && receipt.CanonicalVersion != in.CanonicalVersion {
+		if err = verifyPrivateImportPDF(ctx, tx, id, receipt.CanonicalVersion, ""); err != nil {
+			return binding, err
+		}
 	}
 	var original onlinebulletins.Document
 	var canonical onlinebulletins.CanonicalMetadata

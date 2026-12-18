@@ -128,6 +128,7 @@ type UpdateIssueInput struct {
 type PutVersionInput struct {
 	PreserveHistoricalReading bool   `json:"preserveHistoricalReading,omitempty"`
 	HistoryPDFSHA256          string `json:"-"`
+	VerifiedAttachmentSHA256  string `json:"-"`
 
 	AutoPublish       bool   `json:"autoPublish,omitempty"`
 	NotifySubscribers bool   `json:"notifySubscribers,omitempty"`
