@@ -88,7 +88,45 @@ printf '%s\n' "$deploy_job" | grep -Fq '[[ "$API_BUILD_COMMIT" == "$GITHUB_SHA" 
 printf '%s\n' "$deploy_job" | grep -Fq 'secrets.IMAGE_REPOSITORY, needs.prepare_api.outputs.image_digest'
 printf '%s\n' "$deploy_job" | grep -Fq 'secrets.EXTRACTOR_IMAGE_REPOSITORY, needs.prepare_extractor.outputs.image_digest'
 artifact_validation_line="$(printf '%s\n' "$deploy_job" | grep -n 'name: Validate prepared release artifacts' | cut -d: -f1)"
-deploy_login_line="$(printf '%s\n' "$deploy_job" | grep -n 'uses: azure/login@' | cut -d: -f1)"
+deploy_login_line="$(printf '%s\n' "$deploy_job" | grep -m 1 -n 'uses: azure/login@' | cut -d: -f1)"
+# Both logins follow provenance checks. The general identity never acquires
+# caller attachment grants. Never let a failed dedicated login fall back.
+python3 - "$workflow" <<'PYBOUNDARY'
+import sys
+from pathlib import Path
+raw=Path(sys.argv[1]).read_text().split('  deploy:\n',1)[1].split('  public_acceptance:\n',1)[0]
+steps={v.splitlines()[0]:v for v in raw.split('      - name: ')[1:]}
+login='Sign in as the CMS AI deployment principal'
+scoped={login,'Require distinct deployment authority','Reject destructive infrastructure changes','Deploy isolated bulletin extractor','Deploy API','Restore only the prior PDF route on the compatible image','Restore previous extractor trigger and image','Roll back failed runtime'}
+assert {k for k,v in steps.items() if 'AZURE_CONFIG_DIR: ${{ runner.temp }}/cms-ai-release' in v} == scoped
+assert raw.count('uses: azure/login@') == 2 and raw.count('AZURE_CONFIG_DIR:') == len(scoped)
+assert raw.index(login) < raw.index('Require distinct deployment authority') < raw.index('Reject destructive infrastructure changes')
+assert 'client-id: ${{ vars.CMS_AI_RELEASE_CLIENT_ID }}' in steps[login]
+assert 'DEFAULT_CLIENT_ID,,' in steps['Require distinct deployment authority'] and 'user.name' in steps['Require distinct deployment authority']
+assert all('continue-on-error' not in steps[k] for k in scoped)
+alias = Path('.github/workflows/locations-alias.yml').read_text()
+assert alias.index('Sign in as the CMS AI deployment principal') < alias.index('Require distinct deployment authority') < alias.index('Prepare verified runtime-only transition')
+assert 'client-id: ${{ vars.CMS_AI_RELEASE_CLIENT_ID }}' in alias
+import os, runpy
+from unittest.mock import patch
+sys.path.insert(0,'scripts')
+with patch.dict(os.environ, {'RESOURCE_GROUP':'fixture','RUNTIME_KEY_VAULT_NAME':'fixture','RUNNER_TEMP':'/synthetic','AZURE_CONFIG_DIR':'/original'}):
+    command = runpy.run_path('scripts/deploy-cms-locations-alias.py')['command']
+    with patch('subprocess.run') as run:
+        run.return_value.returncode=0
+        for op in ('what-if','create'):
+            command(['az','deployment','group',op], repo='.')
+            assert run.call_args.kwargs['env']['AZURE_CONFIG_DIR']=='/synthetic/cms-ai-release'
+        command(['az','containerapp','show'], repo='.')
+        assert run.call_args.kwargs['env'] is None
+        del os.environ['RUNNER_TEMP']
+        try:
+            command(['az','deployment','group','create'],repo='.')
+        except (KeyError, ValueError, SystemExit):
+            pass
+        else:
+            raise AssertionError('missing runner path must not use shared identity')
+PYBOUNDARY
 test "$artifact_validation_line" -lt "$deploy_login_line"
 # Artifact provenance is checked before any Azure login or production mutation.
 artifact_validation_body="$(printf '%s\n' "$deploy_job" | awk '
