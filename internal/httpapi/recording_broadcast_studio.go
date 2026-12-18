@@ -71,8 +71,8 @@ func (h *Handler) registerStudioRoutes(admin *http.ServeMux) {
 	admin.HandleFunc("POST /api/admin/broadcast-sources/{sourceId}/stream-key/reveal", requireScope("cms:recordings:write", h.adminAuditProvenance(h.adminRevealStudioStreamKey)))
 	admin.HandleFunc("PUT /api/admin/studio/broadcasts/{id}/source", requireScope("cms:recordings:write", requireScope("cms:recordings:publish", h.adminAuditProvenance(h.adminStudioAssignSource))))
 	admin.HandleFunc("POST /api/admin/studio/broadcasts", requireScope("cms:recordings:write", requireScope("cms:recordings:publish", h.adminAuditProvenance(h.adminStudioSchedule))))
-	admin.HandleFunc("GET /api/admin/broadcasts/{id}/studio", requireScope("cms:recordings:read", h.adminAuditProvenance(h.adminStudioBroadcast)))
-	admin.HandleFunc("GET /api/admin/broadcast-sources", requireScope("cms:recordings:read", h.adminAuditProvenance(h.adminStudioSources)))
+	admin.HandleFunc("GET /api/admin/broadcasts/{id}/studio", recordingOperationDeadline(requireScope("cms:recordings:read", h.adminAuditProvenance(h.adminStudioBroadcast))))
+	admin.HandleFunc("GET /api/admin/broadcast-sources", recordingOperationDeadline(requireScope("cms:recordings:read", h.adminAuditProvenance(h.adminStudioSources))))
 	for _, v := range []struct{ route, kind string }{{"POST /api/admin/broadcast-sources", "create"}, {"PATCH /api/admin/broadcast-sources/{sourceId}", "rename"}, {"DELETE /api/admin/broadcast-sources/{sourceId}", "delete"}, {"PUT /api/admin/broadcast-sources/{sourceId}/stream-key", "key"}} {
 		admin.HandleFunc(v.route, requireScope("cms:recordings:write", h.adminAuditProvenance(h.adminStudioSourceMutation(v.kind))))
 	}

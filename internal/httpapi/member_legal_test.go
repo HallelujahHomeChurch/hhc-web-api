@@ -49,6 +49,30 @@ func TestMemberLegalGateFailsClosedBeforeSensitiveHandler(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	for _, atQualification := range []bool{true, false} {
+		q := qualificationStub{allowed: true}
+		check := legalCheckStub{err: context.Canceled}
+		if atQualification {
+			q.err = context.Canceled
+			check = legalCheckStub{accepted: true}
+		}
+		h := NewWithContent(nil, nil, nil, nil, "api-gateway", "", true, nil).WithLegal(legal.NewService(legalGateRepo{common: common[0], member: member[0]}), q).WithMemberLegalEnforcement(true, check)
+		for _, cancelRequest := range []bool{true, false} {
+			ctx, cancel := context.WithCancel(context.WithValue(t.Context(), principalKey{}, principal{UserID: "01995fd2-6f6c-7b40-8707-6503edc362c8"}))
+			want := 503
+			if cancelRequest {
+				cancel()
+				want = 499
+			}
+			w := httptest.NewRecorder()
+			req := httptest.NewRequestWithContext(ctx, "POST", "/api/member/recordings/id/live/playback", nil)
+			ok := h.requireCurrentMemberLegal(w, req)
+			cancel()
+			if ok || w.Code != want || w.Header().Get("Retry-After") != "" {
+				t.Errorf("qualification=%v cancelled=%v allowed=%v code=%d want=%d", atQualification, cancelRequest, ok, w.Code, want)
+			}
+		}
+	}
 	for _, tc := range []struct {
 		name                         string
 		enabled, qualified, accepted bool

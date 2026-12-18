@@ -56,6 +56,9 @@ func (h *Handler) requireRecordingEntitlement(next http.HandlerFunc) http.Handle
 		}
 		decisions, err := h.bulletinEntitlements.CheckEntitlements(r.Context(), p.UserID, []string{recordings.EntitlementCode})
 		if err != nil {
+			if writeMemberCancellation(w, r, err) {
+				return
+			}
 			writeError(w, http.StatusServiceUnavailable, "authorization_unavailable", "Recording authorization is unavailable.")
 			return
 		}
@@ -109,7 +112,7 @@ func (h *Handler) memberListRecordings(w http.ResponseWriter, r *http.Request) {
 		}
 		values, next, err := h.recordings.ListPage(r.Context(), query.Get("cursor"), limit, search)
 		if err != nil {
-			handleMemberListError(w, r, err)
+			handleMemberRecordingReadError(w, r, err)
 			return
 		}
 		p, ok := r.Context().Value(principalKey{}).(principal)
@@ -123,12 +126,12 @@ func (h *Handler) memberListRecordings(w http.ResponseWriter, r *http.Request) {
 		}
 		progress, err := h.recordings.GetCardProgress(r.Context(), p.UserID, ids)
 		if err != nil {
-			handleMemberListError(w, r, err)
+			handleMemberRecordingReadError(w, r, err)
 			return
 		}
 		stats, err := h.recordingCards(r, values)
 		if err != nil {
-			handleMemberListError(w, r, err)
+			handleMemberRecordingReadError(w, r, err)
 			return
 		}
 		type memberCard struct {
@@ -158,12 +161,12 @@ func (h *Handler) memberListRecordings(w http.ResponseWriter, r *http.Request) {
 	}
 	values, err := h.recordings.List(r.Context())
 	if err != nil {
-		handleMemberListError(w, r, err)
+		handleMemberRecordingReadError(w, r, err)
 		return
 	}
 	cards, err := h.recordingCards(r, values)
 	if err != nil {
-		handleMemberListError(w, r, err)
+		handleMemberRecordingReadError(w, r, err)
 		return
 	}
 	defer diagnostics.StartRequestPhase(r.Context(), "serialization")()
@@ -181,7 +184,7 @@ func (h *Handler) memberRecordingPlayback(w http.ResponseWriter, r *http.Request
 	p := r.Context().Value(principalKey{}).(principal)
 	value, err := h.recordings.Playback(r.Context(), r.PathValue("id"), input.PlaybackScopeID, input.ExpectedAssetVersionID, p.UserID)
 	if err != nil {
-		handleRecordingError(w, err)
+		handleMemberRecordingReadError(w, r, err)
 		return
 	}
 	writeData(w, http.StatusOK, value, nil)
@@ -422,11 +425,14 @@ func handleRecordingError(w http.ResponseWriter, err error) {
 	}
 }
 
-// A cancelled incoming request is distinct from an independent dependency failure.
-// Keep this scoped to member listing; cancellation is still an unsuccessful request.
-func handleMemberListError(w http.ResponseWriter, r *http.Request, err error) {
-	if r.Context().Err() == context.Canceled && errors.Is(err, context.Canceled) {
-		writeError(w, 499, "request_canceled", "The request was canceled.")
+// Limit deadline mapping to catalogue reads and VOD grant requests.
+func handleMemberRecordingReadError(w http.ResponseWriter, r *http.Request, err error) {
+	if writeMemberCancellation(w, r, err) {
+		return
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		w.Header().Set("Retry-After", "5")
+		writeError(w, http.StatusServiceUnavailable, "recordings_unavailable", "Recording service is unavailable.")
 		return
 	}
 	handleRecordingError(w, err)

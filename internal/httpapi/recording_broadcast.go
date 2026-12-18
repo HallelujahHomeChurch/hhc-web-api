@@ -438,8 +438,8 @@ func (h *Handler) registerBroadcastRoutes(admin, member *http.ServeMux) {
 	admin.HandleFunc("POST /api/admin/broadcasts/{id}/stream-key-bindings", requireScope("cms:recordings:write", h.adminAuditProvenance(h.adminBindBroadcastStreamKey)))
 	admin.HandleFunc("GET /api/admin/broadcast-capabilities", requireScope("cms:recordings:read", h.adminAuditProvenance(h.adminBroadcastCapabilities)))
 	admin.HandleFunc("POST /api/admin/broadcasts", requireScope("cms:recordings:write", h.adminAuditProvenance(h.adminCreateBroadcast)))
-	admin.HandleFunc("GET /api/admin/broadcasts", requireScope("cms:recordings:read", h.adminAuditProvenance(h.adminListBroadcasts)))
-	admin.HandleFunc("GET /api/admin/broadcasts/{id}", requireScope("cms:recordings:read", h.adminAuditProvenance(h.adminGetBroadcast)))
+	admin.HandleFunc("GET /api/admin/broadcasts", recordingOperationDeadline(requireScope("cms:recordings:read", h.adminAuditProvenance(h.adminListBroadcasts))))
+	admin.HandleFunc("GET /api/admin/broadcasts/{id}", recordingOperationDeadline(requireScope("cms:recordings:read", h.adminAuditProvenance(h.adminGetBroadcast))))
 	admin.HandleFunc("PATCH /api/admin/broadcasts/{id}", requireScope("cms:recordings:write", h.adminAuditProvenance(h.adminUpdateBroadcast)))
 	admin.HandleFunc("POST /api/admin/broadcasts/{id}/bindings", requireScope("cms:recordings:write", h.adminAuditProvenance(h.adminBindBroadcast)))
 	control := func(next http.HandlerFunc) http.HandlerFunc {
@@ -458,17 +458,17 @@ func (h *Handler) registerBroadcastRoutes(admin, member *http.ServeMux) {
 		}))
 	}
 	admin.HandleFunc("POST /api/admin/broadcasts/{id}/commands/{commandId}/cancel", control(h.adminControlBroadcast))
-	admin.HandleFunc("GET /api/admin/broadcasts/{id}/control", requireScope("cms:recordings:read", h.adminAuditProvenance(h.adminBroadcastControl)))
+	admin.HandleFunc("GET /api/admin/broadcasts/{id}/control", recordingOperationDeadline(requireScope("cms:recordings:read", h.adminAuditProvenance(h.adminBroadcastControl))))
 	admin.HandleFunc("POST /api/admin/broadcasts/{id}/commands/{commandId}/ack", requireScope("cms:recordings:write", h.adminAuditProvenance(h.adminAckBroadcast)))
-	admin.HandleFunc("POST /api/admin/broadcasts/{id}/preview-access", requireScope("cms:recordings:read", h.adminAuditProvenance(h.adminBroadcastPreview)))
+	admin.HandleFunc("POST /api/admin/broadcasts/{id}/preview-access", recordingOperationDeadline(requireScope("cms:recordings:read", h.adminAuditProvenance(h.adminBroadcastPreview))))
 	admin.HandleFunc("POST /api/admin/broadcasts/{id}/cover-uploads", control(h.adminUploadBroadcastCover))
 	for _, path := range []string{"/api/admin/broadcasts/{id}/cover-uploads/{uploadId}/content", "/api/admin/broadcasts/{id}/cover/content"} {
 		admin.HandleFunc("GET "+path, requireScope("cms:recordings:read", h.adminAuditProvenance(h.broadcastCoverContent)))
 	}
 	admin.HandleFunc("GET /api/admin/broadcasts/{id}/cover-uploads/{uploadId}", requireScope("cms:recordings:read", h.adminAuditProvenance(h.adminBroadcastCoverUpload)))
-	member.HandleFunc("GET /api/member/videos/{publicId}/watch", h.requireRecordingEntitlement(h.memberRecordingWatch))
-	member.HandleFunc("GET /api/member/recordings/{id}/watch", h.requireRecordingEntitlement(h.memberRecordingWatch))
-	member.HandleFunc("GET /api/member/broadcasts", h.requireRecordingEntitlement(h.memberUpcomingBroadcasts))
+	member.HandleFunc("GET /api/member/videos/{publicId}/watch", recordingOperationDeadline(h.requireRecordingEntitlement(h.memberRecordingWatch)))
+	member.HandleFunc("GET /api/member/recordings/{id}/watch", recordingOperationDeadline(h.requireRecordingEntitlement(h.memberRecordingWatch)))
+	member.HandleFunc("GET /api/member/broadcasts", recordingOperationDeadline(h.requireRecordingEntitlement(h.memberUpcomingBroadcasts)))
 	member.HandleFunc("GET /api/member/recordings/{id}/broadcast-cover", h.requireRecordingEntitlement(h.broadcastCoverContent))
 }
 func broadcastDecode(w http.ResponseWriter, r *http.Request, destination any, limit int64) bool {

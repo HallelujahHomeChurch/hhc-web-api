@@ -20,17 +20,20 @@ func (h *Handler) requireCurrentMemberLegal(w http.ResponseWriter, r *http.Reque
 		return true
 	}
 	w.Header().Set("Cache-Control", "private, no-store")
-	unavailable := func() bool {
+	unavailable := func(err error) bool {
+		if writeMemberCancellation(w, r, err) {
+			return false
+		}
 		writeError(w, 503, "authorization_unavailable", "Authorization is unavailable.")
 		return false
 	}
 	if h.legal == nil || h.memberQualification == nil || h.legalAcceptance == nil {
-		return unavailable()
+		return unavailable(nil)
 	}
 	subject := actor(r)
 	q, err := h.memberQualification.CheckMemberQualification(r.Context(), subject)
 	if err != nil {
-		return unavailable()
+		return unavailable(err)
 	}
 	if q.SubjectID != subject || !q.Qualified {
 		writeError(w, 403, "access_required", "Access is required.")
@@ -38,7 +41,7 @@ func (h *Handler) requireCurrentMemberLegal(w http.ResponseWriter, r *http.Reque
 	}
 	accepted, err := h.memberLegalAccepted(r.Context(), subject, locale(r))
 	if err != nil {
-		return unavailable()
+		return unavailable(err)
 	}
 	if !accepted {
 		writeError(w, 428, "policy_acceptance_required", "Review and confirm the current policies.")

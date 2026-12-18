@@ -2,6 +2,7 @@ package assetclient
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 )
@@ -31,6 +32,9 @@ func (c *Client) GetReadyRecordingPackages(ctx context.Context, items []Recordin
 	}{items}, "", &response)
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
+	}
+	if errors.Is(err, ErrUnavailable) {
+		return nil, err
 	}
 	// Whole-route errors must never become the old per-item skippable denials.
 	if err != nil || len(response.Items) != len(items) {

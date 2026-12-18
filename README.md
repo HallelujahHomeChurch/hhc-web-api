@@ -41,7 +41,8 @@ span resources and HTTP metrics are outside this filter's scope. In particular,
 returned errors keep their existing semantics and must not be assumed redacted
 when a caller logs them. No exporter, resource, retention or sampling change is
 introduced by this transport-only tracing policy.
-Member recording list responses classify a cancelled incoming request as HTTP 499
+Member recording lists, live playback grants and their membership and legal
+checks return HTTP 499 for a cancelled request
 (`request_canceled`) only when the returned error also matches context cancellation.
 Independent dependency cancellation, deadlines, and genuine failures retain their
 existing mappings. A cancellation remains an unsuccessful operation for reliability
@@ -856,22 +857,21 @@ introduced.
 
 ### Live playback capacity protection
 
-Live grant issuance retains its transaction and authorization fences while calling
-Asset. To prevent that class of slow calls from consuming the entire database
-pool, each runtime's shared RecordingRepository admits at most
-`DB_MAX_OPEN_CONNS - 2` concurrent live grants. The normal pool size of 10 admits
-8; a pool of 2 admits 1, and a pool of 1 cannot admit live grants. Runtime config
-requires a positive pool limit; unlimited `sql.DB` instances used by tests do not
-have a finite budget and bypass this guard.
+Member catalogue, live and upcoming lists, watch, VOD and live playback,
+admin broadcast list/detail/control, studio and source lists, and staff preview
+access use a 12-second context budget. This includes member entitlement checks,
+pool checkout and Asset calls. Earlier cancellation or deadlines still apply.
+After authorization, catalogue and VOD grant deadlines return 503 with a
+five-second Retry-After. An incoming request cancelled by the caller keeps
+its 499 classification.
+The Asset HTTP client retains its 10-second timeout. Chat streams, covers,
+ingest and unrelated writes keep their own budgets.
 
-Excess grants fail before acquiring a database connection with the existing
-`503 capture_unavailable` response and `Retry-After: 5`; diagnostics identify
-`live_capacity`. There is no additional queue. This preserves two pool slots
-for other work at normal pool sizes, but does not reserve them against other
-query classes or across separate repository instances. Legitimate rejected
-playback attempts remain reliability failures. This safeguard does not replace
-autoscaling or establish the cause of any historical outage. VOD package grants
-already issue outside the database transaction and are not subject to this limit.
+Member live playback inspects the capture scope before asking Asset for a
+grant, then revalidates the grant under the final database transaction before
+returning it. Both transactions use subject-read admission. No connection is
+held across that Asset grant request. Capacity exhaustion retains the existing
+`503 capture_unavailable` response with `Retry-After: 5`.
 
 Broadcast reconciliation reads the Asset projection before acquiring recording,
 broadcast and capture row locks. It rechecks capture identity, epoch, boundaries,
@@ -887,13 +887,14 @@ the historical incident's cause or of peak-load capacity.
 
 Explicit `RecordingRepository` transactions share one admission budget before
 `BeginTx`, including grants, source operations, captures, interactions and metrics.
-A finite pool of10 admits8 such transactions, reserving2 connections for other
-work. A pool of2 admits1; a pool of1 admits none. An unlimited pool retains no
+Finite pools of at least three connections admit up to `min(DB_MAX_OPEN_CONNS - 2, 18)`
+transactions. The 20-connection API pool leaves two slots outside this class.
+A pool of 2 admits 1 and a pool of 1 admits none. An unlimited pool retains no
 finite reservation guarantee. Main constructs one repository instance for the
 shared DB; creating additional instances around the same DB would create separate
 budgets and is not a supported way to share this protection.
 
-Grant and mutation admission is nonblocking. Excess work receives a local capacity error, mapped to
+Admission outside the subject-read class is nonblocking. Excess work receives a local capacity error, mapped to
 retryable HTTP503 with `Retry-After: 5`; legitimate user failures still count
 against the SLO. This is overload containment, not a replacement for scaling or
 removing slow dependencies. Transaction cleanup rolls back unfinished work before
@@ -1045,10 +1046,10 @@ Admin cover ownership lookup and all publication/expiry/revocation checks remain
 Only entry to this scoped subject-read transaction may wait for a permit: at most
 64 queued callers per repository, for at most one second or the caller's earlier
 cancellation/deadline. No SQL connection is acquired while queued. These reads
-are limited to six concurrent read transactions within the existing eight-of-ten
-budget, leaving two transaction permits for mutations. Small pools retain at
+are limited to 16 of 18 admitted transactions at the template pool setting, or
+six of eight at the standalone default, leaving two permits for mutations. Small pools retain at
 least one permitted read when their total budget is positive, so two mutation
-permits are not guaranteed there. Grants and other mutations retain
+permits are not guaranteed there. Transactions outside this class retain
 immediate capacity rejection. Queue expiry remains a failed request/HTTP503.
 The queue is not FIFO: newly arriving work can acquire a free permit. Its one
 second limit covers permit waiting only, not subsequent SQL checkout, callback,
@@ -1314,9 +1315,11 @@ routing are separate rollout steps.
 
 Slow/failed HTTP calls retain a bounded entry/body/cancellation record even when
 trace sampling declines the request or ordinary logging is set to errors.
-The API runtime pool observes pgx connect/reset phases in request context, with
-process-wide pool-wait deltas labeled separately from request timings. Its
-independent scheduler timer reports delayed execution and GC pause counts; those
+The API runtime pool bounds each pgx connect and session reset to two seconds
+or the caller's earlier deadline. A failed reset ping lets `database/sql` discard
+the session and acquire a replacement before issuing work. These bounds exclude
+the pool queue, queries and transaction lifetime. Process-wide pool-wait deltas
+are separate from request timings. An independent scheduler timer reports delayed execution and GC pause counts; those
 are correlation evidence, not proof of CPU throttling. Migration pools retain
 their concrete driver type.
 
