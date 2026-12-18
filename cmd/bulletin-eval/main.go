@@ -151,7 +151,7 @@ func run(parent context.Context, args []string, output io.Writer, getenv func(st
 	if err := os.Mkdir(*resultDir, 0700); err != nil {
 		return errEvaluation
 	}
-	report := evaluationReport{Version: 2, ProtocolSHA256: onlinebulletins.RecognitionProtocolSHA256(), Deployment: deployment}
+	report := evaluationReport{Version: 2, ProtocolSHA256: onlinebulletins.FixedRecognitionProtocolSHA256(), Deployment: deployment}
 	failed := false
 	for n := 1; n <= *repeat; n++ {
 		var continuation *onlinebulletins.RecognitionContinuation

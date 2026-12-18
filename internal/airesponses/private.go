@@ -18,7 +18,12 @@ var privateOwner = map[string]string{"EVALUATION": "EVAL", "TRANSLATION": "CMS",
 var privateHost = regexp.MustCompile(`^hhc-ai-api\.internal(\.[a-z0-9-]+\.[a-z0-9-]+\.azurecontainerapps\.io)?$`)
 var privateToken = regexp.MustCompile(`^[a-zA-Z0-9_.~-]{32,256}$`)
 
+// RecognitionRoute is an explicit opt-in from clients that can distinguish
+// a rolling primary from the pinned Azure deployment in their receipts.
+const RecognitionRoute = "terra-v2"
+
 type privateRoute struct {
+	recognition               bool
 	client                    *http.Client
 	endpoint, token, revision string
 }
@@ -42,7 +47,7 @@ func privateClient(get func(string) string, work string) (*Client, error) {
 	transport.Proxy = nil
 	client := &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	endpoint := strings.TrimRight(origin, "/") + "/priv/v1/" + strings.ToLower(work) + "/responses"
-	route := &privateRoute{client: client, endpoint: endpoint, token: token}
+	route := &privateRoute{recognition: work == "RECOGNITION", client: client, endpoint: endpoint, token: token}
 	if work == "EVALUATION" {
 		route.revision = get("HHC_AI_EVAL_MODEL")
 		if !modelName.MatchString(route.revision) {
@@ -90,6 +95,9 @@ func (p *privateRoute) do(ctx context.Context, body []byte, max int64) (Result, 
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+p.token)
 	req.Header.Set("X-Request-ID", privateRequestID(ctx))
+	if p.recognition {
+		req.Header.Set("X-AI-Recognition-Route", RecognitionRoute)
+	}
 	if p.revision != "" {
 		req.Header.Set("X-AI-Expected-Revision", p.revision)
 	}

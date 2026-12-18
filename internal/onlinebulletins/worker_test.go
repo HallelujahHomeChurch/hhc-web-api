@@ -176,7 +176,7 @@ func TestFullRecognitionSkipsLegacyLearningClassificationAndDuplicateLayout(t *t
 	document.LayoutManifest.RendererVersion, document.LayoutManifest.RendererArtifactSha256 = "v11", RendererV11SHA256
 	snapshot := ConversionTemplateSettings()
 	document.TemplateSnapshot = &snapshot
-	evidence := &RecognitionEvidence{ProtocolSHA256: RecognitionProtocolSHA256(), Deployment: "hhc-bulletin-ai", ModelVersion: "2026-10-26", SourceSHA256: document.SourceAssetChecksum, Pages: []RecognitionPageEvidence{}}
+	evidence := &RecognitionEvidence{ProtocolSHA256: RecognitionProtocolSHA256(), Deployment: "hhc-bulletin-ai", ModelVersion: RecognitionModelVersion, SourceSHA256: document.SourceAssetChecksum, Pages: []RecognitionPageEvidence{}}
 	for page := 1; page <= 4; page++ {
 		evidence.Pages = append(evidence.Pages, RecognitionPageEvidence{Page: page, InputSHA256: strings.Repeat("b", 64), SemanticSHA256: strings.Repeat("d", 64), Usage: RecognitionUsage{Model: "hhc-bulletin-ai", Requests: 2}})
 	}
