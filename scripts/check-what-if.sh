@@ -3,8 +3,15 @@ set -eu
 
 file="${1:?what-if JSON is required}"
 
+mode="${2:-deployed}"
+locations_only=false
+case "$mode" in
+  deployed|preview) ;;
+  locations-preview) mode=preview; locations_only=true ;;
+  *) exit 1 ;;
+esac
 python3 scripts/private-ai.py >/dev/null
-jq -e --argjson aiConfig "$(cat infra/private-ai.json)" --argjson targets "$(python3 scripts/deployment_config.py targets)" --arg mode "${2:-deployed}" --arg locations_transition "${3:-preserve}" --arg locations_version "${4:-}" '
+jq -e --argjson aiConfig "$(cat infra/private-ai.json)" --argjson targets "$(python3 scripts/deployment_config.py targets)" --arg mode "$mode" --argjson locationsOnly "$locations_only" --arg locations_transition "${3:-preserve}" --arg locations_version "${4:-}" '
   # Preview masks secret references and leaves exact existing-resource ARM
   # expressions unresolved. Deployed readback must still contain real values.
   def reference($scope; $resource; $version; $property):
@@ -333,14 +340,21 @@ jq -e --argjson aiConfig "$(cat infra/private-ai.json)" --argjson targets "$(pyt
       and ($match|type)=="object" and ($old[($match.index|tonumber)] as $entry |
        ($removed|index($entry.name))!=null and all($new[];.name!=$entry.name)
        and $prop.before!=null and $prop.before==(if $match.field then $entry[$match.field] else $entry end));
-  ((.changes|type)=="array" and (.changes|length)>0)
+  # The Locations template deliberately omits the extractor. An ignored
+  # resource has no after state and cannot stand in for either required target.
+  (if $locationsOnly then .changes |= map(select(.changeType!="Ignore")) else . end)
+  | ((.changes|type)=="array" and (.changes|length)>0)
+  and (if $locationsOnly then
+      ([.changes[] | select(.resourceId|is_hhc_web_api_resource)]|length)==1 and
+      all(.changes[]; (.resourceId|is_hhc_web_api_resource) or .changeType=="NoChange")
+    else true end)
   and all(.changes[]; . as $change |
     all(.after.properties.template.containers[]?;
       if ($change.resourceId|is_hhc_web_api_resource) and .name=="hhc-web-api" and $aiConfig.assistantEnabled
       then true else all(.env[]?; (.name|startswith("STAFF_ASSISTANT_"))|not) end))
   and (if $pinned and $mode=="preview" then
     ([.changes[]|select(.resourceId|is_hhc_web_api_resource)]|length)==1 and
-    ([.changes[]|select(.resourceId|is_bulletin_extractor)]|length)==1
+    ([.changes[]|select(.resourceId|is_bulletin_extractor)]|length)==(if $locationsOnly then 0 else 1 end)
     else true end)
   and (if $pinned then all(.changes[]; if (.resourceId|is_hhc_web_api_resource) then ai_api elif (.resourceId|is_bulletin_extractor) then valid_bulletin_extractor else true end) else true end)
   and ([.changes[] | select(.changeType == "Delete" or .changeType == "Unsupported")] | length == 0)

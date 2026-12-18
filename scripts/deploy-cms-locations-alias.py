@@ -180,7 +180,7 @@ def preview(repo, shared, enabled, version, intent, suffix, client_id):
         f"gatewayLocationsSecretVersion={version}",
     )
     policy = command(
-        ["./scripts/check-what-if.sh", "/dev/stdin", "preview", intent, version],
+        ["./scripts/check-what-if.sh", "/dev/stdin", "locations-preview", intent, version],
         repo=repo, stdin=raw, required=False,
     ).returncode == 0
     changes = []

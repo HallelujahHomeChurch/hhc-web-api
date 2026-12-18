@@ -262,6 +262,14 @@ done
         {name:"STAFF_ASSISTANT_PER_MINUTE",value:"2"},{name:"STAFF_ASSISTANT_PER_DAY",value:"3"},{name:"STAFF_ASSISTANT_MONTHLY_LIMIT",value:"10"}]}]}}
     }}]' "$tmp/shared.json" > forward.json
   ./scripts/check-what-if.sh forward.json preview
+  jq '.changes |= [.[1]]' forward.json > locations-only.json
+  ./scripts/check-what-if.sh locations-only.json locations-preview
+  if ./scripts/check-what-if.sh locations-only.json preview; then exit 1; fi
+  if ./scripts/check-what-if.sh forward.json locations-preview; then exit 1; fi
+  jq '.changes[0].after.identity.userAssignedIdentities.extra={}' locations-only.json > locations-drift.json
+  if ./scripts/check-what-if.sh locations-drift.json locations-preview; then exit 1; fi
+  jq '.changes += [{resourceId:"/subscriptions/test/resourceGroups/example-group/providers/Microsoft.App/jobs/hhc-web-bulletin-extractor",changeType:"Ignore"}]' locations-only.json > locations-ignored.json
+  ./scripts/check-what-if.sh locations-ignored.json locations-preview
   for change in \
     '.changes[1].after.properties.template.containers[0].env |= map(select(.name!="STAFF_ASSISTANT_ENABLED"))' \
     '(.changes[1].after.properties.template.containers[0].env[] | select(.name=="STAFF_ASSISTANT_PER_DAY")).value="4"' \
