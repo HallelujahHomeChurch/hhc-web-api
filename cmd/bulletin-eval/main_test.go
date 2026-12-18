@@ -33,6 +33,9 @@ func privateFixture(t *testing.T, server *httptest.Server, model string) func(st
 	t.Cleanup(func() { http.DefaultTransport = old })
 	return func(k string) string {
 		switch k {
+		case "AZURE_OPENAI_API_KEY", "CMS_OPENAI_API_KEY":
+			// Private evaluation checks for conflicting provider credentials.
+			return ""
 		case "HHC_AI_URL":
 			return "https://hhc-ai-api.internal"
 		case "HHC_AI_EVAL_TOKEN":
@@ -181,5 +184,27 @@ func TestNoLegacyProviderFallback(t *testing.T) {
 		return ""
 	}); err == nil {
 		t.Fatal("accepted missing private evaluation binding")
+	}
+}
+
+func TestPrivateEvaluationRejectsMixedCredentials(t *testing.T) {
+	server := httptest.NewTLSServer(http.NotFoundHandler())
+	defer server.Close()
+	private := privateFixture(t, server, "fixture-model")
+	if _, err := onlinebulletins.NewPrivateEvaluator(private); err != nil {
+		t.Fatal(err)
+	}
+	for _, legacy := range []string{"AZURE_OPENAI_API_KEY", "CMS_OPENAI_API_KEY"} {
+		t.Run(legacy, func(t *testing.T) {
+			_, err := onlinebulletins.NewPrivateEvaluator(func(key string) string {
+				if key == legacy {
+					return "configured"
+				}
+				return private(key)
+			})
+			if err == nil {
+				t.Fatal("accepted mixed private and provider credentials")
+			}
+		})
 	}
 }
