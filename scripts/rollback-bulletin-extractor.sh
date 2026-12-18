@@ -41,7 +41,14 @@ if [[ "${1:-}" == --route-only ]]; then
     | ($old[0].properties.template.containers[0].env|map(select(route))) as $prior
     | select(all($prior[]; .secretRef as $slot | $slot==null or any($catalog[]; .name==$slot)))
     | select(any($prior[]; .name=="HHC_AI_PDF_TOKEN" or .name=="AZURE_OPENAI_API_KEY"))
-    | .properties.template.containers[0].env |= (map(select(route|not)) + $prior)
+    # Keep current non-route values but recover the captured slot order so
+    # the next ARM preview sees the same direct-to-shared transition.
+    | ($old[0].properties.template.containers[0].env|map(.name)) as $order
+    | select(($order|unique|length)==($order|length))
+    | .properties.template.containers[0].env |= (
+        map(select(route|not)) + $prior
+        | sort_by(.name as $name | ($order|index($name)) // ($order|length))
+      )
     | {properties:{template:(.properties.template|.containers |= map(del(.imageType)))}}
   ' "$work/current.json" > "$work/route.json"
   mv "$work/route.json" "$work/payload.json"
