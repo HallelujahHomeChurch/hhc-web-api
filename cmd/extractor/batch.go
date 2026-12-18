@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"time"
 
+	"github.com/HallelujahHomeChurch/hhc-web-api/internal/airesponses"
 	"github.com/HallelujahHomeChurch/hhc-web-api/internal/assetclient"
 	"github.com/HallelujahHomeChurch/hhc-web-api/internal/config"
 	"github.com/HallelujahHomeChurch/hhc-web-api/internal/onlinebulletins"
@@ -150,9 +151,18 @@ func runBatch(ctx context.Context) error {
 	}
 
 	if cfg.LLMEnabled {
-		client, err := onlinebulletins.NewAzureExtractor(cfg.AzureEndpoint, onlinebulletins.RecognitionDeployment, cfg.AzureAPIKey, cfg.AzureRAIPolicy, nil)
+		var client *onlinebulletins.AzureExtractor
+		var err error
+		if cfg.PrivateAI {
+			client, err = onlinebulletins.NewPrivateExtractor(os.Getenv)
+		} else {
+			client, err = onlinebulletins.NewAzureExtractor(cfg.AzureEndpoint, onlinebulletins.RecognitionDeployment, cfg.AzureAPIKey, cfg.AzureRAIPolicy, nil)
+			if err == nil {
+				err = client.ConfigurePrimary(os.Getenv)
+			}
+		}
 		if err != nil {
-			return err
+			return errInvalidJob
 		}
 		coverage, err := onlinebulletins.LoadRecognitionFontCoverage(filepath.Join(filepath.Dir(templateManifestFile), "font-coverage.json"), assets)
 		if err != nil {
@@ -170,11 +180,14 @@ func runBatch(ctx context.Context) error {
 			}
 			var saved []onlinebulletins.UpdateAttempt
 			for _, attempt := range job.AssessmentAttempts {
+				if cfg.PrivateAI && attempt.ErrorCode != "" {
+					return onlinebulletins.ErrUpdatePlan
+				}
 				if attempt.ErrorCode == "" {
 					saved = append(saved, attempt)
 				}
 			}
-			_, err = client.ResumeVerifiedUpdate(ctx, input, saved, func(attempt onlinebulletins.UpdateAttempt) error {
+			_, err = client.ResumeVerifiedUpdate(airesponses.WithReviewJob(ctx, "conversion/"+job.ID), input, saved, func(attempt onlinebulletins.UpdateAttempt) error {
 				deadline := time.Now().Add(5 * time.Second)
 				if job.LeaseUntil.Before(deadline) {
 					deadline = job.LeaseUntil
@@ -192,7 +205,7 @@ func runBatch(ctx context.Context) error {
 			} else {
 				inference, cancel := context.WithTimeout(ctx, 20*time.Second)
 				var err error
-				evidence, err = client.PlanLayoutRepair(inference, job, issues)
+				evidence, err = client.PlanLayoutRepair(airesponses.WithReviewPass(airesponses.WithReviewJob(inference, "layout/"+job.ID), len(job.RepairSteps)), job, issues)
 				cancel()
 				slog.Info("bulletin layout repair inference", "job", job.ID, "revision", job.Revision, "model", evidence.Usage.Model, "requests", evidence.Usage.Requests, "inputTokens", evidence.Usage.InputTokens, "outputTokens", evidence.Usage.OutputTokens, "planReady", err == nil)
 				if evidence.InputSHA256 != "" {
@@ -216,7 +229,7 @@ func runBatch(ctx context.Context) error {
 			return result, err
 		}
 		worker.Update = func(ctx context.Context, job onlinebulletins.UpdateJob) (onlinebulletins.UpdateEvidence, error) {
-			return client.ResumeVerifiedUpdate(ctx, job.Input, job.SavedAttempts, func(attempt onlinebulletins.UpdateAttempt) error {
+			return client.ResumeVerifiedUpdate(airesponses.WithReviewJob(ctx, "update/"+job.ID), job.Input, job.SavedAttempts, func(attempt onlinebulletins.UpdateAttempt) error {
 				deadline := time.Now().Add(5 * time.Second)
 				if job.LeaseUntil.Before(deadline) {
 					deadline = job.LeaseUntil
@@ -274,8 +287,11 @@ func runBatch(ctx context.Context) error {
 			return runner.Run(ctx, job, geometry, pages, images)
 		}
 	}
-	if cfg.AzureEndpoint != "" && cfg.AzureDeployment != "" && cfg.AzureAPIKey != "" && cfg.AzureRAIPolicy != "" {
-		worker.Classify = onlinebulletins.NewAzureClassifier(cfg.AzureEndpoint, cfg.AzureDeployment, cfg.AzureAPIKey, nil, cfg.AzureRAIPolicy).Classify
+	if cfg.PrivateAI || cfg.AzureEndpoint != "" && cfg.AzureDeployment != "" && cfg.AzureAPIKey != "" && cfg.AzureRAIPolicy != "" {
+		classifier := onlinebulletins.NewAzureClassifier(cfg.AzureEndpoint, cfg.AzureDeployment, cfg.AzureAPIKey, nil, cfg.AzureRAIPolicy)
+		if err := classifier.ConfigurePrimary(os.Getenv); err == nil {
+			worker.Classify = classifier.Classify
+		}
 	}
 	queue, err := onlinebulletins.NewWakeQueue(cfg.QueueURL, cfg.PoisonQueueURL, cfg.LLMEnabled)
 	if err != nil {

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"log/slog"
 	"time"
+
+	"github.com/HallelujahHomeChurch/hhc-web-api/internal/airesponses"
 )
 
 type ExtractionStore interface {
@@ -282,7 +284,7 @@ func (w ExtractionWorker) process(ctx context.Context, job ExtractionJob) (candi
 			return candidate, issues, err
 		}
 	}
-	unresolved := ClassifyBodySections(ctx, candidate.Document, w.Classify)
+	unresolved := ClassifyBodySections(airesponses.WithReviewJob(ctx, "classify/"+job.ID), candidate.Document, w.Classify)
 	kept := make([]ReviewIssue, 0, len(issues)+len(unresolved))
 	for _, issue := range issues {
 		if issue.Code != "unknown_body_kind" {

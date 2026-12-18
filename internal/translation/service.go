@@ -48,6 +48,7 @@ type LimiterAuditor interface {
 }
 
 type ServiceConfig struct {
+	PrivateAI            bool
 	Deployment           string
 	HandlerTimeout       time.Duration
 	SourceCharLimit      int
@@ -146,6 +147,7 @@ func (s *Service) generate(ctx context.Context, state previewState, started time
 	providerCtx, cancel := context.WithTimeout(ctx, s.config.HandlerTimeout)
 	defer cancel()
 	result, err := s.generator.Generate(providerCtx, providerRequest)
+	state.provider, state.deployment = result.Provider, result.Deployment
 	if err != nil {
 		if errors.Is(err, ErrTimeout) || errors.Is(err, context.DeadlineExceeded) || errors.Is(providerCtx.Err(), context.DeadlineExceeded) {
 			return s.failGeneration(ctx, reservation, state, started, OutcomeTimeout, ErrTimeout)
@@ -199,11 +201,12 @@ func (s *Service) failGeneration(ctx context.Context, reservation Reservation, s
 }
 
 type previewState struct {
-	purpose        string
-	request        PreviewRequest
-	sourceVersion  int64
-	characterCount int
-	sourceDocument []byte
+	provider, deployment string
+	purpose              string
+	request              PreviewRequest
+	sourceVersion        int64
+	characterCount       int
+	sourceDocument       []byte
 }
 
 func (s *Service) loadStatementDocument(ctx context.Context, request PreviewRequest, version int64) (map[string]string, []byte, error) {
@@ -253,12 +256,19 @@ func (s *Service) finish(ctx context.Context, state previewState, started time.T
 	if validTarget(state.request.Module, state.request.TargetLocale) || state.purpose == "summary" && state.request.TargetLocale == "zh-Hant" {
 		targetLocale = state.request.TargetLocale
 	}
+	if state.provider == "" {
+		if s.config.PrivateAI {
+			state.provider, state.deployment = "unknown", ""
+		} else {
+			state.provider, state.deployment = "azure-openai", s.config.Deployment
+		}
+	}
 	trace.SpanFromContext(ctx).SetAttributes(
 		attribute.String("translation.resource_type", resourceType(state.request.Module)),
 		attribute.String("translation.target_locale", targetLocale),
 		attribute.String("translation.outcome", outcome),
 		attribute.String("translation.prompt_version", PromptVersion),
-		attribute.String("translation.deployment", s.config.Deployment),
+		attribute.String("translation.deployment", state.deployment),
 		attribute.Int("translation.character_count", state.characterCount),
 		attribute.Int64("translation.duration_ms", duration.Milliseconds()),
 	)
@@ -266,7 +276,7 @@ func (s *Service) finish(ctx context.Context, state previewState, started time.T
 		event := AuditEvent{
 			Action: "translation_preview", ResourceType: resourceType(state.request.Module), ResourceID: state.request.ResourceID, Actor: state.request.Actor,
 			SourceVersion: state.sourceVersion, SourceLocale: sourceLocale, TargetLocale: targetLocale,
-			Provider: "azure-openai", Deployment: s.config.Deployment, PromptVersion: PromptVersion,
+			Provider: state.provider, Deployment: state.deployment, PromptVersion: PromptVersion,
 			CharacterCount: state.characterCount, Duration: duration, Outcome: outcome, CreatedAt: started,
 		}
 		if state.purpose == "summary" {

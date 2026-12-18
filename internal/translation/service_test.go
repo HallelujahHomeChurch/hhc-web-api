@@ -591,3 +591,18 @@ func (s *translationRepositoryStub) RecordTranslationAudit(ctx context.Context, 
 	s.audits = append(s.audits, event)
 	return s.auditErr
 }
+
+func TestPrivateTimeoutDoesNotAttributeAzure(t *testing.T) {
+	item := content.Item{ID: "10000000-0000-4000-8000-000000000001", Module: content.ModuleVideos, Version: 7, Translations: []content.Translation{{Locale: "zh-Hant", Title: "來源"}}}
+	repository := &translationRepositoryStub{}
+	config := testServiceConfig()
+	config.PrivateAI = true
+	config.HandlerTimeout = time.Millisecond
+	service := NewService(contentSourceStub{item: item}, bulletinSourceStub{}, &generatorStub{waitForContext: true}, repository, config)
+	if _, err := service.Preview(context.Background(), previewRequest("videos")); !errors.Is(err, ErrTimeout) {
+		t.Fatalf("error = %v, want ErrTimeout", err)
+	}
+	if len(repository.audits) != 1 || repository.audits[0].Provider != "unknown" || repository.audits[0].Deployment != "" {
+		t.Fatalf("audits = %#v", repository.audits)
+	}
+}

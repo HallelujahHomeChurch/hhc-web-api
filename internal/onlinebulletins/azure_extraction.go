@@ -17,6 +17,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/HallelujahHomeChurch/hhc-web-api/internal/airesponses"
 )
 
 var ErrRecognition = errors.New("bulletin_recognition_failed")
@@ -82,8 +84,8 @@ type RecognitionUsage struct {
 }
 
 type AzureExtractor struct {
-	endpoint, deployment, apiKey, policy string
-	client                               *http.Client
+	deployment string
+	client     *airesponses.Client
 }
 
 func NewAzureExtractor(endpoint, deployment, key, policy string, client *http.Client) (*AzureExtractor, error) {
@@ -91,12 +93,40 @@ func NewAzureExtractor(endpoint, deployment, key, policy string, client *http.Cl
 	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" || !idPattern.MatchString(deployment) || strings.TrimSpace(key) == "" || strings.ContainsAny(policy, "\r\n") {
 		return nil, ErrRecognition
 	}
-	if client == nil {
-		client = http.DefaultClient
+	provider := airesponses.Azure(endpoint, deployment, key, policy, client)
+	if provider == nil {
+		return nil, ErrRecognition
 	}
-	privateClient := *client
-	privateClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return &AzureExtractor{strings.TrimRight(endpoint, "/"), deployment, key, policy, &privateClient}, nil
+	return &AzureExtractor{deployment, provider}, nil
+}
+
+// Evaluation has its own credential. Never trust a CLI-supplied provider URL.
+func NewPrivateEvaluator(getenv func(string) string) (*AzureExtractor, error) {
+	client, err := (*airesponses.Client)(nil).OptIn(getenv, "EVALUATION")
+	if err != nil {
+		return nil, err
+	}
+	return &AzureExtractor{getenv("HHC_AI_EVAL_MODEL"), client}, nil
+}
+
+func NewPrivateExtractor(getenv func(string) string) (*AzureExtractor, error) {
+	c := &AzureExtractor{deployment: RecognitionDeployment}
+	if err := c.ConfigurePrimary(getenv); err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+func (c *AzureExtractor) ConfigurePrimary(getenv func(string) string) error {
+	// Recognition evidence pins the model and revision, including verification and repair.
+	if m := getenv("CMS_OPENAI_RECOGNITION_MODEL"); m != "" && m != RecognitionModelName+"-"+RecognitionModelVersion {
+		return ErrRecognition
+	}
+	client, err := c.client.OptIn(getenv, "RECOGNITION")
+	if err == nil {
+		c.client = client
+	}
+	return err
 }
 
 var recognitionRoles = []string{

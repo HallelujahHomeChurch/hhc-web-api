@@ -66,3 +66,18 @@ func TestFullRecognitionConfigurationNeedsAzureAndSingleDocumentBatch(t *testing
 		})
 	}
 }
+
+func TestPrivateRecognitionNeedsNoProviderCredentials(t *testing.T) {
+	extractorEnvironment(t)
+	t.Setenv("BULLETIN_LLM_EXTRACTION_ENABLED", "true")
+	t.Setenv("HHC_AI_URL", "https://hhc-ai-api.internal")
+	t.Setenv("HHC_AI_PDF_TOKEN", "synthetic-service-identity-for-tests")
+	cfg, err := LoadExtractor()
+	if err != nil || !cfg.PrivateAI || !cfg.LLMEnabled || cfg.AzureAPIKey != "" {
+		t.Fatal("private mode", err)
+	}
+	t.Setenv("BULLETIN_EXTRACTION_BATCH_SIZE", "2")
+	if _, err = LoadExtractor(); err == nil {
+		t.Fatal("batch guard bypassed")
+	}
+}

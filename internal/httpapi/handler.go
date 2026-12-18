@@ -57,6 +57,8 @@ type auditOutbox interface {
 }
 
 type Handler struct {
+	assistant               Assistant
+	consoleAssistant        ConsoleAssistant
 	gatewayLocationsToken   string
 	privateServiceTokens    map[string]string
 	gatewayPrivateToken     string
@@ -153,6 +155,8 @@ func (h *Handler) RoutesWithMiddleware(wrap func(http.Handler) http.Handler) htt
 	mux.HandleFunc("GET /ready", h.ready)
 	mux.HandleFunc("GET /health/ready", h.ready)
 	admin := http.NewServeMux()
+	admin.HandleFunc("POST /api/admin/staff-assistant/suggest", requireScope("ai:webui:admin", h.suggestConsole))
+	admin.HandleFunc("POST /api/admin/staff-assistant/registration/suggest", requireScope("ai:webui:admin", h.suggestRegistration))
 	admin.HandleFunc("GET /api/admin/bulletins/template-settings", requireScope("cms:bulletins:read", h.adminAuditProvenance(h.adminBulletinTemplateSettings)))
 	admin.HandleFunc("PUT /api/admin/bulletins/template-settings", requireScope("cms:bulletins:write", h.adminAuditProvenance(h.adminSaveBulletinTemplateSettings)))
 	admin.HandleFunc("GET /api/admin/bulletins/template-settings/revisions", requireScope("cms:bulletins:read", h.adminAuditProvenance(h.adminBulletinTemplateSettingsHistory)))

@@ -121,12 +121,13 @@ type StudioBroadcast struct {
 	Mode            string                    `json:"mode"`
 }
 type StudioScheduleInput struct {
-	OperationKey string              `json:"operationKey"`
-	SourceID     string              `json:"sourceId"`
-	Title        string              `json:"title"`
-	Description  string              `json:"description"`
-	ScheduledAt  *time.Time          `json:"scheduledAt"`
-	Cover        *LiveCoverSelection `json:"cover,omitempty"`
+	ExpectedSourceRevision *int64              `json:"expectedSourceRevision,omitempty"`
+	OperationKey           string              `json:"operationKey"`
+	SourceID               string              `json:"sourceId"`
+	Title                  string              `json:"title"`
+	Description            string              `json:"description"`
+	ScheduledAt            *time.Time          `json:"scheduledAt"`
+	Cover                  *LiveCoverSelection `json:"cover,omitempty"`
 }
 type StudioScheduleRepository interface {
 	CreateStudioSchedule(context.Context, string, StudioScheduleInput, time.Time) (StudioBroadcast, error)

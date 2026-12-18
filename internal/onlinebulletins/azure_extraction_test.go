@@ -442,7 +442,7 @@ func (b canceledBody) Close() error             { return nil }
 func TestCanceledResponseBodyKeepsTimeoutClassification(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	client, err := NewAzureExtractor("https://example.invalid", "candidate", "key", "", &http.Client{Transport: canceledBodyTransport{cancel}})
+	client, err := NewAzureExtractor("https://fixture.openai.azure.com", "candidate", "key", "", &http.Client{Transport: canceledBodyTransport{cancel}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -521,5 +521,48 @@ func TestRepairAfterTwoInvalidReadsRequiresBlindAgreement(t *testing.T) {
 				t.Fatal("unconfirmed repair accepted")
 			}
 		})
+	}
+}
+
+func TestRecognitionPrimaryMustPinEvidenceModel(t *testing.T) {
+	c, err := NewAzureExtractor("https://fixture.cognitiveservices.azure.com", RecognitionDeployment, "key", "policy", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := map[string]string{"CMS_OPENAI_RECOGNITION_MODEL": "wrong", "CMS_OPENAI_API_KEY": "key", "CMS_OPENAI_PROXY_URL": "https://proxy.invalid"}
+	get := func(k string) string { return settings[k] }
+	if c.ConfigurePrimary(get) == nil {
+		t.Fatal("accepted unrelated model")
+	}
+	settings["CMS_OPENAI_RECOGNITION_MODEL"] = RecognitionModelName + "-" + RecognitionModelVersion
+	if err := c.ConfigurePrimary(get); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestResumeFirstReadStillNeedsOneIndependentPass(t *testing.T) {
+	calls := 0
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls++
+		json.NewEncoder(w).Encode(recognitionResponse(recognitionResultFixture()))
+	}))
+	defer server.Close()
+	client, err := NewAzureExtractor(server.URL, "candidate", "fixture", "", server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := recognitionFixture(t)
+	first, usage, err := client.RecognizePage(t.Context(), input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved := RecognitionCheckpoint{Phase: "recognition", Page: input.Page, Result: first, Usage: usage, TotalUsage: usage}
+	got, total, err := client.resumeVerifiedPage(t.Context(), input, &saved, nil)
+	if err != nil || calls != 2 || got.SemanticSHA256 == "" || total.Requests != 2 {
+		t.Fatal("expected one new blind pass", calls, total.Requests, err)
+	}
+	saved.ErrorCode = "failed"
+	if _, _, err = client.resumeVerifiedPage(t.Context(), input, &saved, nil); err == nil || calls != 2 {
+		t.Fatal("unsafe resume")
 	}
 }
