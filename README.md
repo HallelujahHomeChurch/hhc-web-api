@@ -41,7 +41,8 @@ span resources and HTTP metrics are outside this filter's scope. In particular,
 returned errors keep their existing semantics and must not be assumed redacted
 when a caller logs them. No exporter, resource, retention or sampling change is
 introduced by this transport-only tracing policy.
-Member recording list responses classify a cancelled incoming request as HTTP 499
+Member recording lists, live playback grants and their membership and legal
+checks return HTTP 499 for a cancelled request
 (`request_canceled`) only when the returned error also matches context cancellation.
 Independent dependency cancellation, deadlines, and genuine failures retain their
 existing mappings. A cancellation remains an unsuccessful operation for reliability

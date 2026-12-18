@@ -56,6 +56,9 @@ func (h *Handler) requireRecordingEntitlement(next http.HandlerFunc) http.Handle
 		}
 		decisions, err := h.bulletinEntitlements.CheckEntitlements(r.Context(), p.UserID, []string{recordings.EntitlementCode})
 		if err != nil {
+			if writeMemberCancellation(w, r, err) {
+				return
+			}
 			writeError(w, http.StatusServiceUnavailable, "authorization_unavailable", "Recording authorization is unavailable.")
 			return
 		}

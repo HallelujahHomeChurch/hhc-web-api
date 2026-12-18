@@ -277,7 +277,9 @@ func (c *Client) AuthorizedDownload(ctx context.Context, method, assetID, byteRa
 // Keep cancellation and timeout classification for member reads without
 // returning transport URLs, response bytes or credentials to callers.
 func recordingReadFailure(path string, err error) error {
-	if path != "/priv/recordings/lifecycle" && path != "/priv/recording-packages/ready-batch" &&
+	captureRead := strings.HasPrefix(path, "/priv/recording-captures/") &&
+		(strings.Contains(path, "?") || strings.HasSuffix(path, "/progress") || strings.HasSuffix(path, "/grant"))
+	if !captureRead && path != "/priv/recordings/lifecycle" && path != "/priv/recording-packages/ready-batch" &&
 		!(strings.HasPrefix(path, "/priv/recording-packages/") && (strings.Contains(path, "/ready?") || strings.HasSuffix(path, "/grant"))) {
 		return nil
 	}

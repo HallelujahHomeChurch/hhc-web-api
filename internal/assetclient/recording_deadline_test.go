@@ -43,7 +43,10 @@ func TestRecordingReadRetainsOnlyCancellationClass(t *testing.T) {
 				_, lifecycle := client.RecordingLifecycle(ctx, items)
 				_, ready := client.GetReadyRecordingPackage(ctx, id, "private-id")
 				_, grant := client.IssueRecordingPackageGrant(ctx, id, "private-id", "private-scope", time.Now())
-				for op, err := range map[string]error{"batch": batch, "lifecycle": lifecycle, "ready": ready, "grant": grant} {
+				_, capture := client.GetRecordingCapture(ctx, id, "", 1)
+				_, progress := client.GetRecordingLiveProgress(ctx, id)
+				_, liveGrant := client.IssueRecordingLiveGrant(ctx, id, "private-id", "private-user", "private-scope", time.Now())
+				for op, err := range map[string]error{"capture": capture, "progress": progress, "liveGrant": liveGrant, "batch": batch, "lifecycle": lifecycle, "ready": ready, "grant": grant} {
 					if !errors.Is(err, ErrUnavailable) || !errors.Is(err, cause) || strings.Contains(err.Error(), "private") {
 						t.Errorf("%s did not preserve sanitized cancellation semantics", op)
 					}
