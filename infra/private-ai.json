@@ -1,12 +1,12 @@
 {
-  "enabled": false,
+  "enabled": true,
   "assistantEnabled": false,
   "assistantLimits": {
     "perMinute": 0,
     "perDay": 0,
     "monthly": 0
   },
-  "pdfEnabled": false,
+  "pdfEnabled": true,
   "origin": "https://hhc-ai-api.internal.gentleriver-81abd7bc.eastasia.azurecontainerapps.io",
   "cms": "e0fdd36b08194d4e96dc4fd8fd9a6b10",
   "assistant": "b4bede79c78149a4a31ce2e938f77858",
