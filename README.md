@@ -86,8 +86,8 @@ handler timeout. PostgreSQL tests cover blocked pool checkout and a table-locked
 projection query, cancellation and successful reuse after the blocker is released.
 
 Connection budgets are per process, not per Dapr request. The release template sets
-the API pool to 25 open / 10 idle connections (the standalone configuration default
-is 10 / 5), with 1–12 replicas: up to 300 API connections per active revision. The
+the API pool to 20 open / 10 idle connections (the standalone configuration default
+is 10 / 5), with 1–12 replicas: up to 240 API connections per active revision. The
 watermark worker Event Job runs up to 20 executions with a 1 / 1 pool each on the
 `hhc_web_jobs` login (the rollback-only persistent App keeps 2 / 1). Each extractor execution
 caps its pool at 2 / 1; each migration/import CLI caps it at 1 / 1. Count simultaneous
@@ -884,7 +884,7 @@ the historical incident's cause or of peak-load capacity.
 Explicit `RecordingRepository` transactions share one admission budget before
 `BeginTx`, including grants, source operations, captures, interactions and metrics.
 Finite pools of at least three connections admit up to `min(DB_MAX_OPEN_CONNS - 2, 18)`
-transactions. The 25-connection API pool leaves seven slots outside this class.
+transactions. The 20-connection API pool leaves two slots outside this class.
 A pool of 2 admits 1 and a pool of 1 admits none. An unlimited pool retains no
 finite reservation guarantee. Main constructs one repository instance for the
 shared DB; creating additional instances around the same DB would create separate

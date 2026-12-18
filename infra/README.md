@@ -219,12 +219,12 @@ not apply shared Terraform or alter database roles.
 
 ## API capacity profile
 
-The API template uses 0.25 vCPU / 0.5 GiB with a lazy PostgreSQL pool of 25 open / 10 idle
+The API template uses 0.25 vCPU / 0.5 GiB with a lazy PostgreSQL pool of 20 open / 10 idle
 connections. API scaling keeps min1/max12 and uses CPU50% only, with no HTTP
 rule. The CPU target is 0.125 core per replica; custom polling remains30 seconds
 and configured cooldown300 seconds. Scale-down stabilization is managed by Azure;
 cooldown does not reduce the min1 floor. The configured API connection ceiling
-is 300 per active revision. Recording transactions retain their 18-per-replica
+is 240 per active revision. Recording transactions retain their 18-per-replica
 limit, including at most 16 scoped subject reads. Reconcile the shared server
 budget, concurrent workloads, old/new revision overlap and rollback demand
 before release. This profile still requires peak-load validation.
