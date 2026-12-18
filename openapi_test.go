@@ -640,8 +640,8 @@ func TestOpenAPIRemovesLegacyBulletinAccessContract(t *testing.T) {
 func TestOpenAPIUsesBusinessPermissionsWithoutAssetOrCMSFallbacks(t *testing.T) {
 	document := readOpenAPI(t)
 	for operationID, scope := range map[string]string{
-		"suggestConsoleTask":          "cms:staff-assistant:use",
-		"suggestRegistrationTask":     "cms:staff-assistant:use",
+		"suggestConsoleTask":          "ai:webui:admin",
+		"suggestRegistrationTask":     "ai:webui:admin",
 		"createBulletinUploadSession": "cms:bulletins:write",
 		"retryBulletinAssetScan":      "cms:bulletins:write",
 		"createNewsCoverUpload":       "cms:news:write",
