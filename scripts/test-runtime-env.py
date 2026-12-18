@@ -23,6 +23,14 @@ EMPTY = {name: {} for name in runtime.RESOURCES}
 IMAGE = 'example.azurecr.io/example/hhc-web-api@sha256:' + 'a' * 64
 
 class RuntimeEnvironment(unittest.TestCase):
+    def test_ai_route_changes_require_normal_release(self):
+        for key in ("HHC_AI_URL","HHC_AI_ASSISTANT_TOKEN","AZURE_OPENAI_API_KEY","STAFF_ASSISTANT_AZURE_API_KEY","CMS_OPENAI_API_KEY"):
+            for value in (None,{"secretRef":"existing"},{"value":"fixture"}):
+                resources = copy.deepcopy(EMPTY)
+                resources["hhc-web-api"][key] = value
+                with self.assertRaises(ValueError):
+                    runtime.parse(json.dumps({"resources": resources}))
+
     @classmethod
     def setUpClass(cls):
         cls.guard = tempfile.TemporaryDirectory()

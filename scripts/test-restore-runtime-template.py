@@ -65,6 +65,17 @@ class Restore(unittest.TestCase):
         verify(direct,legacy,azure)
         api=[legacy[3],route[0],dict(name="HHC_AI_CMS_TOKEN",secretRef="ai-cms-token")]
         verify(private,api,azure)
+        metadata = dict(name="AZURE_OPENAI_DEPLOYMENT", value="fixture")
+        verify(private, api+[metadata], azure)
+        self.assertFalse(changed(active,route+[metadata],azure))
+        self.assertTrue(changed(private,route+[metadata],azure))
+        with self.assertRaises(ValueError):
+            changed(direct,route+[metadata],azure)
+        for invalid in [dict(metadata,value="unexpected"),dict(metadata,secretRef="wrong")]:
+            with self.assertRaises(ValueError):
+                verify(private, api+[invalid], azure)
+            with self.assertRaises(ValueError):
+                changed(active,route+[invalid],azure)
         with self.assertRaises(ValueError):
             verify(private,legacy,azure)
         with self.assertRaises(ValueError):

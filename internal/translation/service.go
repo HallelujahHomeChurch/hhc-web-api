@@ -48,6 +48,7 @@ type LimiterAuditor interface {
 }
 
 type ServiceConfig struct {
+	PrivateAI            bool
 	Deployment           string
 	HandlerTimeout       time.Duration
 	SourceCharLimit      int
@@ -256,7 +257,11 @@ func (s *Service) finish(ctx context.Context, state previewState, started time.T
 		targetLocale = state.request.TargetLocale
 	}
 	if state.provider == "" {
-		state.provider, state.deployment = "azure-openai", s.config.Deployment
+		if s.config.PrivateAI {
+			state.provider, state.deployment = "unknown", ""
+		} else {
+			state.provider, state.deployment = "azure-openai", s.config.Deployment
+		}
 	}
 	trace.SpanFromContext(ctx).SetAttributes(
 		attribute.String("translation.resource_type", resourceType(state.request.Module)),

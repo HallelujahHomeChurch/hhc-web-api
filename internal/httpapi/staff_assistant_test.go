@@ -58,6 +58,7 @@ func TestConsoleIndependentOfRegistration(t *testing.T) {
 		path, scope, body string
 		code              int
 	}{
+		{"suggest", "*", `["news"]`, 403},
 		{"suggest", "cms:news:read", `["news"]`, 403}, {"suggest", scope, `{"text":"sample"}`, 400}, {"suggest?x=1", scope, `["news"]`, 400}, {"registration/suggest", scope, `["shuttle"]`, 503}, {"suggest", scope, `["news"]`, 200},
 	} {
 		r := httptest.NewRequest("POST", "/api/admin/staff-assistant/"+tc.path, strings.NewReader(tc.body))

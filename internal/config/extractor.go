@@ -62,6 +62,9 @@ func LoadExtractor() (ExtractorConfig, error) {
 	cfg.AzureDeployment = read("AZURE_OPENAI_DEPLOYMENT")
 	cfg.AzureAPIKey = read("AZURE_OPENAI_API_KEY")
 	cfg.AzureRAIPolicy = read("AZURE_OPENAI_RAI_POLICY")
+	if cfg.PrivateAI && (cfg.AzureAPIKey != "" || read("CMS_OPENAI_API_KEY") != "") {
+		return cfg, fmt.Errorf("private PDF inference cannot use direct credentials")
+	}
 	if cfg.DatabaseURL == "" {
 		return cfg, fmt.Errorf("DATABASE_URL is required")
 	}
