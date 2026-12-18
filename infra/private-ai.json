@@ -1,1 +1,14 @@
-{"enabled":false,"assistantEnabled":false,"assistantLimits":{"perMinute":0,"perDay":0,"monthly":0},"pdfEnabled":false,"origin":"","cms":"","assistant":"","pdf":""}
+{
+  "enabled": false,
+  "assistantEnabled": false,
+  "assistantLimits": {
+    "perMinute": 0,
+    "perDay": 0,
+    "monthly": 0
+  },
+  "pdfEnabled": false,
+  "origin": "https://hhc-ai-api.internal.gentleriver-81abd7bc.eastasia.azurecontainerapps.io",
+  "cms": "e0fdd36b08194d4e96dc4fd8fd9a6b10",
+  "assistant": "b4bede79c78149a4a31ce2e938f77858",
+  "pdf": "fd3592eb738447868f704844e77f17a9"
+}
