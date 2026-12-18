@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -163,6 +164,15 @@ func prepareHistoryBlocks(d *Document, locations []HistoryOrigin, meta Canonical
 		origins[o.BlockID] = append(origins[o.BlockID], o)
 	}
 	recognitionFixedSlots(d, meta, GeometryPage{})
+	number := originalCoverWithoutVerse(*d)
+	if number != 0 {
+		cover := d.Components[0].Cover
+		if number != meta.IssueNumber || cover == nil || cover.WeeklyVerses == nil || len(cover.WeeklyVerses) != 0 {
+			return ErrComponentEdit
+		}
+		first := &d.LayoutManifest.Pages[0]
+		first.FixedSlots = slices.DeleteFunc(first.FixedSlots, func(s FixedSlot) bool { return s.Element == "verseLabel" })
+	}
 	hymnY := 1.0
 	slots := 0
 	for i := range d.Components {
@@ -183,7 +193,8 @@ func prepareHistoryBlocks(d *Document, locations []HistoryOrigin, meta Canonical
 		if c.Type != kind || len(c.Illustrations) > 0 {
 			return ErrComponentEdit
 		}
-		for _, b := range componentBlocks(c) {
+		blocks := componentBlocks(c)
+		for j, b := range blocks {
 			ranges := origins[b.ID]
 			if len(ranges) == 0 {
 				return ErrComponentEdit
@@ -191,6 +202,13 @@ func prepareHistoryBlocks(d *Document, locations []HistoryOrigin, meta Canonical
 			delete(origins, b.ID)
 			if err := addHistoryBlock(d, c, b, ranges, &slots, &hymnY); err != nil {
 				return err
+			}
+			// Only the newly admitted originals use these seeds. Replays of
+			// earlier imports must reproduce their original plan checksums.
+			if number != 0 && i >= len(d.Components)-3 {
+				back := d.LayoutManifest.Pages[n-1].Slots
+				box := &back[len(back)-1].Box
+				positionHistoryBack(box, d.Pages[n-1], kind, b.Style, ranges[len(ranges)-1].End, j, len(blocks))
 			}
 		}
 	}
@@ -210,6 +228,27 @@ func prepareHistoryBlocks(d *Document, locations []HistoryOrigin, meta Canonical
 		return ErrComponentEdit
 	}
 	return nil
+}
+
+// Seed v13 reading order between the fixed headings. The renderer measures
+// the resulting text independently. Original PDF source boxes stay untouched.
+func positionHistoryBack(box *Box, sheet Page, kind string, style ParagraphStyle, length, index, count int) {
+	first, end := .06, .24
+	switch kind {
+	case "backSummary":
+		// The composer normalizes slot height to line height. A short excerpt
+		// must still clear the sidebar before the announcements heading.
+		if count == 1 {
+			lines := math.Ceil(float64(length) * style.FontSize / (sheet.Width * box.Width))
+			first = math.Max(first, .19-.025-lines*style.LineHeight/sheet.Height)
+		}
+		box.Height = math.Max(box.Height, (.19-first)/float64(count))
+	case "announcements":
+		first, end = .265, .44
+	case "victoriesAndPrayers":
+		first, end = .465, .97
+	}
+	box.Y = first + math.Min(.019, (end-first)/float64(count))*float64(index)
 }
 
 func addHistoryBlock(d *Document, c *Component, b *Block, ranges []HistoryOrigin, slots *int, hymnY *float64) error {
