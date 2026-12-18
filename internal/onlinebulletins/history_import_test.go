@@ -154,6 +154,15 @@ func TestHistoricalCoverWithoutVerse(t *testing.T) {
 			t.Fatal("accepted an unsupported verse omission")
 		}
 	}
+	// Simulate a one-line excerpt followed by two announcements and a prayer.
+	for i, name := range []string{"news-one", "news-two", "prayer"} {
+		component := &in.Components[4+i/2]
+		block := ob.Block{ID: name, Style: ob.ParagraphStyle{FontSize: 12, LineHeight: 16},
+			Sentences: []ob.Sentence{{ID: name + "-sentence", Spans: []ob.Span{{Text: "例文", FontRole: "body"}}}}}
+		component.Items = append(component.Items, ob.Item{ID: name + "-item", Blocks: []ob.Block{block}})
+		in.Provenance = append(in.Provenance, ob.HistoryOrigin{BlockID: name, Page: 4, End: 2,
+			Box: ob.Box{X: .1, Y: .55 + .04*float64(i), Width: .4, Height: .03}})
+	}
 	reject(id, in, md)
 	regular := historyfixture.Input(src, 5)
 	original, _, err := ob.BuildHistoryDraft(id, regular, md)
@@ -176,6 +185,18 @@ func TestHistoricalCoverWithoutVerse(t *testing.T) {
 		if slot.Element == "verseLabel" {
 			t.Fatal("unexpected verse heading")
 		}
+	}
+	back := d.LayoutManifest.Pages[len(d.LayoutManifest.Pages)-1]
+	headings := map[string]ob.Box{}
+	for _, fixed := range back.FixedSlots {
+		headings[fixed.Element] = fixed.Box
+	}
+	news, prayers := headings["announcementsLabel"], headings["prayersLabel"]
+	slots := back.Slots
+	if len(slots) != 4 || slots[0].Box.Y <= .06 || slots[0].Box.Y+slots[0].Box.Height > news.Y ||
+		slots[1].Box.Y < news.Y+news.Height || slots[1].Box.Y >= slots[2].Box.Y ||
+		slots[2].Box.Y >= prayers.Y || slots[3].Box.Y < prayers.Y+prayers.Height {
+		t.Fatal("back cover text must follow its heading and clear the sidebar")
 	}
 	submit := in
 	submit.DryRun = false
