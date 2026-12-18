@@ -780,7 +780,26 @@ jobs:
           fi
       - name: Capture CMS locations alias release state
         run: ./scripts/cms-locations-release.sh capture "$PREVIOUS_READY_REVISION"
+      - name: Sign in as the CMS AI deployment principal
+        uses: azure/login@532459ea530d8321f2fb9bb10d1e0bcf23869a43 # v3.0.0
+        env:
+          AZURE_CONFIG_DIR: ${{ runner.temp }}/cms-ai-release
+        with:
+          client-id: ${{ vars.CMS_AI_RELEASE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Require distinct deployment authority
+        env:
+          AZURE_CONFIG_DIR: ${{ runner.temp }}/cms-ai-release
+          CMS_AI_RELEASE_CLIENT_ID: ${{ vars.CMS_AI_RELEASE_CLIENT_ID }}
+          DEFAULT_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+        run: |
+          [[ -n "$DEFAULT_CLIENT_ID" && "$CMS_AI_RELEASE_CLIENT_ID" =~ ^[0-9a-f-]{36}$ && "${DEFAULT_CLIENT_ID,,}" != "$CMS_AI_RELEASE_CLIENT_ID" ]]
+          [[ "$(az account show --query user.name -o tsv --only-show-errors)" == "$CMS_AI_RELEASE_CLIENT_ID" ]]
+          az extension add --name containerapp --upgrade --yes
       - name: Reject destructive infrastructure changes
+        env:
+          AZURE_CONFIG_DIR: ${{ runner.temp }}/cms-ai-release
         run: |
           az deployment group what-if \
             --resource-group "$RESOURCE_GROUP" \
@@ -843,6 +862,8 @@ jobs:
           CMS_DAPR_ENABLED: ${{ env.CMS_DAPR_PREVIOUS_ENABLED }}
         run: ./scripts/cms-locations-release.sh verify "$PREVIOUS_READY_REVISION"
       - name: Deploy isolated bulletin extractor
+        env:
+          AZURE_CONFIG_DIR: ${{ runner.temp }}/cms-ai-release
         id: deploy_extractor
         run: |
           echo "EXTRACTOR_RECOVERY_REQUIRED=true" >> "$GITHUB_ENV"
@@ -868,6 +889,8 @@ jobs:
             echo "EXTRACTOR_COMPATIBLE_DEPLOYED=true" >> "$GITHUB_ENV"
           fi
       - name: Deploy API
+        env:
+          AZURE_CONFIG_DIR: ${{ runner.temp }}/cms-ai-release
         id: deploy_runtime
         run: |
           az deployment group create \
@@ -1002,15 +1025,21 @@ jobs:
           export FAILED_DEPLOYMENTS
           RUNTIME_ENV_MANIFEST=infra/runtime-env.json python3 scripts/verify-release-runtime.py recovery
       - name: Restore only the prior PDF route on the compatible image
+        env:
+          AZURE_CONFIG_DIR: ${{ runner.temp }}/cms-ai-release
         if: ${{ failure() && env.PDF_ROUTE_CHANGED == 'true' && env.EXTRACTOR_COMPATIBLE_DEPLOYED == 'true' }}
         run: ./scripts/rollback-bulletin-extractor.sh --route-only
       - name: Restore previous extractor trigger and image
+        env:
+          AZURE_CONFIG_DIR: ${{ runner.temp }}/cms-ai-release
         if: ${{ failure() && (steps.recovery.outputs.required == 'true' || env.EXTRACTOR_RECOVERY_REQUIRED == 'true') && steps.deploy_extractor.outcome != 'skipped' && env.EXTRACTOR_COMPATIBLE_DEPLOYED != 'true' }}
         run: ./scripts/rollback-bulletin-extractor.sh
       - name: Roll back watermark Job to the previous worker App
         if: ${{ failure() && (steps.recovery.outputs.required == 'true' || env.WATERMARK_RECOVERY_REQUIRED == 'true') && steps.deploy_watermark.outcome != 'skipped' }}
         run: ./scripts/rollback-watermark-job.sh
       - name: Roll back failed runtime
+        env:
+          AZURE_CONFIG_DIR: ${{ runner.temp }}/cms-ai-release
         if: ${{ failure() && steps.recovery.outputs.required == 'true' && steps.deploy_runtime.outcome != 'skipped' }}
         run: |
           python3 scripts/restore-runtime-template.py "$API_APP_NAME" "$PREVIOUS_READY_REVISION" "$PREVIOUS_IMAGE_REF"

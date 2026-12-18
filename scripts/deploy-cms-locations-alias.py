@@ -41,6 +41,11 @@ REQUIRED = {
 
 
 def command(args, *, repo, env=None, stdin=None, required=True):
+    # Only ARM submissions need to re-attach the reviewed caller identities.
+    # Keep vault metadata and existing release evidence on their own context.
+    if args[:3] == ["az", "deployment", "group"]:
+        env = dict(os.environ if env is None else env,
+                   AZURE_CONFIG_DIR=str(Path(os.environ["RUNNER_TEMP"]) / "cms-ai-release"))
     result = subprocess.run(
         args, cwd=repo, env=env, input=stdin, capture_output=True, timeout=180,
     )
