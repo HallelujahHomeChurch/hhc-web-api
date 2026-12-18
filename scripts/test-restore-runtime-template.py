@@ -32,6 +32,65 @@ class Restore(unittest.TestCase):
                 self.assertTrue(payload['configuration']['dapr']['enabled'])
             else:self.assertNotIn('configuration',payload)
 
+    def test_ai_switch_preserves_each_predecessor(self):
+        import runpy
+        check=runpy.run_path(str(Path(__file__).with_name("private-ai.py")))["check_catalog"]
+        direct=dict(enabled=False,pdfEnabled=False,assistantEnabled=False,cms="",assistant="",pdf="",origin="")
+        private=dict(enabled=True,pdfEnabled=False,assistantEnabled=False,cms="a"*32,assistant="b"*32,pdf="c"*32,origin="https://hhc-ai-api.internal.test.region.azurecontainerapps.io")
+        old=[dict(name="azure-openai-api-key",url="https://runtime.vault.azure.net/secrets/hhc-web-azure-openai-api-key")]
+        both=old+[dict(name=f"ai-{key}-token",url=f"https://legacy.vault.azure.net/secrets/hhc-ai-api-{key}-token/{private[key]}") for key in ("cms","assistant")]
+        pdf=[dict(name="ai-pdf-token",url="https://legacy.vault.azure.net/secrets/hhc-ai-api-pdf-token/"+private["pdf"])]
+        changed=runpy.run_path(str(Path(__file__).with_name("private-ai.py")))["pdf_route_changed"]
+        route=[dict(name="HHC_AI_URL",value=private["origin"]),dict(name="HHC_AI_PDF_TOKEN",secretRef="ai-pdf-token")]
+        active=dict(private,pdfEnabled=True)
+        self.assertFalse(changed(active,route))
+        self.assertFalse(changed(direct,[]))
+        self.assertTrue(changed(private,route))
+        self.assertTrue(changed(active,[]))
+        self.assertTrue(changed(active,[dict(route[0],value=private["origin"].replace(".test.",".previous.")),route[1]]))
+        with self.assertRaises(ValueError):
+            changed(active,[route[0],dict(route[1],secretRef="wrong-slot")])
+        azure=dict(AZURE_OPENAI_ENDPOINT="https://fixture.invalid",AZURE_OPENAI_DEPLOYMENT="fixture",AZURE_OPENAI_RAI_POLICY="policy",BULLETIN_LLM_EXTRACTION_ENABLED="true")
+        legacy=[dict(name=k,value=v) for k,v in azure.items()]+[dict(name="AZURE_OPENAI_API_KEY",secretRef="azure-openai-api-key")]
+        with self.assertRaises(ValueError):
+            changed(active,[],azure)
+        self.assertTrue(changed(active,[],dict(azure,BULLETIN_LLM_EXTRACTION_ENABLED="false")))
+        self.assertFalse(changed(active,route,azure))
+        with self.assertRaises(ValueError):
+            changed(active,legacy[:1],azure)
+        self.assertFalse(changed(direct,legacy,azure))
+        self.assertTrue(changed(direct,legacy,dict(azure,AZURE_OPENAI_ENDPOINT="https://changed.invalid")))
+        self.assertTrue(changed(direct,legacy,dict(azure,AZURE_OPENAI_DEPLOYMENT="changed")))
+        verify=runpy.run_path(str(Path(__file__).with_name("private-ai.py")))["verify_api"]
+        verify(direct,legacy,azure)
+        api=[legacy[3],route[0],dict(name="HHC_AI_CMS_TOKEN",secretRef="ai-cms-token")]
+        verify(private,api,azure)
+        metadata = dict(name="AZURE_OPENAI_DEPLOYMENT", value="fixture")
+        verify(private, api+[metadata], azure)
+        self.assertFalse(changed(active,route+[metadata],azure))
+        self.assertTrue(changed(private,route+[metadata],azure))
+        with self.assertRaises(ValueError):
+            changed(direct,route+[metadata],azure)
+        for invalid in [dict(metadata,value="unexpected"),dict(metadata,secretRef="wrong")]:
+            with self.assertRaises(ValueError):
+                verify(private, api+[invalid], azure)
+            with self.assertRaises(ValueError):
+                changed(active,route+[invalid],azure)
+        with self.assertRaises(ValueError):
+            verify(private,legacy,azure)
+        with self.assertRaises(ValueError):
+            verify(private,api+[legacy[0]],azure)
+        check(private,pdf,"legacy","runtime",True,pdf=True)
+        with self.assertRaises(ValueError):
+            check(dict(private,pdf="e"*32),pdf,"legacy","runtime",True,pdf=True)
+        with self.assertRaises(ValueError):
+            check(dict(private,assistantEnabled="false"),pdf,"legacy","runtime",True,pdf=True)
+        check(private,old,"legacy","runtime",True)
+        check(dict(private,enabled=False),both,"legacy","runtime",True)
+        for cfg,azure in [(direct,True),(private,False),(dict(private,cms="e"*32),True)]:
+            with self.assertRaises(ValueError):
+                check(cfg,both,"legacy","runtime",azure)
+
     def test_azure_failure_is_redacted(self):
         with patch.object(restore.subprocess,'run',return_value=subprocess.CompletedProcess([],1,'','sensitive-marker')):
             with self.assertRaisesRegex(ValueError,'values withheld') as caught:restore.azure('anything')

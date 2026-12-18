@@ -3,7 +3,8 @@ set -eu
 
 file="${1:?what-if JSON is required}"
 
-jq -e --argjson targets "$(python3 scripts/deployment_config.py targets)" --arg mode "${2:-deployed}" --arg locations_transition "${3:-preserve}" --arg locations_version "${4:-}" '
+python3 scripts/private-ai.py >/dev/null
+jq -e --argjson aiConfig "$(cat infra/private-ai.json)" --argjson targets "$(python3 scripts/deployment_config.py targets)" --arg mode "${2:-deployed}" --arg locations_transition "${3:-preserve}" --arg locations_version "${4:-}" '
   # Preview masks secret references and leaves exact existing-resource ARM
   # expressions unresolved. Deployed readback must still contain real values.
   def reference($scope; $resource; $version; $property):
@@ -18,6 +19,7 @@ jq -e --argjson targets "$(python3 scripts/deployment_config.py targets)" --arg 
     test("^/subscriptions/[^/]+/resourceGroups/[^/]+/providers/Microsoft\\.App/containerApps/hhc-web-bulletin-worker$"; "i");
   def is_bulletin_extractor:
     test("^/subscriptions/[^/]+/resourceGroups/[^/]+/providers/Microsoft\\.App/jobs/hhc-web-bulletin-extractor$"; "i");
+  ($aiConfig.pdf != "") as $pinned |
   def valid_bulletin_extractor:
     . as $change
     | (.resourceId | sub("/providers/Microsoft.App/jobs/hhc-web-bulletin-extractor$"; ""; "i")) as $scope
@@ -27,8 +29,12 @@ jq -e --argjson targets "$(python3 scripts/deployment_config.py targets)" --arg 
     | $job.properties.template.containers[0] as $container
     | ($container.env | map({key:.name,value:.}) | from_entries) as $env
     | ($env | has("AZURE_OPENAI_ENDPOINT")) as $ai
-    | ($job.identity.type == "UserAssigned")
-    and (($job.identity.userAssignedIdentities | keys | map(ascii_downcase)) == [($identity | ascii_downcase)])
+    | ($env|has("HHC_AI_URL")) as $shared
+    | (($scope | split("/resourceGroups/")[0]) + "/resourceGroups/hhc-ai-api/providers/Microsoft.ManagedIdentity/userAssignedIdentities/hhc-ai-api-caller-pdf") as $pdfIdentity
+    | ($shared == $aiConfig.pdfEnabled)
+    and ($shared == ($env|has("HHC_AI_PDF_TOKEN")))
+    and ($job.identity.type == "UserAssigned")
+    and (($job.identity.userAssignedIdentities | keys | map(ascii_downcase) | sort) == ((if $pinned then [$identity,$pdfIdentity] else [$identity] end) | map(ascii_downcase) | sort))
     and (($job.properties.environmentId | ascii_downcase) == (($scope + "/providers/Microsoft.App/managedEnvironments/\($targets.CONTAINER_APP_ENVIRONMENT_NAME)") | ascii_downcase))
     and ($job.properties.workloadProfileName == "Consumption")
     and ($config.triggerType == "Event" and $config.replicaTimeout == (if $env.BULLETIN_LLM_EXTRACTION_ENABLED.value == "true" then 720 else 150 end) and $config.replicaRetryLimit == 0)
@@ -46,11 +52,17 @@ jq -e --argjson targets "$(python3 scripts/deployment_config.py targets)" --arg 
     and ($config.registries[0].server | matches("\($targets.ACR_LOGIN_SERVER)"; reference($scope; "Microsoft.ContainerRegistry/registries/\($targets.ACR_NAME)"; "2023-07-01"; "loginServer")))
     and (($config.registries[0].identity | ascii_downcase) == ($identity | ascii_downcase))
     and (($config.registries[0].username // "") == "" and ($config.registries[0].passwordSecretRef // "") == "")
-    and (($config.secrets | length) == (if $ai then 2 else 1 end))
+    and (($config.secrets | length) == (if $pinned then 3 elif $ai then 2 else 1 end))
     and all($config.secrets[];
+      if $pinned and (.name | secret_name("ai-pdf-token")) and (.keyVaultUrl | contains("hhc-ai-api-pdf-token")) then
+        (.identity | ascii_downcase) == ($pdfIdentity | ascii_downcase)
+        and (.value // "") == ""
+        and .keyVaultUrl == "https://\($targets.LEGACY_KEY_VAULT_NAME).vault.azure.net/secrets/hhc-ai-api-pdf-token/\($aiConfig.pdf)"
+      else
       (.identity | ascii_downcase) == ($identity | ascii_downcase) and (.value // "") == "" and
       (((.name | secret_name("database-url")) and (.keyVaultUrl | matches("https://\($targets.RUNTIME_KEY_VAULT_NAME).vault.azure.net/secrets/jobs-database-url"; "[format(\u0027{0}secrets/jobs-database-url\u0027, reference(\u0027" + $scope + "/providers/Microsoft.KeyVault/vaults/\($targets.RUNTIME_KEY_VAULT_NAME)\u0027, \u00272026-02-01\u0027).vaultUri)]")))
-      or ($ai and (.name | secret_name("azure-openai-api-key")) and (.keyVaultUrl | matches("https://\($targets.RUNTIME_KEY_VAULT_NAME).vault.azure.net/secrets/hhc-web-azure-openai-api-key"; "[format(\u0027{0}secrets/hhc-web-azure-openai-api-key\u0027, reference(\u0027" + $scope + "/providers/Microsoft.KeyVault/vaults/\($targets.RUNTIME_KEY_VAULT_NAME)\u0027, \u00272026-02-01\u0027).vaultUri)]")))))
+      or (($ai or $pinned) and (.name | secret_name("azure-openai-api-key")) and (.keyVaultUrl | matches("https://\($targets.RUNTIME_KEY_VAULT_NAME).vault.azure.net/secrets/hhc-web-azure-openai-api-key"; "[format(\u0027{0}secrets/hhc-web-azure-openai-api-key\u0027, reference(\u0027" + $scope + "/providers/Microsoft.KeyVault/vaults/\($targets.RUNTIME_KEY_VAULT_NAME)\u0027, \u00272026-02-01\u0027).vaultUri)]")))) end)
+    and (if $pinned then ([$config.secrets[]|select(.keyVaultUrl|contains("hhc-ai-api-pdf-token"))]|length)==1 and ([$config.secrets[]|select(.keyVaultUrl|contains("hhc-web-azure-openai-api-key"))]|length)==1 else true end)
     and ([$config.secrets[] | select(.keyVaultUrl | contains("secrets/jobs-database-url"))] | length == 1)
     and (($job.properties.template.containers | length) == 1)
     and (($job.properties.template.initContainers // [] | length) == 0)
@@ -60,10 +72,10 @@ jq -e --argjson targets "$(python3 scripts/deployment_config.py targets)" --arg 
     and (($container.image // "") | test($targets.extractorImagePattern))
     and ($container.resources.cpu == 1 and $container.resources.memory == "2Gi")
     and (($container.env | length) == ($env | length))
-    and all($container.env[]; .name == "DATABASE_URL" or .name == "AZURE_OPENAI_API_KEY" or .secretRef == null)
-    and all($env | keys[]; . as $name | ["DATABASE_URL","BULLETIN_EXTRACTION_QUEUE_URL","BULLETIN_EXTRACTION_POISON_QUEUE_URL","BULLETIN_EXTRACTION_ENABLED","BULLETIN_LLM_EXTRACTION_ENABLED","BULLETIN_SOURCE_PAPER_LAYOUT_ENABLED","BULLETIN_SOURCE_PAPER_RENDERER_VERSION","BULLETIN_EXTRACTION_TIMEOUT","BULLETIN_EXTRACTION_BATCH_SIZE","BULLETIN_EXTRACTION_MAX_ATTEMPTS","AZURE_CLIENT_ID","ASSET_API_BASE_URL","ASSET_API_AUDIENCE","BULLETIN_EXTRACTOR_ASSET_ORIGIN","ENVIRONMENT","RELEASE","AZURE_OPENAI_ENDPOINT","AZURE_OPENAI_DEPLOYMENT","AZURE_OPENAI_API_KEY","AZURE_OPENAI_RAI_POLICY"] | index($name) != null)
+    and all($container.env[]; .name == "DATABASE_URL" or .name == "AZURE_OPENAI_API_KEY" or .name == "HHC_AI_PDF_TOKEN" or .secretRef == null)
+    and all($env | keys[]; . as $name | ["DATABASE_URL","BULLETIN_EXTRACTION_QUEUE_URL","BULLETIN_EXTRACTION_POISON_QUEUE_URL","BULLETIN_EXTRACTION_ENABLED","BULLETIN_LLM_EXTRACTION_ENABLED","BULLETIN_SOURCE_PAPER_LAYOUT_ENABLED","BULLETIN_SOURCE_PAPER_RENDERER_VERSION","BULLETIN_EXTRACTION_TIMEOUT","BULLETIN_EXTRACTION_BATCH_SIZE","BULLETIN_EXTRACTION_MAX_ATTEMPTS","AZURE_CLIENT_ID","ASSET_API_BASE_URL","ASSET_API_AUDIENCE","BULLETIN_EXTRACTOR_ASSET_ORIGIN","ENVIRONMENT","RELEASE","AZURE_OPENAI_ENDPOINT","AZURE_OPENAI_DEPLOYMENT","AZURE_OPENAI_API_KEY","AZURE_OPENAI_RAI_POLICY","HHC_AI_URL","HHC_AI_PDF_TOKEN"] | index($name) != null)
     and (($env.DATABASE_URL.secretRef | secret_name("database-url")) and ($env.DATABASE_URL.value // "") == "")
-    and (($env.BULLETIN_LLM_EXTRACTION_ENABLED.value // "false") as $llm | ($llm == "true" or $llm == "false") and ($llm != "true" or ($ai and $env.BULLETIN_EXTRACTION_ENABLED.value == "true")))
+    and (($env.BULLETIN_LLM_EXTRACTION_ENABLED.value // "false") as $llm | ($llm == "true" or $llm == "false") and ($llm != "true" or (($ai or $shared) and $env.BULLETIN_EXTRACTION_ENABLED.value == "true")))
     and (if $env | has("BULLETIN_SOURCE_PAPER_RENDERER_VERSION") then
       $env.BULLETIN_SOURCE_PAPER_RENDERER_VERSION.value == "v12"
       or ($env.BULLETIN_SOURCE_PAPER_RENDERER_VERSION.value == "v13" and $env.BULLETIN_SOURCE_PAPER_LAYOUT_ENABLED.value == "true")
@@ -80,7 +92,12 @@ jq -e --argjson targets "$(python3 scripts/deployment_config.py targets)" --arg 
     and (($env.ASSET_API_BASE_URL.value // "") | test("^https://asset-api\\.internal\\.[a-z0-9.-]+\\.azurecontainerapps\\.io$") or ($mode == "preview" and . == "[format(\u0027https://{0}\u0027, reference(\u0027" + $scope + "/providers/Microsoft.App/containerApps/asset-api\u0027, \u00272025-01-01\u0027).configuration.ingress.fqdn)]"))
     and (($env.ASSET_API_AUDIENCE.value // "" | length) > 0)
     and ($env.BULLETIN_EXTRACTOR_ASSET_ORIGIN.value == "https://www.alive.org.tw")
-    and (if $ai then
+    and (if $shared then
+      ($ai | not) and $env.HHC_AI_URL.value == $aiConfig.origin
+      and ($env.HHC_AI_PDF_TOKEN.secretRef | secret_name("ai-pdf-token"))
+      and ($env.HHC_AI_PDF_TOKEN.value // "") == ""
+      and ($env | has("AZURE_OPENAI_API_KEY") or has("AZURE_OPENAI_RAI_POLICY") | not)
+      elif $ai then
       (($env.AZURE_OPENAI_ENDPOINT.value // "") | test("^https://[a-zA-Z0-9.-]+/?$"))
       and (($env.AZURE_OPENAI_DEPLOYMENT.value // "" | length) > 0)
       and (($env.AZURE_OPENAI_API_KEY.secretRef | secret_name("azure-openai-api-key")) and ($env.AZURE_OPENAI_API_KEY.value // "") == "")
@@ -271,7 +288,50 @@ jq -e --argjson targets "$(python3 scripts/deployment_config.py targets)" --arg 
       )
     );
 
-  ([.changes[] | select(.changeType == "Delete" or .changeType == "Unsupported")] | length == 0)
+  def ai_api:
+    . as $change | .after as $app
+    | ($change.resourceId|split("/providers/")[0]) as $group
+    | (($group|split("/resourceGroups/")[0])+"/resourceGroups/hhc-ai-api/providers/Microsoft.ManagedIdentity/userAssignedIdentities/hhc-ai-api-caller-") as $prefix
+    | ($group+"/providers/Microsoft.ManagedIdentity/userAssignedIdentities/hhc-web-api-identity") as $api
+    | $app.properties.template.containers[0] as $container
+    | ($container.env|map({key:.name,value:.})|from_entries) as $env
+    | ($container.name=="hhc-web-api" and ($container.env|length)==($env|length))
+    and $app.identity.type=="UserAssigned"
+    and (($app.identity.userAssignedIdentities|keys|map(ascii_downcase)|sort)==([$api,$prefix+"cms",$prefix+"assistant"]|map(ascii_downcase)|sort))
+    and all(["cms","assistant"][]; . as $k |
+      ([$app.properties.configuration.secrets[] | select((.name|secret_name("ai-"+$k+"-token")) and (.value // "")=="" and (.identity|ascii_downcase)==(($prefix+$k)|ascii_downcase) and .keyVaultUrl==("https://"+$targets.LEGACY_KEY_VAULT_NAME+".vault.azure.net/secrets/hhc-ai-api-"+$k+"-token/"+$aiConfig[$k]))]|length)==1)
+    and ([$app.properties.configuration.secrets[]|select(.name=="ai-pdf-token" or (.keyVaultUrl//""|contains("hhc-ai-api-pdf-token")))]|length)==0
+    and ([$env|keys[]|select(startswith("HHC_AI_"))]|sort)==(((if $aiConfig.enabled then ["HHC_AI_CMS_TOKEN","HHC_AI_URL"] else [] end)+(if $aiConfig.assistantEnabled then ["HHC_AI_ASSISTANT_TOKEN","HHC_AI_ASSISTANT_URL"] else [] end))|sort)
+    and (if $aiConfig.assistantEnabled then $env.HHC_AI_ASSISTANT_URL.value==$aiConfig.origin and ($env.HHC_AI_ASSISTANT_TOKEN.secretRef|secret_name("ai-assistant-token")) and ($env.HHC_AI_ASSISTANT_TOKEN.value//"")=="" else true end)
+    and (if $aiConfig.enabled then
+      $env.HHC_AI_URL.value==$aiConfig.origin and ($env.HHC_AI_CMS_TOKEN.secretRef|secret_name("ai-cms-token"))
+      and (($env.HHC_AI_CMS_TOKEN.value//"")=="" and ($env.HHC_AI_ASSISTANT_TOKEN.value//"")=="")
+      and ($env|has("AZURE_OPENAI_API_KEY") or has("AZURE_OPENAI_ENDPOINT") or has("AZURE_OPENAI_RAI_POLICY")|not)
+     else ($env.AZURE_OPENAI_API_KEY.secretRef|secret_name("azure-openai-api-key")) and ($env.AZURE_OPENAI_ENDPOINT.value|startswith("https://")) end);
+  def route_retirement($change;$pp;$prop):
+    ($change.resourceId|is_bulletin_extractor) as $pdf
+    | (if $pdf then $aiConfig.pdfEnabled else $aiConfig.enabled end) as $private
+    | ($change.before.properties.template.containers[0].env // []) as $old
+    | ($change.after.properties.template.containers[0].env // []) as $new
+    | ((if $private then ["AZURE_OPENAI_ENDPOINT","AZURE_OPENAI_API_KEY","AZURE_OPENAI_RAI_POLICY"]
+       elif $pdf then ["HHC_AI_URL","HHC_AI_PDF_TOKEN"] else ["HHC_AI_URL","HHC_AI_CMS_TOKEN"] end) + (if ($pdf or $aiConfig.assistantEnabled) then [] else ["HHC_AI_ASSISTANT_URL","HHC_AI_ASSISTANT_TOKEN"] end)) as $removed
+    | ([range(1;($pp|length)+1) as $n | $change|getpath($pp[0:$n])|objects|.path?|strings]
+        | join(".") | gsub("\\[(?<i>[0-9]+)\\]"; ".\(.i)")
+        | [capture("^properties[.]template[.]containers[.]0[.]env[.](?<index>[0-9]+)([.](?<field>value|secretRef))?$")] | .[0]) as $match
+    | $pinned and $change.changeType=="Modify" and ($pdf or ($change.resourceId|is_hhc_web_api_resource))
+      and $prop.after==null and $prop.children==null and $pp[0]=="delta"
+      and ([$old[].name] | unique | length)==($old|length)
+      and all($old[]; .name as $name | any($new[]; .name==$name) or (($removed|index($name))!=null))
+      and ($match|type)=="object" and ($old[($match.index|tonumber)] as $entry |
+       ($removed|index($entry.name))!=null and all($new[];.name!=$entry.name)
+       and $prop.before!=null and $prop.before==(if $match.field then $entry[$match.field] else $entry end));
+  ((.changes|type)=="array" and (.changes|length)>0)
+  and (if $pinned and $mode=="preview" then
+    ([.changes[]|select(.resourceId|is_hhc_web_api_resource)]|length)==1 and
+    ([.changes[]|select(.resourceId|is_bulletin_extractor)]|length)==1
+    else true end)
+  and (if $pinned then all(.changes[]; if (.resourceId|is_hhc_web_api_resource) then ai_api elif (.resourceId|is_bulletin_extractor) then valid_bulletin_extractor else true end) else true end)
+  and ([.changes[] | select(.changeType == "Delete" or .changeType == "Unsupported")] | length == 0)
   and
   ([.changes[] as $change
     | $change
@@ -288,6 +348,7 @@ jq -e --argjson targets "$(python3 scripts/deployment_config.py targets)" --arg 
       or is_cms_http_scaler_retirement($change; $propertyPath; $property)
       or is_locations_alias_disable($change; $propertyPath; $property)
       or is_retired_operations_workload_env($change; $property)
+      or route_retirement($change;$propertyPath;$property)
       or is_env_binding_reorder($change; $propertyPath; $property)
       or is_retired_operations_workload_auth_provider($change; $property)
       ) | not)

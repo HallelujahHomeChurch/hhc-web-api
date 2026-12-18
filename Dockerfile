@@ -19,6 +19,8 @@ RUN --mount=type=cache,target=/root/.cache/go-build CGO_ENABLED=0 GOOS=linux GOA
 FROM build-base AS worker-build
 COPY cmd/bulletin-watermark-worker/ ./cmd/bulletin-watermark-worker/
 # Explicit worker inputs keep API entrypoint changes out of this build cache.
+COPY internal/airesponses/ ./internal/airesponses/
+COPY internal/staffassistant/ ./internal/staffassistant/
 COPY internal/auditclient/ ./internal/auditclient/
 COPY internal/platform/ ./internal/platform/
 COPY internal/assetclient/ ./internal/assetclient/

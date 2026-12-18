@@ -83,7 +83,28 @@ var watermarkPoisonQueueName = 'bulletin-watermark-poison'
 var watermarkQueueUrl = 'https://${queueStorageAccountName}.queue.${az.environment().suffixes.storage}/${watermarkQueueName}'
 var watermarkPoisonQueueUrl = 'https://${queueStorageAccountName}.queue.${az.environment().suffixes.storage}/${watermarkPoisonQueueName}'
 var azureOpenAIRaiPolicyName = 'hhc-cms-translation-v1'
+var privateAI = loadJsonContent('private-ai.json')
 var translationConfigured = !empty(azureOpenAIEndpoint) && !empty(azureOpenAIDeployment)
+var keepPrivateBindings = privateAI.enabled || !empty(privateAI.cms)
+var aiBindings = [for purpose in ['cms', 'assistant', 'pdf']: {
+  name: 'ai-${purpose}-token'
+  identity: resourceId('hhc-ai-api', 'Microsoft.ManagedIdentity/userAssignedIdentities', 'hhc-ai-api-caller-${purpose}')
+  keyVaultUrl: 'https://${legacyKeyVaultName}${az.environment().suffixes.keyvaultDns}/secrets/hhc-ai-api-${purpose}-token/${privateAI[purpose]}'
+}]
+var aiOrigin = { name: 'HHC_AI_URL', value: privateAI.origin }
+var cmsAIEnv = privateAI.enabled ? [
+  aiOrigin
+  { name: 'HHC_AI_CMS_TOKEN', secretRef: 'ai-cms-token' }
+] : []
+var assistantAIEnv = privateAI.assistantEnabled ? [
+  { name: 'HHC_AI_ASSISTANT_URL', value: privateAI.origin }
+  { name: 'HHC_AI_ASSISTANT_TOKEN', secretRef: 'ai-assistant-token' }
+] : []
+var pdfAIEnv = privateAI.pdfEnabled ? [
+  aiOrigin
+  { name: 'HHC_AI_PDF_TOKEN', secretRef: 'ai-pdf-token' }
+] : []
+
 var commonEnvironment = [
   { name: 'PORT', value: '8082' }
   { name: 'ENVIRONMENT', value: 'production' }
@@ -279,7 +300,7 @@ var privateServiceEnvironment = [
   }
 ]
 
-var hhcWebApiEnvironment = concat(commonEnvironment, translationEnvironment, [
+var hhcWebApiEnvironment = concat(commonEnvironment, privateAI.enabled ? [] : translationEnvironment, cmsAIEnv, assistantAIEnv, [
   { name: 'DATABASE_URL', secretRef: 'database-url-v2' }
   { name: 'BULLETIN_EXTRACTION_QUEUE_URL', value: 'https://${queueStorageAccountName}.queue.${az.environment().suffixes.storage}/${extractionQueue.name}' }
   { name: 'BULLETIN_EXTRACTION_POISON_QUEUE_URL', value: 'https://${queueStorageAccountName}.queue.${az.environment().suffixes.storage}/${extractionPoisonQueue.name}' }
@@ -314,9 +335,10 @@ resource api 'Microsoft.App/containerApps@2025-01-01' = if (deployRuntime) {
   location: location
   identity: {
     type: 'UserAssigned'
-    userAssignedIdentities: {
-      '${apiIdentity.id}': {}
-    }
+    userAssignedIdentities: union({ '${apiIdentity.id}': {} }, keepPrivateBindings ? {
+      '${aiBindings[0].identity}': {}
+      '${aiBindings[1].identity}': {}
+    } : {})
   }
   properties: {
     managedEnvironmentId: environment.id
@@ -355,7 +377,7 @@ resource api 'Microsoft.App/containerApps@2025-01-01' = if (deployRuntime) {
           keyVaultUrl: '${runtimeVault.properties.vaultUri}secrets/database-url'
           identity: apiIdentity.id
         }
-      ], translationConfigured ? [
+      ], keepPrivateBindings ? take(aiBindings, 2) : [], translationConfigured ? [
         {
           name: 'azure-openai-api-key'
           keyVaultUrl: '${runtimeVault.properties.vaultUri}secrets/hhc-web-azure-openai-api-key'
@@ -832,7 +854,7 @@ var hhcWebBulletinExtractorEnvironment = concat([
   { name: 'ASSET_API_BASE_URL', value: 'https://${assetAPI.properties.configuration.ingress.fqdn}' }
   { name: 'ASSET_API_AUDIENCE', value: bulletinExtractorAssetAudience }
   { name: 'BULLETIN_EXTRACTOR_ASSET_ORIGIN', value: 'https://www.alive.org.tw' }
-], translationEnvironment, [
+], privateAI.pdfEnabled ? [] : translationEnvironment, pdfAIEnv, [
   { name: 'BULLETIN_LLM_EXTRACTION_ENABLED', value: bulletinLLMExtractionEnabled ? 'true' : 'false' }
 ])
 
@@ -841,9 +863,9 @@ resource bulletinExtractor 'Microsoft.App/jobs@2025-01-01' = if (deployBulletinE
   location: location
   identity: {
     type: 'UserAssigned'
-    userAssignedIdentities: {
-      '${apiIdentity.id}': {}
-    }
+    userAssignedIdentities: union({ '${apiIdentity.id}': {} }, keepPrivateBindings ? {
+      '${aiBindings[2].identity}': {}
+    } : {})
   }
   properties: {
     environmentId: environment.id
@@ -883,7 +905,7 @@ resource bulletinExtractor 'Microsoft.App/jobs@2025-01-01' = if (deployBulletinE
           keyVaultUrl: '${runtimeVault.properties.vaultUri}secrets/jobs-database-url'
           identity: apiIdentity.id
         }
-      ], translationConfigured ? [
+      ], keepPrivateBindings ? skip(aiBindings, 2) : [], translationConfigured ? [
         {
           name: 'azure-openai-api-key'
           keyVaultUrl: '${runtimeVault.properties.vaultUri}secrets/hhc-web-azure-openai-api-key'

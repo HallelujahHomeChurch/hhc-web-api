@@ -312,6 +312,101 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/ErrorEnvelope' }
         '503': { $ref: '#/components/responses/Error' }
+  /admin/staff-assistant/suggest:
+    post:
+      operationId: suggestConsoleTask
+      summary: Suggest one read-only task from controlled console terms
+      description: No free text, event, filter, identity, totals, URLs or executable tools. Native tasks require separate authorization.
+      tags: [Admin]
+      x-hhc-visibility: admin
+      x-hhc-callers: [api-gateway]
+      x-hhc-cache: private, no-store
+      servers: [{ url: https://admin.alive.org.tw/api }]
+      security: [{ daprApiToken: [], daprCallerAppId: [], trustedUserId: [], trustedAuthProvider: [], trustedScopes: [] }, { cmsServiceCaller: [], cmsServiceToken: [], trustedUserId: [], trustedAuthProvider: [], trustedScopes: [] }]
+      x-required-scopes: [ai:webui:admin]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: array
+              minItems: 1
+              maxItems: 12
+              uniqueItems: true
+              items:
+                type: string
+                enum: [overview, pages, legal, news, bulletins, paper_trace, recordings, analytics, video_trace, live, notifications, schedules, users, correction, roles, principals, audit, members, units, meetings, resources, bookings, rosters, files, groups, donations, how, find, count, draft, delivery, today, attention, problem, publish, translate, upload, setup, review, send, archive, edit, vehicle, venue]
+      responses:
+        '200':
+          description: One task suggestion for explicit confirmation
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta, error]
+                properties:
+                  meta: { type: object }
+                  error: { type: 'null' }
+                  data:
+                    type: object
+                    additionalProperties: false
+                    required: [version, task]
+                    properties:
+                      version: { type: integer, enum: [1] }
+                      task: { type: string, enum: [overview.guide, pages.guide, legal.guide, news.guide, news.total, news.drafts, bulletins.guide, bulletins.total, bulletins.drafts, paper_trace.guide, recordings.guide, recordings.total, analytics.guide, video_trace.guide, live.guide, notifications.guide, notifications.total, notifications.delivery, schedules.guide, users.guide, users.total, correction.guide, roles.guide, roles.total, principals.guide, audit.guide, members.guide, units.guide, meetings.guide, meetings.total, resources.guide, resources.total, bookings.guide, bookings.today, bookings.attention, bookings.vehicle, bookings.venue, rosters.guide, files.guide, groups.guide, donations.guide] }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/AdminUnauthorized' }
+        '403': { $ref: '#/components/responses/AdminForbidden' }
+        '429': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /admin/staff-assistant/registration/suggest:
+    post:
+      operationId: suggestRegistrationTask
+      summary: Suggest one read-only task from controlled registration terms
+      description: No free text, event, filter, identity, totals, URLs or executable tools. Native tasks require separate authorization.
+      tags: [Admin]
+      x-hhc-visibility: admin
+      x-hhc-callers: [api-gateway]
+      x-hhc-cache: private, no-store
+      servers: [{ url: https://admin.alive.org.tw/api }]
+      security: [{ daprApiToken: [], daprCallerAppId: [], trustedUserId: [], trustedAuthProvider: [], trustedScopes: [] }, { cmsServiceCaller: [], cmsServiceToken: [], trustedUserId: [], trustedAuthProvider: [], trustedScopes: [] }]
+      x-required-scopes: [ai:webui:admin]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: array
+              minItems: 1
+              maxItems: 16
+              items:
+                type: string
+                enum: [who, count, balance, fee, pay, paid, partial, not, already, register, passport, missing, out, back, shuttle, how, checkin, late, review, capacity]
+      responses:
+        '200':
+          description: One task suggestion for explicit confirmation
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta, error]
+                properties:
+                  meta: { type: object }
+                  error: { type: 'null' }
+                  data:
+                    type: object
+                    additionalProperties: false
+                    required: [v, action, key, scope]
+                    properties:
+                      v: { type: integer, enum: [1] }
+                      action: { type: string, enum: [guide, clarify, summary] }
+                      key: { type: string, enum: [outstanding, settled, not_registered, passport_pending, shuttle_out, shuttle_back, direction, check_in, review] }
+                      scope: { type: string, enum: [event, none] }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/AdminUnauthorized' }
+        '403': { $ref: '#/components/responses/AdminForbidden' }
+        '429': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
   /admin/broadcast-defaults/chat:
     get:
       operationId: getBroadcastChatDefaults

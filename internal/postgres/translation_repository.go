@@ -70,7 +70,7 @@ func (r *Repository) ReserveTranslation(ctx context.Context, reservation transla
 	if !reserved {
 		return &translation.RateLimitError{RetryAfter: nextAllowed.Sub(now)}
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM hhc_web.translation_rate_limit WHERE window_start < $1`, day.AddDate(0, 0, -2)); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM hhc_web.translation_rate_limit WHERE scope NOT LIKE 'assistant:%' AND window_start < $1`, day.AddDate(0, 0, -2)); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM hhc_web.translation_cooldown WHERE next_allowed_at < $1`, now.Add(-24*time.Hour)); err != nil {

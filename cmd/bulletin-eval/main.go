@@ -12,7 +12,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -58,13 +57,13 @@ type evaluationResult struct {
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := run(ctx, os.Args[1:], os.Stdout, os.Getenv, nil, onlinebulletins.PrepareRecognitionSource); err != nil {
+	if err := run(ctx, os.Args[1:], os.Stdout, os.Getenv, onlinebulletins.PrepareRecognitionSource); err != nil {
 		fmt.Fprintln(os.Stderr, "bulletin_evaluation_failed")
 		os.Exit(1)
 	}
 }
 
-func run(parent context.Context, args []string, output io.Writer, getenv func(string) string, client *http.Client, prepare func(context.Context, string) ([]onlinebulletins.RecognitionPage, error)) error {
+func run(parent context.Context, args []string, output io.Writer, getenv func(string) string, prepare func(context.Context, string) ([]onlinebulletins.RecognitionPage, error)) error {
 	if len(args) > 0 && args[0] == "preview-reader" {
 		return previewReader(args[1:], output)
 	}
@@ -143,8 +142,8 @@ func run(parent context.Context, args []string, output io.Writer, getenv func(st
 			bundle.Pages[i].Canonical = &canonical
 		}
 	}
-	deployment := getenv("AZURE_OPENAI_DEPLOYMENT")
-	extractor, err := onlinebulletins.NewAzureExtractor(getenv("AZURE_OPENAI_ENDPOINT"), deployment, getenv("AZURE_OPENAI_API_KEY"), getenv("AZURE_OPENAI_RAI_POLICY"), client)
+	deployment := getenv("HHC_AI_EVAL_MODEL")
+	extractor, err := onlinebulletins.NewPrivateEvaluator(getenv)
 	if err != nil {
 		return errEvaluation
 	}
@@ -177,6 +176,9 @@ func run(parent context.Context, args []string, output io.Writer, getenv func(st
 				})
 			} else {
 				proposal, usage, requestErr = extractor.RecognizePage(ctx, page)
+			}
+			if usage.Model != "" && usage.Model != deployment {
+				return errEvaluation
 			}
 			if *verify && requestErr == nil {
 				continuation, requestErr = onlinebulletins.NextRecognitionContinuation(page, proposal)

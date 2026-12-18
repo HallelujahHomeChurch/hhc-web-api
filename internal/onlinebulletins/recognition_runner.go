@@ -5,7 +5,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"strconv"
 	"time"
+
+	"github.com/HallelujahHomeChurch/hhc-web-api/internal/airesponses"
 )
 
 type RecognitionStore interface {
@@ -67,14 +70,14 @@ func (r RecognitionRunner) Run(ctx context.Context, job ExtractionJob, source Ge
 		}
 		var result RecognitionResult
 		var total RecognitionUsage
-		if saved != nil {
+		if saved != nil && saved.Phase == "verified" {
 			result, total = saved.Result, saved.TotalUsage
 			signature, ok := recognitionSemanticSHA256(input, result)
 			if !ok || result.SemanticSHA256 != signature || !validMaterializedRecognition(input, result) {
 				return DocumentCandidate{}, nil, ErrRecognition
 			}
 		} else {
-			result, total, err = r.Client.RecognizeVerifiedPage(ctx, input, func(phase string, result RecognitionResult, usage, aggregate RecognitionUsage, code string) error {
+			result, total, err = r.Client.resumeVerifiedPage(airesponses.WithReviewJob(ctx, "recognition/"+job.ID+"/"+strconv.Itoa(input.Page)), input, saved, func(phase string, result RecognitionResult, usage, aggregate RecognitionUsage, code string) error {
 				checkpoint := key
 				checkpoint.Phase, checkpoint.Result, checkpoint.Usage, checkpoint.TotalUsage, checkpoint.ErrorCode = phase, result, usage, aggregate, code
 				// Reserve lease time for recording even when inference was canceled.
@@ -95,7 +98,7 @@ func (r RecognitionRunner) Run(ctx context.Context, job ExtractionJob, source Ge
 			return DocumentCandidate{}, nil, err
 		}
 		if reportsProgress {
-			if err := progress.CompleteRecognitionPage(ctx, job, input, result, saved != nil, time.Now().UTC()); err != nil {
+			if err := progress.CompleteRecognitionPage(ctx, job, input, result, saved != nil && saved.Phase == "verified", time.Now().UTC()); err != nil {
 				return DocumentCandidate{}, nil, err
 			}
 		}

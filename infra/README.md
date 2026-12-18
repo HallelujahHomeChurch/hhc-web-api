@@ -309,3 +309,45 @@ with the same revision and inputs. Build, migrations, extractor, watermark
 and content-import deployments belong to the normal release. A newer Bicep
 revision needs a successful default-off normal release before this workflow
 can use its image. The source release evidence must still be available.
+
+### Shared inference cutover
+
+Keep private-ai.json disabled until the service, scoped caller identities,
+versioned secret references and a private synthetic smoke test are accepted.
+In a separate reviewed change set enabled, the exact internal HTTPS origin and
+three 32-character secret version IDs. Do not store tokens. API receives CMS
+and assistant bindings only. The extractor receives PDF only. The deployment
+name is retained as non-secret release metadata. Review the existing what-if
+and rollback gates before retiring the old provider bindings and permissions.
+The evaluation identity belongs only to a controlled offline runner.
+
+During the rollback window keep the original Azure endpoint, deployment and
+vault slot available even when private routing is enabled. The App keeps both
+catalogs. The revision gets only its selected bindings. To revert to direct
+routing set enabled=false while retaining the same complete set of pins.
+Do not clear or rotate pins until all old revisions and jobs have drained.
+The extractor restores its exact captured identity set, configuration and
+template on failure. Never approve an incomplete what-if or unknown deletion.
+
+Set enabled for CMS, assistantEnabled for the assistant and pdfEnabled for the extractor in
+separate changes. First stage the complete pinned catalog with all flags
+false. Keep Azure settings available during the rollback window. Review a
+complete what-if for both resources, including scoped identity sets and the
+removed environment entries. If producer rollout fails after the extractor
+was accepted, restore the old PDF route on the compatible image. Do not
+downgrade a consumer that may already have new-format work. When no model
+route exists, first deploy the PDF route with BULLETIN_LLM_EXTRACTION_ENABLED
+set to false. Verify it before enabling extraction in a later release. Route
+preflight rejects activation without a restorable predecessor.
+
+The assistant uses its own assistantEnabled route flag and HHC_AI_ASSISTANT_URL
+so CMS routing can be reverted independently. Separate STAFF_ASSISTANT_ENABLED,
+console and reviewed usage limits are still required. A route change alone
+never admits staff. Confirm pins before switching one caller at a time.
+
+With private CMS routing active, switching off assistant routing deliberately
+disables AI suggestions. The local catalog remains available. Never fall back
+to a direct provider on missing configuration or a failed inference. A single
+successful PDF first read can resume at its independent verification. After
+an interrupted disagreement or repair without a verified checkpoint, stop
+for review of evidence and charges before creating another job.

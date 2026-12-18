@@ -23,6 +23,21 @@ EMPTY = {name: {} for name in runtime.RESOURCES}
 IMAGE = 'example.azurecr.io/example/hhc-web-api@sha256:' + 'a' * 64
 
 class RuntimeEnvironment(unittest.TestCase):
+    def test_only_literal_deployment_metadata_without_ai_slot_aliases(self):
+        for name,entry in [('AZURE_OPENAI_DEPLOYMENT',v) for v in (None,{'secretRef':'ai-cms-token'},{'value':''},{'value':'a\nb'},{'value':'../path'})] + [('UNRELATED',{'secretRef':slot}) for slot in ('azure-openai-api-key','ai-cms-token','ai-pdf-token','ai-assistant-token')]:
+            resources = copy.deepcopy(EMPTY)
+            resources['hhc-web-api'][name] = entry
+            with self.assertRaises(ValueError):
+                runtime.parse(json.dumps({'resources':resources}))
+
+    def test_ai_route_changes_require_normal_release(self):
+        for key in ("HHC_AI_URL","HHC_AI_ASSISTANT_TOKEN","AZURE_OPENAI_API_KEY","STAFF_ASSISTANT_AZURE_API_KEY","CMS_OPENAI_API_KEY"):
+            for value in (None,{"secretRef":"existing"},{"value":"fixture"}):
+                resources = copy.deepcopy(EMPTY)
+                resources["hhc-web-api"][key] = value
+                with self.assertRaises(ValueError):
+                    runtime.parse(json.dumps({"resources": resources}))
+
     @classmethod
     def setUpClass(cls):
         cls.guard = tempfile.TemporaryDirectory()
@@ -162,6 +177,17 @@ class RuntimeEnvironment(unittest.TestCase):
              patch.object(runtime, 'az') as azure:
             runtime.deploy()
             azure.assert_not_called()
+
+    def test_ai_activation_is_never_an_environment_only_change(self):
+        for key, value in [('BULLETIN_LLM_EXTRACTION_ENABLED','true'), ('AZURE_OPENAI_DEPLOYMENT','new-model')]:
+            for targets in [('hhc-web-api',), ('hhc-web-bulletin-extractor',), ('hhc-web-api','hhc-web-bulletin-extractor')]:
+                desired = copy.deepcopy(EMPTY)
+                for resource in targets:
+                    desired[resource][key] = {'value':value}
+                with patch.dict(os.environ, {'GITHUB_REF':'refs/heads/main','GITHUB_SHA':'a'*40,'RUNTIME_ENV_BASE_SHA':'b'*40}), patch.object(runtime,'load',return_value=desired), patch.object(runtime.subprocess,'check_output',side_effect=['a'*40,'a'*40+'\trefs/heads/main',json.dumps({'resources':EMPTY})]), patch.object(runtime,'az') as azure:
+                    with self.assertRaisesRegex(ValueError, 'normal release'):
+                        runtime.deploy()
+                    azure.assert_not_called()
 
     def test_missing_secret_ref_fails_before_write(self):
         desired = copy.deepcopy(EMPTY)

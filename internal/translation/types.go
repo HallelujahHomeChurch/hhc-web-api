@@ -48,8 +48,9 @@ type Request struct {
 }
 
 type Result struct {
-	Fields    map[string]string
-	TitleRule *TitleRuleResult
+	Provider, Deployment string
+	Fields               map[string]string
+	TitleRule            *TitleRuleResult
 }
 
 type TitleRuleResult struct {
