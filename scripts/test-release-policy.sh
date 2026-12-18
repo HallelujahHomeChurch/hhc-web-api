@@ -10,9 +10,11 @@ for expected in 'minReplicas: 1' 'maxReplicas: 12' "name: 'cpu-scaler'" "type: '
   printf '%s\n' "$api_scale" | grep -Fq "$expected"
 done
 ! printf '%s\n' "$api_scale" | grep -Eq "http-scaler|concurrentRequests:"
-for expected in "name: 'DB_MAX_OPEN_CONNS', value: '20'" "name: 'DB_MAX_IDLE_CONNS', value: '10'"; do
-  grep -Fq "$expected" infra/main.bicep
+api_environment="$(awk '/^var commonEnvironment = / { active=1 } active { print } active && /^]/ { exit }' infra/main.bicep)"
+for expected in "name: 'DB_MAX_OPEN_CONNS', value: '25'" "name: 'DB_MAX_IDLE_CONNS', value: '10'"; do
+  printf '%s\n' "$api_environment" | grep -Fq "$expected"
 done
+jq -e '.resources["hhc-web-api"] | (has("DB_MAX_OPEN_CONNS") or has("DB_MAX_IDLE_CONNS")) | not' infra/runtime-env.json > /dev/null
 
 python3 scripts/test-runtime-image-contract.py
 python3 scripts/test-rollback-watermark-worker.py

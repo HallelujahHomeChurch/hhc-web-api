@@ -133,7 +133,7 @@ func TestLiveGrantCapacityReleasesOnErrorAndCancellation(t *testing.T) {
 }
 
 func TestLiveGrantCapacityTracksFinitePoolBudget(t *testing.T) {
-	for _, tc := range []struct{ maximum, admitted int }{{1, 0}, {2, 1}, {3, 1}, {10, 8}, {0, 20}} {
+	for _, tc := range []struct{ maximum, admitted int }{{1, 0}, {2, 1}, {3, 1}, {10, 8}, {20, 18}, {25, 18}, {0, 20}} {
 		t.Run(fmt.Sprint(tc.maximum), func(t *testing.T) {
 			db, err := sql.Open("pgx", "")
 			if err != nil {

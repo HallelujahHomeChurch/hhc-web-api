@@ -53,7 +53,7 @@ func TestWorkerConfigNeedsNoDaprTokenAndDefaultsToSmallPool(t *testing.T) {
 
 func TestDatabasePoolConfiguration(t *testing.T) {
 	t.Setenv("DATABASE_URL", "postgres://example")
-	t.Setenv("DB_MAX_OPEN_CONNS", "20")
+	t.Setenv("DB_MAX_OPEN_CONNS", "25")
 	t.Setenv("DB_MAX_IDLE_CONNS", "10")
 	t.Setenv("DB_CONN_MAX_LIFETIME", "20m")
 
@@ -61,7 +61,7 @@ func TestDatabasePoolConfiguration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.DBMaxOpenConns != 20 || cfg.DBMaxIdleConns != 10 || cfg.DBConnMaxLifetime.String() != "20m0s" {
+	if cfg.DBMaxOpenConns != 25 || cfg.DBMaxIdleConns != 10 || cfg.DBConnMaxLifetime.String() != "20m0s" {
 		t.Fatalf("unexpected pool config: %#v", cfg)
 	}
 }
