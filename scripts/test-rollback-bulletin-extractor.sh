@@ -41,10 +41,12 @@ class Recovery(unittest.TestCase):
   current=copy.deepcopy(snapshot)
   if route:
    snapshot["properties"]["template"]["containers"][0]["env"].append({"name":"AZURE_OPENAI_API_KEY","secretRef":"azure-openai-api-key"})
+   snapshot["properties"]["template"]["containers"][0]["env"].append({"name":"BULLETIN_LLM_EXTRACTION_ENABLED","value":"false"})
    current["properties"]["configuration"]["secrets"].append({"name":"azure-openai-api-key"})
    container=current["properties"]["template"]["containers"][0]
    container["image"]=IMAGE[:-64]+"b"*64
    container["env"].append({"name":"HHC_AI_PDF_TOKEN","secretRef":"ai-pdf-token"})
+   container["env"].extend([{"name":"BULLETIN_LLM_EXTRACTION_ENABLED","value":"true"},{"name":"NEW_OPTION","value":"keep"}])
    overrides["EXTRACTOR_IMAGE_REF"]=container["image"]
   with tempfile.TemporaryDirectory() as d:
    root=pathlib.Path(d);(root/'snapshot').write_text(json.dumps(snapshot));(root/'state').write_text(json.dumps({'wrong':wrong,'route':route,'current':current}))
@@ -79,6 +81,9 @@ class Recovery(unittest.TestCase):
   self.assertEqual(container["image"],IMAGE[:-64]+"b"*64)
   self.assertIn("AZURE_OPENAI_API_KEY",[e["name"] for e in container["env"]])
   self.assertNotIn("HHC_AI_PDF_TOKEN",[e["name"] for e in container["env"]])
+  self.assertEqual([e["name"] for e in container["env"]],["BULLETIN_EXTRACTION_ENABLED","DATABASE_URL","AZURE_OPENAI_API_KEY","BULLETIN_LLM_EXTRACTION_ENABLED","NEW_OPTION"])
+  self.assertEqual(container["env"][-2]["value"],"true")
+  self.assertEqual(container["env"][-1]["value"],"keep")
  def test_invalid_snapshots_do_not_write(self):
   for mutate in [lambda s:s.update(id=ID+'-other'),lambda s:s['properties']['configuration'].update(triggerType='Manual'),lambda s:s['properties']['configuration'].update(dapr={'enabled':True}),lambda s:s['properties']['configuration'].update(identitySettings=[{'lifecycle':'None'}]),lambda s:s['properties']['template']['containers'][0].update(imageType='Unknown'),lambda s:s['properties']['configuration']['secrets'][0].update(value='do-not-persist')]:
    r,s=self.run_recovery(mutate=mutate);self.assertNotEqual(r.returncode,0);self.assertNotIn('body',s)

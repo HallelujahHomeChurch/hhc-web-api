@@ -323,6 +323,23 @@ jq -e --argjson aiConfig "$(cat infra/private-ai.json)" --argjson targets "$(pyt
       and (($env.HHC_AI_CMS_TOKEN.value//"")=="" and ($env.HHC_AI_ASSISTANT_TOKEN.value//"")=="")
       and ($env|has("AZURE_OPENAI_API_KEY") or has("AZURE_OPENAI_ENDPOINT") or has("AZURE_OPENAI_RAI_POLICY")|not)
      else ($env.AZURE_OPENAI_API_KEY.secretRef|secret_name("azure-openai-api-key")) and ($env.AZURE_OPENAI_ENDPOINT.value|startswith("https://")) end);
+  # ARM can report the old position of this switch as deleted. Only the
+  # forward preview may move it, into the exact former RAI slot. Require
+  # identical literal data and the complete expected sequence of env names.
+  def moved_llm_switch($old;$new;$pdf;$index):
+    ($old | map(.name)) as $names
+    | ($names | index("AZURE_OPENAI_RAI_POLICY")) as $slot
+    | $old[$index] as $flag
+    | $mode=="preview" and ($locationsOnly|not)
+      and $flag.name=="BULLETIN_LLM_EXTRACTION_ENABLED"
+      and ($flag|keys)==["name","value"] and ($flag.value=="true" or $flag.value=="false")
+      and $slot!=null and $slot<$index and $new[$slot]==$flag
+      and ($names|index("AZURE_OPENAI_ENDPOINT"))!=null
+      and ($names|index("AZURE_OPENAI_API_KEY"))!=null
+      and ($new|map(.name))==($names|del(.[$index])|map(
+        if .=="AZURE_OPENAI_ENDPOINT" then "HHC_AI_URL"
+        elif .=="AZURE_OPENAI_API_KEY" then (if $pdf then "HHC_AI_PDF_TOKEN" else "HHC_AI_CMS_TOKEN" end)
+        elif .=="AZURE_OPENAI_RAI_POLICY" then $flag.name else . end));
   def route_retirement($change;$pp;$prop):
     ($change.resourceId|is_bulletin_extractor) as $pdf
     | (if $pdf then $aiConfig.pdfEnabled else $aiConfig.enabled end) as $private
@@ -338,7 +355,8 @@ jq -e --argjson aiConfig "$(cat infra/private-ai.json)" --argjson targets "$(pyt
       and ([$old[].name] | unique | length)==($old|length)
       and all($old[]; .name as $name | any($new[]; .name==$name) or (($removed|index($name))!=null))
       and ($match|type)=="object" and ($old[($match.index|tonumber)] as $entry |
-       ($removed|index($entry.name))!=null and all($new[];.name!=$entry.name)
+       ((($removed|index($entry.name))!=null and all($new[];.name!=$entry.name))
+        or ($private and $match.field==null and moved_llm_switch($old;$new;$pdf;($match.index|tonumber))))
        and $prop.before!=null and $prop.before==(if $match.field then $entry[$match.field] else $entry end));
   # The Locations template deliberately omits the extractor. An ignored
   # resource has no after state and cannot stand in for either required target.

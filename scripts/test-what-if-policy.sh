@@ -262,6 +262,37 @@ done
         {name:"STAFF_ASSISTANT_PER_MINUTE",value:"2"},{name:"STAFF_ASSISTANT_PER_DAY",value:"3"},{name:"STAFF_ASSISTANT_MONTHLY_LIMIT",value:"10"}]}]}}
     }}]' "$tmp/shared.json" > forward.json
   ./scripts/check-what-if.sh forward.json preview
+  # ARM emits a deletion for the LLM switch at its original position when
+  # the existing literal replaces the retired RAI slot in the shared route.
+  jq '
+    .changes[1] |= (
+      {name:"BULLETIN_LLM_EXTRACTION_ENABLED",value:"true"} as $flag |
+      {name:"AZURE_OPENAI_DEPLOYMENT",value:"classifier"} as $label |
+      .after.properties.template.containers[0].env as $env |
+      .before.properties.template.containers=[{name:"hhc-web-api",env:(
+        [{name:"AZURE_OPENAI_ENDPOINT",value:"https://example.openai.azure.com/"},$label,
+         {name:"AZURE_OPENAI_API_KEY",secretRef:"azure-openai-api-key"},
+         {name:"AZURE_OPENAI_RAI_POLICY",value:"hhc-cms-translation-v1"}]+$env[2:]+[$flag])}] |
+      .after.properties.template.containers[0].env=([$env[0],$label,$env[1],$flag]+$env[2:]) |
+      .delta=[{path:"properties.template.containers",propertyChangeType:"Array",children:[
+        {path:"0",propertyChangeType:"Modify",children:[
+          {path:"env",propertyChangeType:"Array",children:[{path:"11",propertyChangeType:"Delete",before:$flag}]}
+        ]}
+      ]}]
+    )' forward.json > switch.json
+  ./scripts/check-what-if.sh switch.json preview
+  for change in \
+    '.after.properties.template.containers[0].env[3].value="false"' \
+    '.before.properties.template.containers[0].env[11].value="*******"' \
+    '.delta[0].children[0].children[0].children[0].path="10"' \
+    '.delta[0].children[0].children[0].children[0].before.value="false"' \
+    '.after.properties.template.containers[0].env |= del(.[3])' \
+    '.after.properties.template.containers[0].env += [.after.properties.template.containers[0].env[3]]' \
+    '.before.properties.template.containers[0].env[3].name="UNRELATED"' \
+    '.before.properties.template.containers[0].env[0].name="UNRELATED"'; do
+    jq ".changes[1] |= ($change)" switch.json > unsafe-switch.json
+    if ./scripts/check-what-if.sh unsafe-switch.json preview; then echo "Unsafe LLM switch accepted" >&2; exit 1; fi
+  done
   jq '.changes |= [.[1]]' forward.json > locations-only.json
   ./scripts/check-what-if.sh locations-only.json locations-preview
   if ./scripts/check-what-if.sh locations-only.json preview; then exit 1; fi

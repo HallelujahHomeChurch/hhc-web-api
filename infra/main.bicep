@@ -92,9 +92,15 @@ var aiBindings = [for purpose in ['cms', 'assistant', 'pdf']: {
   keyVaultUrl: 'https://${legacyKeyVaultName}${az.environment().suffixes.keyvaultDns}/secrets/hhc-ai-api-${purpose}-token/${privateAI[purpose]}'
 }]
 var aiOrigin = { name: 'HHC_AI_URL', value: privateAI.origin }
+// ARM compares env by index. Keep the deployment label and credential slot
+// aligned with translationEnvironment. Move only the existing LLM switch.
+var aiDeploymentLabel = { name: 'AZURE_OPENAI_DEPLOYMENT', value: azureOpenAIDeployment }
+var bulletinLLMSwitch = { name: 'BULLETIN_LLM_EXTRACTION_ENABLED', value: bulletinLLMExtractionEnabled ? 'true' : 'false' }
 var cmsAIEnv = privateAI.enabled ? [
   aiOrigin
+  aiDeploymentLabel
   { name: 'HHC_AI_CMS_TOKEN', secretRef: 'ai-cms-token' }
+  bulletinLLMSwitch
 ] : []
 var assistantAIEnv = privateAI.assistantEnabled ? [
   { name: 'HHC_AI_ASSISTANT_URL', value: privateAI.origin }
@@ -107,7 +113,9 @@ var assistantAIEnv = privateAI.assistantEnabled ? [
 ] : []
 var pdfAIEnv = privateAI.pdfEnabled ? [
   aiOrigin
+  aiDeploymentLabel
   { name: 'HHC_AI_PDF_TOKEN', secretRef: 'ai-pdf-token' }
+  bulletinLLMSwitch
 ] : []
 
 var commonEnvironment = [
@@ -331,9 +339,7 @@ var hhcWebApiEnvironment = concat(commonEnvironment, privateAI.enabled ? [] : tr
   { name: 'AUDIT_PRIVATE_HTTPS', value: 'true' }
 ] : [], assetPrivateHTTPS ? [
   { name: 'ASSET_PRIVATE_HTTPS', value: 'true' }
-] : [], privateServiceEnvironment, [
-  { name: 'BULLETIN_LLM_EXTRACTION_ENABLED', value: bulletinLLMExtractionEnabled ? 'true' : 'false' }
-])
+] : [], privateServiceEnvironment, privateAI.enabled ? [] : [bulletinLLMSwitch])
 
 resource api 'Microsoft.App/containerApps@2025-01-01' = if (deployRuntime) {
   name: 'hhc-web-api'
@@ -859,9 +865,7 @@ var hhcWebBulletinExtractorEnvironment = concat([
   { name: 'ASSET_API_BASE_URL', value: 'https://${assetAPI.properties.configuration.ingress.fqdn}' }
   { name: 'ASSET_API_AUDIENCE', value: bulletinExtractorAssetAudience }
   { name: 'BULLETIN_EXTRACTOR_ASSET_ORIGIN', value: 'https://www.alive.org.tw' }
-], privateAI.pdfEnabled ? [] : translationEnvironment, pdfAIEnv, [
-  { name: 'BULLETIN_LLM_EXTRACTION_ENABLED', value: bulletinLLMExtractionEnabled ? 'true' : 'false' }
-])
+], privateAI.pdfEnabled ? [] : translationEnvironment, pdfAIEnv, privateAI.pdfEnabled ? [] : [bulletinLLMSwitch])
 
 resource bulletinExtractor 'Microsoft.App/jobs@2025-01-01' = if (deployBulletinExtractor) {
   name: 'hhc-web-bulletin-extractor'
