@@ -147,7 +147,7 @@ func requireScopes(scopes []string, next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		for _, scope := range scopes {
-			if !p.Scopes[scope] && (scope == "cms:staff-assistant:use" || !p.Scopes["*"]) {
+			if !p.Scopes[scope] && (scope == "ai:webui:admin" || !p.Scopes["*"]) {
 				writeError(w, http.StatusForbidden, "forbidden", "The required capability is missing.")
 				return
 			}

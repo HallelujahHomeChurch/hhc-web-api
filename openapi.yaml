@@ -323,7 +323,7 @@ paths:
       x-hhc-cache: private, no-store
       servers: [{ url: https://admin.alive.org.tw/api }]
       security: [{ daprApiToken: [], daprCallerAppId: [], trustedUserId: [], trustedAuthProvider: [], trustedScopes: [] }, { cmsServiceCaller: [], cmsServiceToken: [], trustedUserId: [], trustedAuthProvider: [], trustedScopes: [] }]
-      x-required-scopes: [cms:staff-assistant:use]
+      x-required-scopes: [ai:webui:admin]
       requestBody:
         required: true
         content:
@@ -370,7 +370,7 @@ paths:
       x-hhc-cache: private, no-store
       servers: [{ url: https://admin.alive.org.tw/api }]
       security: [{ daprApiToken: [], daprCallerAppId: [], trustedUserId: [], trustedAuthProvider: [], trustedScopes: [] }, { cmsServiceCaller: [], cmsServiceToken: [], trustedUserId: [], trustedAuthProvider: [], trustedScopes: [] }]
-      x-required-scopes: [cms:staff-assistant:use]
+      x-required-scopes: [ai:webui:admin]
       requestBody:
         required: true
         content:
