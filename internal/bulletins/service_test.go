@@ -227,3 +227,51 @@ func (r *repositoryStub) RestoreIssueRevision(_ context.Context, _ string, revis
 	r.revision, r.expected, r.actor, r.now = revision, expected, actor, now
 	return Issue{}, nil
 }
+
+type legacyPreservationRepository struct{ repositoryStub }
+
+func (r *legacyPreservationRepository) GetIssue(context.Context, string) (Issue, error) {
+	n := 1000
+	return Issue{IssueNumber: &n, Version: 5}, nil
+}
+
+func TestHistoricalReadingCannotFallBackToOrdinaryPublication(t *testing.T) {
+	repo := &legacyPreservationRepository{}
+	s := NewService(repo, time.Now)
+	in := PublishInput{Series: "general", Locale: "zh-Hans", PreserveHistoricalReading: true}
+	if _, err := s.PublishSelection(t.Context(), "issue", in, 5, "user"); err != ErrOnlinePublicationUnavailable {
+		t.Fatalf("legacy publisher accepted preservation: %v", err)
+	}
+	in.VerifiedHistory = &VerifiedHistoryPDF{}
+	if _, err := s.PublishSelection(t.Context(), "issue", in, 5, "user"); err != ErrInvalid {
+		t.Fatalf("mixed history modes: %v", err)
+	}
+}
+
+func TestPreservedHistoricalPDFRequiresBoundUpload(t *testing.T) {
+	repo := &repositoryStub{}
+	s := NewService(repo, time.Now)
+	valid := PutVersionInput{
+		Series: "general", Locale: "zh-Hans", Title: "Title", PDFAssetID: "asset", PDFFileName: "1000-zh-Hans.pdf",
+		PreserveHistoricalReading: true, HistoryPDFSHA256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		CompletionCommand: UploadCompletionCommand{Key: "attach"},
+	}
+	for _, mutate := range []func(*PutVersionInput){
+		func(v *PutVersionInput) { v.Locale = "zh-Hant" },
+		func(v *PutVersionInput) { v.Series = "children" },
+		func(v *PutVersionInput) { v.NotifySubscribers = true },
+		func(v *PutVersionInput) { v.AutoPublish = true },
+		func(v *PutVersionInput) { v.PreserveHistoricalReading = false },
+		func(v *PutVersionInput) { v.HistoryPDFSHA256 = "" },
+		func(v *PutVersionInput) { v.CompletionCommand.Key = "" },
+	} {
+		in := valid
+		mutate(&in)
+		if _, err := s.PutVersion(t.Context(), "issue", 5, in, "user"); err != ErrInvalid {
+			t.Fatalf("invalid preservation: %v", err)
+		}
+	}
+	if repo.sideEffectCalls != 0 {
+		t.Fatal("unexpected attachment")
+	}
+}

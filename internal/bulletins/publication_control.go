@@ -23,6 +23,18 @@ func (s *Service) PublishSelection(ctx context.Context, id string, input Publish
 	if id == "" || !ok || expected < 1 || actor == "" {
 		return Workflow{}, ErrInvalid
 	}
+	if input.PreserveHistoricalReading {
+		if input.Series != "general" || input.Locale != "zh-Hans" || input.NotifySubscribers || input.VerifiedHistory != nil || input.OnlinePublication != "" || input.OnlineVersion != nil {
+			return Workflow{}, ErrInvalid
+		}
+		issue, err := s.GetIssue(ctx, id)
+		if err != nil {
+			return Workflow{}, err
+		}
+		if err := issue.CheckHistoricalPDFVersion(expected); err != nil {
+			return Workflow{}, err
+		}
+	}
 	if input.OnlinePublication != "" && input.OnlinePublication != "continue_automatic" && input.OnlinePublication != "pdf_only" {
 		return Workflow{}, ErrInvalid
 	}
@@ -41,7 +53,7 @@ func (s *Service) PublishSelection(ctx context.Context, id string, input Publish
 	}); ok {
 		return repo.StartPublishSelection(ctx, id, input, expected, actor, s.now().UTC())
 	}
-	if input.OnlinePublication != "" {
+	if input.OnlinePublication != "" || input.PreserveHistoricalReading {
 		return Workflow{}, ErrOnlinePublicationUnavailable
 	}
 	return s.Publish(ctx, id, input.Series, input.Locale, expected, input.NotifySubscribers, actor)

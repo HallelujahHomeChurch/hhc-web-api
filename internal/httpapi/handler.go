@@ -417,17 +417,18 @@ type createUploadInput struct {
 	SizeBytes int64  `json:"sizeBytes"`
 }
 type completeUploadInput struct {
-	History           *historySource `json:"historySource,omitempty"`
-	AutoPublish       bool           `json:"autoPublish,omitempty"`
-	NotifySubscribers bool           `json:"notifySubscribers,omitempty"`
-	Series            string         `json:"series,omitempty"`
-	Locale            string         `json:"locale"`
-	Title             string         `json:"title"`
-	Subtitle          string         `json:"subtitle"`
-	FileName          string         `json:"fileName"`
-	MIMEType          string         `json:"mimeType"`
-	SizeBytes         int64          `json:"sizeBytes"`
-	ChecksumSHA256    string         `json:"checksumSha256"`
+	PreserveHistoricalReading bool           `json:"preserveHistoricalReading,omitempty"`
+	History                   *historySource `json:"historySource,omitempty"`
+	AutoPublish               bool           `json:"autoPublish,omitempty"`
+	NotifySubscribers         bool           `json:"notifySubscribers,omitempty"`
+	Series                    string         `json:"series,omitempty"`
+	Locale                    string         `json:"locale"`
+	Title                     string         `json:"title"`
+	Subtitle                  string         `json:"subtitle"`
+	FileName                  string         `json:"fileName"`
+	MIMEType                  string         `json:"mimeType"`
+	SizeBytes                 int64          `json:"sizeBytes"`
+	ChecksumSHA256            string         `json:"checksumSha256"`
 }
 type updateVersionInput struct {
 	Title    string `json:"title"`
@@ -499,6 +500,12 @@ func (h *Handler) adminCompleteUpload(w http.ResponseWriter, r *http.Request) {
 		handleError(w, bulletins.ErrInvalid)
 		return
 	}
+	if input.PreserveHistoricalReading && (input.Series != "general" || input.Locale != "zh-Hans" ||
+		input.History != nil || input.AutoPublish || input.NotifySubscribers || r.Header.Get("Idempotency-Key") == "" ||
+		strings.Trim(input.ChecksumSHA256, "0123456789abcdef") != "" || input.SizeBytes > maxBulletinPDFSize) {
+		handleError(w, bulletins.ErrInvalid)
+		return
+	}
 	if !allowBulletinAutomaticPublish(w, r, input.AutoPublish, input.NotifySubscribers, string(edition.Series), input.Locale) {
 		return
 	}
@@ -528,6 +535,16 @@ func (h *Handler) adminCompleteUpload(w http.ResponseWriter, r *http.Request) {
 		handleError(w, err)
 		return
 	}
+	if input.PreserveHistoricalReading {
+		if err := issue.CheckHistoricalPDFVersion(expected); err != nil {
+			handleError(w, err)
+			return
+		}
+		if input.FileName != fmt.Sprintf("%d-zh-Hans.pdf", *issue.IssueNumber) {
+			handleError(w, bulletins.ErrInvalid)
+			return
+		}
+	}
 	if source := input.History; source != nil {
 		if input.Series != "general" || input.Locale != "zh-Hant" || input.AutoPublish || input.NotifySubscribers || command.Key == "" || input.FileName != fmt.Sprintf("%d.pdf", source.Number) || input.ChecksumSHA256 != source.SHA {
 			handleError(w, bulletins.ErrInvalid)
@@ -547,6 +564,10 @@ func (h *Handler) adminCompleteUpload(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "asset_owner_mismatch", "The uploaded asset does not belong to this bulletin.")
 		return
 	}
+	if input.PreserveHistoricalReading && asset.OriginalFileName != input.FileName {
+		handleError(w, bulletins.ErrConflict)
+		return
+	}
 	asset, err = h.uploads.CompleteUpload(r.Context(), assetID, assetclient.CompleteUploadInput{SizeBytes: input.SizeBytes, ChecksumSHA256: input.ChecksumSHA256, MIMEType: input.MIMEType})
 	if err != nil {
 		handleError(w, err)
@@ -556,6 +577,17 @@ func (h *Handler) adminCompleteUpload(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "asset_owner_mismatch", "The uploaded asset does not belong to this bulletin.")
 		return
 	}
+	var historySHA string
+	if input.PreserveHistoricalReading {
+		// Completion starts scanning. The publication workflow still requires a clean scan.
+		if asset.UploadStatus != "completed" || asset.ChecksumSHA256 != input.ChecksumSHA256 || asset.OriginalFileName != input.FileName ||
+			asset.DetectedMIMEType != "application/pdf" || asset.Visibility != "private" || asset.Purpose != "weekly_bulletin" ||
+			(asset.ScanStatus != "pending" && asset.ScanStatus != "clean") {
+			handleError(w, bulletins.ErrConflict)
+			return
+		}
+		historySHA = asset.ChecksumSHA256
+	}
 	if _, err = h.uploads.CreateServiceGrant(r.Context(), asset.ID, "bulletin-source:"+asset.ID); err != nil {
 		handleError(w, err)
 		return
@@ -564,7 +596,11 @@ func (h *Handler) adminCompleteUpload(w http.ResponseWriter, r *http.Request) {
 	if fileName == "" {
 		fileName = input.FileName
 	}
-	value, err := h.service.PutVersion(r.Context(), r.PathValue("issueID"), expected, bulletins.PutVersionInput{Series: string(edition.Series), Locale: input.Locale, Title: input.Title, Subtitle: input.Subtitle, PDFAssetID: asset.ID, PDFFileName: fileName, AutoPublish: input.AutoPublish, NotifySubscribers: input.NotifySubscribers, CompletionCommand: command}, actor(r))
+	value, err := h.service.PutVersion(r.Context(), r.PathValue("issueID"), expected, bulletins.PutVersionInput{
+		Series: string(edition.Series), Locale: input.Locale, Title: input.Title, Subtitle: input.Subtitle,
+		PDFAssetID: asset.ID, PDFFileName: fileName, AutoPublish: input.AutoPublish, NotifySubscribers: input.NotifySubscribers,
+		CompletionCommand: command, PreserveHistoricalReading: input.PreserveHistoricalReading, HistoryPDFSHA256: historySHA,
+	}, actor(r))
 	if err != nil {
 		handleError(w, err)
 		return
@@ -713,6 +749,10 @@ func (h *Handler) adminPublish(w http.ResponseWriter, r *http.Request) {
 		History *historySource `json:"historySource,omitempty"`
 	}
 	if !decode(w, r, &input) {
+		return
+	}
+	if input.History != nil && input.PreserveHistoricalReading {
+		handleError(w, bulletins.ErrInvalid)
 		return
 	}
 	if input.History != nil {

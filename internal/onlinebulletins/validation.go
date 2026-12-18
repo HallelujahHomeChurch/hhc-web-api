@@ -126,6 +126,7 @@ func ValidateDocument(d Document) ([]ReviewIssue, error) {
 	components := map[string]bool{}
 	counts := map[string]int{}
 	var issues []ReviewIssue
+	omitVerse := originalCoverWithoutVerse(d) != 0
 	blockCount := 0
 	checkBlocks := func(component string, list []Block) error {
 		if len(list) > 4096 {
@@ -214,7 +215,7 @@ func ValidateDocument(d Document) ([]ReviewIssue, error) {
 				return invalid("cover payload")
 			}
 			cover := c.Cover
-			if len(cover.Welcome) == 0 || len(cover.WeeklyVerses) == 0 {
+			if len(cover.Welcome) == 0 || cover.WeeklyVerses == nil || (len(cover.WeeklyVerses) == 0) != omitVerse {
 				return invalid("empty cover")
 			}
 			for _, list := range [][]Block{cover.Welcome, cover.WeeklyVerses} {
@@ -338,6 +339,9 @@ func ValidateDocument(d Document) ([]ReviewIssue, error) {
 			return invalid("fixed slot limit")
 		}
 		for _, slot := range page.FixedSlots {
+			if omitVerse && slot.Element == "verseLabel" {
+				return invalid("unexpected verse heading")
+			}
 			if slot.SourcePosition && !supportsSourceLines(m.RendererVersion) {
 				return invalid("source position requires a source-line renderer")
 			}

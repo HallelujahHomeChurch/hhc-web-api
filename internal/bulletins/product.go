@@ -93,6 +93,27 @@ func (s *Service) UpdatePublication(ctx context.Context, id string, expected int
 	return repo.UpdateBulletinPublication(ctx, id, expected, input, key, actor, s.now().UTC())
 }
 
+// CheckHistoricalPDFVersion is the preflight check before completing an asset
+// or publishing it. The repository rechecks the edition and approvals under lock.
+func (i Issue) CheckHistoricalPDFVersion(expected int64) error {
+	if i.Version != expected {
+		return ErrPrecondition
+	}
+	if i.IssueNumber == nil || *i.IssueNumber < 1 || *i.IssueNumber >= 1739 {
+		return ErrConflict
+	}
+	return nil
+}
+
+func (input PutVersionInput) validHistoricalPDF() bool {
+	if !input.PreserveHistoricalReading {
+		return input.HistoryPDFSHA256 == ""
+	}
+	return input.Series == "general" && input.Locale == "zh-Hans" && !input.AutoPublish && !input.NotifySubscribers &&
+		onlinebulletins.ValidSimplifiedRecoveryKey(input.CompletionCommand.Key) &&
+		len(input.HistoryPDFSHA256) == 64 && strings.Trim(input.HistoryPDFSHA256, "0123456789abcdef") == ""
+}
+
 // UploadCompletionCommand binds the public completion request to its durable
 // attachment. The legacy unkeyed completion path remains supported.
 type UploadCompletionCommand struct {

@@ -52,6 +52,9 @@ func (s *Service) UpdateIssue(ctx context.Context, id string, expected int64, in
 	return s.repository.UpdateIssue(ctx, id, expected, input, actor, s.now().UTC())
 }
 func (s *Service) PutVersion(ctx context.Context, id string, expected int64, input PutVersionInput, actor string) (Issue, error) {
+	if !input.validHistoricalPDF() {
+		return Issue{}, ErrInvalid
+	}
 	input.Series = strings.TrimSpace(input.Series)
 	input.Locale = strings.TrimSpace(input.Locale)
 	input.Title = strings.TrimSpace(input.Title)
