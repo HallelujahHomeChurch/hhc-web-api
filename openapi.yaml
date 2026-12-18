@@ -11739,6 +11739,7 @@ components:
       - description
       - scheduledAt
       properties:
+        expectedSourceRevision: {type: integer, minimum: 1}
         operationKey:
           type: string
           minLength: 1

@@ -64,6 +64,10 @@ func (r *RecordingRepository) CreateStudioSchedule(ctx context.Context, actor st
 	if !errors.Is(e, sql.ErrNoRows) {
 		return out, e
 	}
+	// Compare under the source row lock, after checking for an idempotent replay.
+	if in.ExpectedSourceRevision != nil && source.revision != *in.ExpectedSourceRevision {
+		return out, recordings.ErrPrecondition
+	}
 	cover := in.Cover
 	if cover == nil {
 		cover = &recordings.LiveCoverSelection{Mode: "auto"}

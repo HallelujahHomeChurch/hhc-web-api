@@ -79,6 +79,13 @@ func TestStudioScheduleDoesNotReserveInput(t *testing.T) {
 	var source string
 	repo.db.QueryRow(`SELECT id::text FROM hhc_web.member_recording_broadcast_source WHERE singleton`).Scan(&source)
 	in := recordings.StudioScheduleInput{OperationKey: "scheduled", SourceID: source, Title: "Future", Description: "", ScheduledAt: &now}
+	stale := int64(1)
+	in.ExpectedSourceRevision = &stale
+	if _, err := repo.CreateStudioSchedule(ctx, actor, in, now); !errors.Is(err, recordings.ErrPrecondition) {
+		t.Fatalf("stale source accepted: %v", err)
+	}
+	current := int64(2)
+	in.ExpectedSourceRevision = &current
 	scheduled, e := repo.CreateStudioSchedule(ctx, actor, in, now)
 	if e != nil {
 		t.Fatal(e)
