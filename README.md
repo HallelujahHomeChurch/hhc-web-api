@@ -1637,6 +1637,18 @@ The server pins the Traditional asset manifest matching the extractor.
 Apply migration 128 before enabling the gateway route. Roll back the route
 first and retain the additive receipt table and existing draft revisions.
 
+### Historical covers without a weekly verse
+
+A verified historical cover with no verse uses an explicit empty `weeklyVerses`
+array and omits the fixed verse heading. Missing fields, nulls, invented verses
+and empty arrays for unverified sources fail validation. The exception registry
+in `internal/onlinebulletins/history_cover.go` binds the issue ID and Traditional
+PDF checksum to the reviewed number for both languages. Verify the original
+cover and existing revisions before changing the registry. A replacement PDF
+requires its own review. Enable these imports only after readers understand
+the empty array. Each import still requires the normal preview, layout checks
+and independent review of both languages.
+
 ### Reviewed historical reading editions
 
 Use the admin POST route `/api/admin/bulletins/{issueId}/online/general/zh-Hant/history-releases`

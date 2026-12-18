@@ -133,3 +133,69 @@ func TestHistoryExtractorDraftPins(t *testing.T) {
 		})
 	}
 }
+
+func TestHistoricalCoverWithoutVerse(t *testing.T) {
+	const id = "11111111-1111-4111-8111-111111111111"
+	src := ob.HistoryExtractionSource{Number: 971, Date: "2012-01-01", AssetID: strings.Repeat("c", 32), SHA: strings.Repeat("a", 64)}
+	md := ob.CanonicalMetadata{Date: src.Date, IssueNumber: src.Number, Title: "Example"}
+	in := historyfixture.Input(src, 5)
+	cv := in.Components[0].Cover
+	verse := cv.WeeklyVerses[0].ID
+	cv.WeeklyVerses = []ob.Block{}
+	for i, l := range in.Provenance {
+		if l.BlockID == verse {
+			in.Provenance = append(in.Provenance[:i], in.Provenance[i+1:]...)
+			break
+		}
+	}
+	reject := func(issue string, input ob.HistoryDraftInput, meta ob.CanonicalMetadata) {
+		t.Helper()
+		if _, _, err := ob.BuildHistoryDraft(issue, input, meta); err == nil {
+			t.Fatal("accepted an unsupported verse omission")
+		}
+	}
+	reject(id, in, md)
+	regular := historyfixture.Input(src, 5)
+	original, _, err := ob.BuildHistoryDraft(id, regular, md)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ob.RegisterVerseOmissionForTest(t, id, src.SHA, src.Number)
+	reject(id, regular, md)
+	if _, err := ob.ValidateDocument(original); err == nil {
+		t.Fatal("accepted a verse absent from the source")
+	}
+	d, plan, err := ob.BuildHistoryDraft(id, in, md)
+	if err != nil || len(plan) != 64 {
+		t.Fatal("missing historical draft", err)
+	}
+	if verses := d.Components[0].Cover.WeeklyVerses; verses == nil || len(verses) != 0 {
+		t.Fatal("expected an explicit empty array")
+	}
+	for _, slot := range d.LayoutManifest.Pages[0].FixedSlots {
+		if slot.Element == "verseLabel" {
+			t.Fatal("unexpected verse heading")
+		}
+	}
+	submit := in
+	submit.DryRun = false
+	submit.PlanHash = plan
+	if _, next, err := ob.BuildHistoryDraft(id, submit, md); err != nil || next != plan {
+		t.Fatal("unstable preview", err)
+	}
+	d.LayoutManifest.Pages[0].FixedSlots[0].Element = "verseLabel"
+	if _, err := ob.ValidateDocument(d); err == nil {
+		t.Fatal("accepted a stale heading")
+	}
+	reject("22222222-2222-4222-8222-222222222222", in, md)
+	wrong := in
+	wrong.Source.SHA = strings.Repeat("b", 64)
+	reject(id, wrong, md)
+	wrong = in
+	other := md
+	other.IssueNumber++
+	wrong.Source.Number++
+	reject(id, wrong, other)
+	cv.WeeklyVerses = nil
+	reject(id, in, md)
+}

@@ -13830,8 +13830,9 @@ components:
           maxItems: 256
           items: { $ref: '#/components/schemas/ReaderItem' }
         weeklyVerses:
+          description: Required array. May be empty only for a verified historical source with no weekly verse on its original cover.
           type: array
-          minItems: 1
+          minItems: 0
           maxItems: 4096
           items: { $ref: '#/components/schemas/ReaderBlock' }
     ReaderBodySection:
@@ -15268,8 +15269,9 @@ components:
           maxItems: 256
           items: { $ref: '#/components/schemas/OnlineBulletinItem' }
         weeklyVerses:
+          description: Required array. May be empty only for a verified historical source with no weekly verse on its original cover.
           type: array
-          minItems: 1
+          minItems: 0
           maxItems: 4096
           items: { $ref: '#/components/schemas/OnlineBulletinBlock' }
     OnlineBulletinBodySection:

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -163,6 +164,14 @@ func prepareHistoryBlocks(d *Document, locations []HistoryOrigin, meta Canonical
 		origins[o.BlockID] = append(origins[o.BlockID], o)
 	}
 	recognitionFixedSlots(d, meta, GeometryPage{})
+	if number := originalCoverWithoutVerse(*d); number != 0 {
+		cover := d.Components[0].Cover
+		if number != meta.IssueNumber || cover == nil || cover.WeeklyVerses == nil || len(cover.WeeklyVerses) != 0 {
+			return ErrComponentEdit
+		}
+		first := &d.LayoutManifest.Pages[0]
+		first.FixedSlots = slices.DeleteFunc(first.FixedSlots, func(s FixedSlot) bool { return s.Element == "verseLabel" })
+	}
 	hymnY := 1.0
 	slots := 0
 	for i := range d.Components {
