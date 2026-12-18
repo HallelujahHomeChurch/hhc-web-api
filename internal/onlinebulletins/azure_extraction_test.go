@@ -534,7 +534,7 @@ func TestRecognitionPrimaryMustPinEvidenceModel(t *testing.T) {
 	if c.ConfigurePrimary(get) == nil {
 		t.Fatal("accepted unrelated model")
 	}
-	settings["CMS_OPENAI_RECOGNITION_MODEL"] = RecognitionModelName + "-" + RecognitionModelVersion
+	settings["CMS_OPENAI_RECOGNITION_MODEL"] = RecognitionModelName + "-" + AzureRecognitionModelVersion
 	if err := c.ConfigurePrimary(get); err != nil {
 		t.Fatal(err)
 	}
@@ -564,5 +564,14 @@ func TestResumeFirstReadStillNeedsOneIndependentPass(t *testing.T) {
 	saved.ErrorCode = "failed"
 	if _, _, err = client.resumeVerifiedPage(t.Context(), input, &saved, nil); err == nil || calls != 2 {
 		t.Fatal("unsafe resume")
+	}
+}
+
+func TestRecognitionRoutingEvidence(t *testing.T) {
+	if RecognitionModelVersion == "2026-10-26" || RecognitionProtocolSHA256() == FixedRecognitionProtocolSHA256() {
+		t.Fatal("alias must never reuse fixed checkpoints")
+	}
+	if !strings.Contains(RecognitionModelVersion, "terra-v2") || !strings.Contains(RecognitionModelVersion, "2026-10-26") {
+		t.Fatal("receipt needs both route and Azure version")
 	}
 }

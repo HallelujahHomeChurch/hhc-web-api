@@ -1428,11 +1428,14 @@ parallelization, retention, pool or deadline changes are introduced.
 queued general Traditional Chinese bulletins. The API and extractor must enable
 it together through the normal image release. CMS translation/summary generation
 uses `hhc-content-ai` (Azure gpt-6-luna, 2026-09-22); bulletin recognition and its
-independent source verification use the pinned `hhc-bulletin-ai` deployment
-(gpt-6.1-terra, 2026-10-26). The embedding deployment remains unchanged.
+independent source verification request the terra-v2 route. OpenAI uses
+`gpt-6.1-terra` (rolling), with the pinned Azure `hhc-bulletin-ai` deployment
+(2026-10-26) available on quota exhaustion. Receipts separate the routing
+policy from the model returned on each page. A policy change invalidates old
+checkpoints. Offline evaluation retains its fixed revision and protocol.
 
 The existing Event Job downloads the immutable PDF, removes excluded service
-rosters from both text and pixels, then sends each whole permitted page to Azure.
+rosters from both text and pixels, then sends each whole permitted page through the configured recognition route.
 LLM roles replace the old semantic parsers, learning and separate classification.
 Native text is copied from whole source IDs or exact Unicode scalar ranges using trusted Poppler character positions; outlined text is transcribed and checked
 against the original page. Every source image must be accounted for; retained

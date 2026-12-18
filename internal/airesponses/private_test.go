@@ -13,6 +13,13 @@ func TestPrivateRoutes(t *testing.T) {
 	var calls atomic.Int32
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
+		wantRoute := ""
+		if r.URL.Path == "/priv/v1/recognition/responses" {
+			wantRoute = "terra-v2"
+		}
+		if r.Header.Get("X-AI-Recognition-Route") != wantRoute {
+			t.Error("wrong recognition route", r.URL.Path)
+		}
 		if r.Method != "POST" || r.Header.Get("api-key") != "" || r.Header.Get("x-policy-id") != "" || uuid.Validate(r.Header.Get("X-Request-ID")) != nil {
 			t.Error("cross-provider headers")
 		}

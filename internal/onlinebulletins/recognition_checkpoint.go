@@ -1,6 +1,9 @@
 package onlinebulletins
 
-import "time"
+import (
+	"github.com/HallelujahHomeChurch/hhc-web-api/internal/airesponses"
+	"time"
+)
 
 // A checkpoint is private job-owned evidence, never an API-supplied draft/proof.
 type RecognitionCheckpoint struct {
@@ -21,7 +24,11 @@ const RecognitionJobTimeout = 10 * time.Minute
 
 const RecognitionDeployment = "hhc-bulletin-ai"
 const RecognitionModelName = "gpt-6.1-terra"
-const RecognitionModelVersion = "2026-10-26"
+const AzureRecognitionModelVersion = "2026-10-26"
+
+// ModelVersion identifies the routing policy for checkpoint compatibility.
+// Each page records the returned model separately in Usage.Model.
+const RecognitionModelVersion = airesponses.RecognitionRoute + "-openai-rolling-azure-" + AzureRecognitionModelVersion
 
 func RecognitionExtractorVersion() string {
 	return "azure-bulletin-v1-" + RecognitionProtocolSHA256()[:16]

@@ -97,7 +97,7 @@ func (r *Repository) confirmOnlineBulletinTx(ctx context.Context, tx *sql.Tx, is
 	if err = tx.QueryRowContext(ctx, `SELECT extractor_version FROM hhc_web.online_bulletin_revision WHERE document_id=$1 AND revision=$2`, result.DocumentID, result.Revision).Scan(&extractor); err != nil {
 		return result, err
 	}
-	if series == "general" && locale == "zh-Hant" && canonical.IssueNumber >= 1739 && extractor != onlinebulletins.RecognitionExtractorVersion() {
+	if series == "general" && locale == "zh-Hant" && canonical.IssueNumber >= 1739 && !strings.HasPrefix(extractor, "azure-bulletin-v1-") {
 		if err = enqueueConfirmedLearning(ctx, tx, result, now); err != nil {
 			return result, err
 		}
