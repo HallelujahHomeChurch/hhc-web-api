@@ -577,16 +577,21 @@ func (h *Handler) adminCompleteUpload(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "asset_owner_mismatch", "The uploaded asset does not belong to this bulletin.")
 		return
 	}
-	var historySHA string
-	if input.PreserveHistoricalReading {
+	var historySHA, attachmentSHA string
+	if input.PreserveHistoricalReading || (edition.Series == "general" && input.Locale == "zh-Hans") {
 		// Completion starts scanning. The publication workflow still requires a clean scan.
 		if asset.UploadStatus != "completed" || asset.ChecksumSHA256 != input.ChecksumSHA256 || asset.OriginalFileName != input.FileName ||
 			asset.DetectedMIMEType != "application/pdf" || asset.Visibility != "private" || asset.Purpose != "weekly_bulletin" ||
 			(asset.ScanStatus != "pending" && asset.ScanStatus != "clean") {
-			handleError(w, bulletins.ErrConflict)
-			return
+			if input.PreserveHistoricalReading {
+				handleError(w, bulletins.ErrConflict)
+				return
+			}
+		} else if input.PreserveHistoricalReading {
+			historySHA = asset.ChecksumSHA256
+		} else if input.SizeBytes <= maxBulletinPDFSize {
+			attachmentSHA = asset.ChecksumSHA256
 		}
-		historySHA = asset.ChecksumSHA256
 	}
 	if _, err = h.uploads.CreateServiceGrant(r.Context(), asset.ID, "bulletin-source:"+asset.ID); err != nil {
 		handleError(w, err)
@@ -599,7 +604,7 @@ func (h *Handler) adminCompleteUpload(w http.ResponseWriter, r *http.Request) {
 	value, err := h.service.PutVersion(r.Context(), r.PathValue("issueID"), expected, bulletins.PutVersionInput{
 		Series: string(edition.Series), Locale: input.Locale, Title: input.Title, Subtitle: input.Subtitle,
 		PDFAssetID: asset.ID, PDFFileName: fileName, AutoPublish: input.AutoPublish, NotifySubscribers: input.NotifySubscribers,
-		CompletionCommand: command, PreserveHistoricalReading: input.PreserveHistoricalReading, HistoryPDFSHA256: historySHA,
+		CompletionCommand: command, PreserveHistoricalReading: input.PreserveHistoricalReading, HistoryPDFSHA256: historySHA, VerifiedAttachmentSHA256: attachmentSHA,
 	}, actor(r))
 	if err != nil {
 		handleError(w, err)

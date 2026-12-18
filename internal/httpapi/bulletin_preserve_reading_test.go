@@ -47,7 +47,7 @@ func TestPreserveHistoricalReading(t *testing.T) {
 		{"modern", 409, 409}, {"no number", 409, 409}, {"zero", 409, 409}, {"stale", 412, 412},
 		{"no key", 400, 0}, {"wrong checksum", 409, 0}, {"bad checksum", 400, 0}, {"not completed", 409, 0},
 		{"mime", 409, 0}, {"visibility", 409, 0}, {"purpose", 409, 0}, {"infected", 409, 0}, {"owner", 403, 0},
-		{"internal digest", 400, 400}, {"legacy", 200, 0}, {"file name", 400, 0}, {"asset name", 409, 0},
+		{"internal digest", 400, 400}, {"legacy", 200, 0}, {"legacy mismatch", 200, 0}, {"forged attachment", 400, 0}, {"file name", 400, 0}, {"asset name", 409, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			number := 1738
@@ -104,6 +104,12 @@ func TestPreserveHistoricalReading(t *testing.T) {
 				asset.OwnerID = "other"
 			case "internal digest":
 				fields["historyPDFSHA256"] = sha
+			case "forged attachment":
+				delete(fields, "preserveHistoricalReading")
+				fields["verifiedAttachmentSHA256"] = sha
+			case "legacy mismatch":
+				asset.ChecksumSHA256 = strings.Repeat("b", 64)
+				fallthrough
 			case "legacy":
 				delete(fields, "preserveHistoricalReading")
 			}
@@ -152,7 +158,14 @@ func TestPreserveHistoricalReading(t *testing.T) {
 			}
 			legacy := sha256.Sum256([]byte(`{"Version":3,"AssetID":"asset-1","Input":{"series":"general","locale":"zh-Hans","title":"Weekly","subtitle":"","fileName":"1738-zh-Hans.pdf","mimeType":"application/pdf","sizeBytes":128,"checksumSha256":"` + sha + `"}}`))
 			command := repo.put.CompletionCommand
-			if tc.name == "legacy" {
+			if tc.name == "legacy" || tc.name == "legacy mismatch" {
+				want := sha
+				if tc.name == "legacy mismatch" {
+					want = ""
+				}
+				if repo.put.VerifiedAttachmentSHA256 != want {
+					t.Fatal("incorrect verified attachment checksum")
+				}
 				if command.InputHash != legacy || repo.put.HistoryPDFSHA256 != "" || repo.put.PreserveHistoricalReading {
 					t.Fatal("legacy digest changed")
 				}

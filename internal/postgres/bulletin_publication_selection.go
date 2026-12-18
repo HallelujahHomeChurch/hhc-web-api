@@ -52,6 +52,21 @@ func (r *Repository) StartPublishSelection(ctx context.Context, issue string, in
 		if err = rejectUnboundHansPDF(ctx, tx, issue); err != nil {
 			return bulletins.Workflow{}, err
 		}
+		privateImport, e := privateHansImport(ctx, tx, issue)
+		if e != nil {
+			return bulletins.Workflow{}, e
+		}
+		if privateImport {
+			if _, e = hansPDFRequest(ctx, actor); e != nil {
+				return bulletins.Workflow{}, e
+			}
+			if r.auditOutbox == nil || enabled || input.NotifySubscribers || input.OnlinePublication != "" || input.OnlineVersion != nil || input.VerifiedHistory != nil {
+				return bulletins.Workflow{}, bulletins.ErrConflict
+			}
+			if e = verifyPrivateImportPDF(ctx, tx, issue, expected-1, actor); e != nil {
+				return bulletins.Workflow{}, e
+			}
+		}
 	}
 	if enabled && input.OnlinePublication == "" {
 		return bulletins.Workflow{}, bulletins.ErrAutomaticPublicationActive
