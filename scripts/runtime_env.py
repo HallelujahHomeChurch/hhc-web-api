@@ -34,6 +34,10 @@ def parse(text):
                 raise ValueError('Invalid environment name')
             if name.startswith(('HHC_AI_', 'CMS_OPENAI_', 'STAFF_ASSISTANT_', 'AZURE_OPENAI_')) and name != 'AZURE_OPENAI_DEPLOYMENT':
                 raise ValueError('AI routes require the normal release process')
+            if name == 'AZURE_OPENAI_DEPLOYMENT':
+                deployment = entry.get('value') if isinstance(entry, dict) else None
+                if not isinstance(deployment, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,63}', deployment):
+                    raise ValueError('AI deployment metadata requires a literal model name')
             if name == 'RELEASE':
                 raise ValueError('RELEASE is reserved for immutable artifact identity')
             if name in ('BULLETIN_EXTRACTION_ENABLED', 'BULLETIN_AUTO_EXTRACTION_ENABLED', 'BULLETIN_LLM_EXTRACTION_ENABLED') and entry not in ({'value': 'true'}, {'value': 'false'}):
@@ -45,6 +49,8 @@ def parse(text):
             value = next(iter(entry.values()))
             if not isinstance(value, str) or '\0' in value:
                 raise ValueError('Invalid environment value')
+            if 'secretRef' in entry and value in ('azure-openai-api-key', 'ai-cms-token', 'ai-assistant-token', 'ai-pdf-token'):
+                raise ValueError('AI credentials may only be bound by the normal release')
             if 'secretRef' in entry and not re.fullmatch(r'[a-z0-9][a-z0-9-]*', value):
                 raise ValueError('Invalid secret reference')
     return data['resources']
@@ -173,6 +179,11 @@ def deploy():
     if not re.fullmatch(r'[0-9a-f]{40}', base):
         raise ValueError('Invalid configuration base')
     previous = parse(subprocess.check_output(['git', 'show', base + ':infra/runtime-env.json'], text=True))
+    # Model routing and the PDF job deadline must change in a normal release.
+    for name, values in desired.items():
+        for key in ('BULLETIN_LLM_EXTRACTION_ENABLED', 'AZURE_OPENAI_DEPLOYMENT'):
+            if previous[name].get(key) != values.get(key):
+                raise ValueError('AI activation changes require the normal release')
     if any(not set(previous[name]).issubset(values) for name, values in desired.items()):
         raise ValueError('Use explicit null to remove an environment variable')
     for resource, overrides in desired.items():
