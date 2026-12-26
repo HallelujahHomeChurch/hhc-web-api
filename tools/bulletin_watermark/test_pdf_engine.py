@@ -1,8 +1,10 @@
+from copy import copy
 import io
 import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -301,6 +303,11 @@ class PDFPreservationTests(unittest.TestCase):
         import numpy as np
         from PIL import Image
         from pypdf import PdfReader, PdfWriter
+        from pypdf.generic import ArrayObject, NameObject
+
+        def poppler_text(path):
+            return subprocess.check_output([self.executable.with_name('pdftotext'), '-enc', 'UTF-8', path, '-'], timeout=30)
+
         for name in ('matrix.pdf', 'tagged.pdf'):
             with self.subTest(name=name):
                 reader, _ = pdf_engine.read_pdf(self.fixtures/name)
@@ -323,16 +330,25 @@ class PDFPreservationTests(unittest.TestCase):
                         if '/SMask' in image: self.assertNotIn('/ASCII85Decode', str(image['/SMask'].get('/Filter')))
                 output = self.root/name
                 pdf_engine.write_pdf(writer, output)
+                original_text = poppler_text(self.fixtures/name)
+                self.assertIn(b'SYNTHETIC BULLETIN', original_text)
+                self.assertEqual(poppler_text(output), original_text)
                 reopened = PdfReader(output)
                 self.assertGreaterEqual(reopened.pdf_header, '%PDF-1.4')
                 self.assertEqual(len(reopened.pages), len(reader.pages))
                 for number, (before, after) in enumerate(zip(reader.pages, reopened.pages), 1):
-                    self.assertEqual(before.extract_text(), after.extract_text())
-                    from pypdf.generic import ArrayObject
                     original_contents = before.get('/Contents').get_object()
                     original_streams = list(original_contents) if isinstance(original_contents, ArrayObject) else [original_contents]
                     new_streams = after['/Contents'][1:-1]
                     self.assertEqual([x.get_object().get_data() for x in original_streams], [x.get_object().get_data() for x in new_streams])
+                    content_only = copy(after)
+                    content_only[NameObject('/Contents')] = ArrayObject(new_streams)
+                    text = before.extract_text()
+                    self.assertEqual(content_only.extract_text(), text)
+                    # pypdf 7 inserts a separator before the final graphical Do
+                    # when the preceding text is nonempty and lacks a newline.
+                    expected_text = text + '\n' if text and not text.endswith('\n') else text
+                    self.assertEqual(after.extract_text(), expected_text)
                     self.assertEqual(list(before.mediabox), list(after.mediabox))
                     self.assertEqual(list(before.cropbox), list(after.cropbox))
                     self.assertEqual(before.rotation, after.rotation)

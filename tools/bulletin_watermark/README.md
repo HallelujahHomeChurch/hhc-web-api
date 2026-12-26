@@ -261,7 +261,10 @@ versions, unavailable candidates or overflow fail the job; there is no truncatio
 or fallback to a different scope. Hash checks alone cannot establish set completeness
 for callers using the standalone CLI.
 
-Synthetic PDF tests use the pinned libraries and Poppler but need no model:
+Synthetic PDF tests require Poppler's `pdftotext` next to `pdftoppm` to compare
+the complete input and output text byte for byte. pypdf 7 inserts a text separator
+before the final graphical Do operator. The tests check that separator explicitly
+and require unchanged source text and content streams under the overlay.
 
 ```sh
 HHC_WATERMARK_PDF_TESTS=1 HHC_WATERMARK_PDFTOPPM=/private/bin/pdftoppm \
