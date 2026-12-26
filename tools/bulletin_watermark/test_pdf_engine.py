@@ -25,7 +25,7 @@ class PDFContractTests(unittest.TestCase):
     def test_platform_poppler_pins(self):
         self.assertEqual(pdf_engine.POPPLER_VERSIONS, {'macos-arm64': '26.05.0', 'linux-amd64': '25.03.0'})
         self.assertEqual(pdf_engine.POPPLER_VERSION, pdf_engine.POPPLER_VERSIONS.get(engine.runtime_target(), 'unsupported'))
-        self.assertEqual(pdf_engine.PYPDF_VERSION, '6.21.4')
+        self.assertEqual(pdf_engine.PYPDF_VERSION, '7.2.0')
         self.assertTrue(pdf_engine.PDF_ENGINE_VERSION.endswith('-pypdf6.14.2'))
 
     def test_valid_render(self):
