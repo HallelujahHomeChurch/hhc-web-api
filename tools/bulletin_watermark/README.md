@@ -22,7 +22,7 @@ The macOS wheel lock is `requirements.lock.txt`; the Linux CPU lock is
 | torch | 2.14.0 | 2.14.0+cpu |
 | torchvision | 0.29.0 | 0.29.0+cpu |
 | TrustMark | 0.9.2 | 0.9.2 |
-| pypdf | 6.21.4 | 6.21.4 |
+| pypdf | 7.2.0 | 7.2.0 |
 | ReportLab | 4.4.9 | 4.4.9 |
 | Poppler | 26.05.0 | 25.03.0 |
 
@@ -35,7 +35,7 @@ arbitrary pipeline label. Detection has a separate identity,
 `sift-ecc-white250-radius7-globalfit-corr090-gap015-v2`, returned only in private helper results;
 changing this detector does not change issued encoder pixels or PDF identities.
 
-The installed pypdf runtime is pinned to **6.21.4** and checked before each PDF
+The installed pypdf runtime is pinned to **7.2.0** and checked before each PDF
 job. The rendering compatibility identity retains its historical `pypdf6.14.2`
 suffix so new and historical receipts remain in the same candidate scope. That
 suffix is an opaque output-compatibility identifier, not the installed dependency
@@ -45,7 +45,7 @@ checks remain unchanged; old receipts are never relabeled.
 `testdata/pypdf-6.14.2-pages.json` freezes Linux source and marked page hashes for
 all eight pages of the synthetic `matrix.pdf` and `tagged.pdf` fixtures, using
 pypdf 6.14.2, Poppler 25.03.0 and the deterministic test encoder. The packaged PDF
-suite reconstructs both payloads with 6.21.4 and verifies the historical hashes.
+suite reconstructs both payloads with 7.2.0 and verifies the historical hashes.
 This establishes page-rendering compatibility for those fixtures, not identical
 PDF serialization for arbitrary documents. Change the rendering identity only
 when output compatibility changes; a dependency upgrade alone does not require it.
@@ -261,7 +261,10 @@ versions, unavailable candidates or overflow fail the job; there is no truncatio
 or fallback to a different scope. Hash checks alone cannot establish set completeness
 for callers using the standalone CLI.
 
-Synthetic PDF tests use the pinned libraries and Poppler but need no model:
+Synthetic PDF tests require Poppler's `pdftotext` next to `pdftoppm` to compare
+the complete input and output text byte for byte. pypdf 7 inserts a text separator
+before the final graphical Do operator. The tests check that separator explicitly
+and require unchanged source text and content streams under the overlay.
 
 ```sh
 HHC_WATERMARK_PDF_TESTS=1 HHC_WATERMARK_PDFTOPPM=/private/bin/pdftoppm \

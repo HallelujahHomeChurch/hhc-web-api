@@ -23,7 +23,7 @@ RASTER_WIDTH = 1080
 PAGE_LOCATOR_WIDTH = 480
 POPPLER_VERSIONS = {'macos-arm64': '26.05.0', 'linux-amd64': '25.03.0'}
 POPPLER_VERSION = POPPLER_VERSIONS.get(engine.runtime_target(), 'unsupported')
-PYPDF_VERSION = '6.21.4'
+PYPDF_VERSION = '7.2.0'
 # Receipt-compatible rendering identity; installed pypdf is checked separately.
 PDF_RENDERER_COMPATIBILITY_VERSION = '6.14.2'
 PDF_ENGINE_VERSION = engine.ENGINE_VERSION + '-pdf-rgba3-background-1080-poppler' + POPPLER_VERSION + '-rl4.4.9-pypdf' + PDF_RENDERER_COMPATIBILITY_VERSION
