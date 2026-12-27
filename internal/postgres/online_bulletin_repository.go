@@ -103,6 +103,23 @@ func (r *Repository) FailOnlineBulletinExtraction(ctx context.Context, job onlin
 	} else if err != nil {
 		return err
 	}
+	if code == onlinebulletins.RecognitionYield {
+		// A clean page boundary is not a failure. Keep the existing wake
+		// pending and refund only this successful segment's claim.
+		res, err := tx.ExecContext(ctx, `UPDATE hhc_web.online_bulletin_extraction_job
+			SET status='queued',attempts=attempts-1,available_at=$3::timestamptz+interval '10 seconds',
+			    lease_token=NULL,lease_until=NULL,updated_at=$3
+			WHERE id=$1 AND lease_token=$2 AND status='parsing' AND lease_until>$3
+			  AND NOT superseded AND extractor_version=$4 AND attempts>0`,
+			job.ID, job.LeaseToken, now, onlinebulletins.RecognitionExtractorVersion())
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil || n != 1 {
+			return onlinebulletins.ErrExtractionLease
+		}
+		return tx.Commit()
+	}
 	result, err := tx.ExecContext(ctx, `UPDATE hhc_web.online_bulletin_extraction_job
 		SET status=CASE WHEN extractor_version=$5 AND attempts<CASE WHEN auto_publish THEN LEAST($6,3) ELSE $6 END AND ($3='extraction_timeout' OR auto_publish AND $3 IN ('recognition_failed','extraction_failed','template_assets_unavailable')) THEN 'queued' ELSE 'failed' END,
 		last_error_code=$3,available_at=$4::timestamptz+CASE WHEN auto_publish THEN interval '1 minute' ELSE interval '10 seconds' END,lease_token=NULL,lease_until=NULL,updated_at=$4

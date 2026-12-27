@@ -309,9 +309,10 @@ func (r *Repository) QueueOnlineBulletinExtraction(ctx context.Context, issueID 
 	return result, tx.Commit()
 }
 
-// An upload delivery carries the already persisted intent. Only a new publisher
-// command may create an epoch. Both callers have verified the current private PDF.
-func (r *Repository) queueOnlineBulletinExtractionTx(ctx context.Context, tx *sql.Tx, issueID string, input onlinebulletins.QueueExtractionInput, actor string, now time.Time, fromUpload bool) (onlinebulletins.QueuedExtraction, error) {
+// Upload delivery and whole-issue recovery already recorded the intent.
+// Only the editor command needs to create it here. Retry is explicit in
+// both staff flows and is never set by an upload delivery.
+func (r *Repository) queueOnlineBulletinExtractionTx(ctx context.Context, tx *sql.Tx, issueID string, input onlinebulletins.QueueExtractionInput, actor string, now time.Time, intentRecorded bool) (onlinebulletins.QueuedExtraction, error) {
 	var result onlinebulletins.QueuedExtraction
 	var err error
 	var canonicalVersion int64
@@ -337,7 +338,7 @@ func (r *Repository) queueOnlineBulletinExtractionTx(ctx context.Context, tx *sq
 	if err = productAffected(tx.ExecContext(ctx, `UPDATE hhc_web.bulletin_version SET verified_pdf_asset_id=$2,pdf_sha256=$3 WHERE issue_id=$1 AND series='general' AND locale='zh-Hant' AND pdf_asset_id=$2 AND (verified_pdf_asset_id IS DISTINCT FROM $2 OR pdf_sha256=$3)`, issueID, input.SourceAssetID, input.SourceChecksum)); err != nil {
 		return result, err
 	}
-	if !fromUpload {
+	if !intentRecorded {
 		if err = r.setAutomaticBulletinIntent(ctx, tx, issueID, "general", "zh-Hant", input.AutoPublish, input.NotifySubscribers, actor, now); err != nil {
 			return result, err
 		}
@@ -358,6 +359,7 @@ func (r *Repository) queueOnlineBulletinExtractionTx(ctx context.Context, tx *sq
 		}
 	}
 	var snapshot, noResult, metadataChanged bool
+	var retrySource string
 	var completedRenderer string
 	var templateSnapshot, learningRules []byte
 	err = tx.QueryRowContext(ctx, `
@@ -375,25 +377,37 @@ func (r *Repository) queueOnlineBulletinExtractionTx(ctx context.Context, tx *sq
 		if err = tx.QueryRowContext(ctx, `SELECT v.online_intent_epoch>0 AND (e.publication_intent_id IS DISTINCT FROM v.online_intent_id OR e.publication_intent_epoch IS DISTINCT FROM v.online_intent_epoch) FROM hhc_web.bulletin_version v JOIN hhc_web.online_bulletin_extraction_job e ON e.id=$1 WHERE v.issue_id=e.issue_id AND v.series=e.series AND v.locale=e.content_locale`, result.Job.ID).Scan(&epochChanged); err != nil {
 			return result, err
 		}
-		if input.AutoPublish && epochChanged {
+		if input.Retry && result.Job.Status == "failed" && !snapshot && r.llmBulletinExtraction {
+			// Only an explicit fenced retry can spend again after an ambiguous
+			// response. A fresh job ID also gives that page fresh AI request IDs.
+			var blocked, changed bool
+			if err = tx.QueryRowContext(ctx, `SELECT
+				EXISTS(SELECT 1 FROM hhc_web.online_bulletin_recognition_checkpoint c
+				 WHERE c.job_id=$1 AND (c.phase='verification' OR COALESCE(c.checkpoint_json->>'errorCode','')<>'')
+				 AND NOT EXISTS(SELECT 1 FROM hhc_web.online_bulletin_recognition_checkpoint v
+				 WHERE v.job_id=c.job_id AND v.source_page=c.source_page AND v.phase='verified')),
+				EXISTS(SELECT 1 FROM hhc_web.online_bulletin_recognition_checkpoint
+				 WHERE job_id=$1 AND phase='verified' AND checkpoint_json->'canonical' IS DISTINCT FROM $2::jsonb)`,
+				result.Job.ID, mustJSON(canonical)).Scan(&blocked, &changed); err != nil {
+				return result, err
+			}
+			if blocked || changed || metadataChanged || input.AutoPublish && epochChanged {
+				if !changed && !metadataChanged {
+					retrySource = result.Job.ID
+				}
+				result.Job, input.Retry = onlinebulletins.AdminJob{}, false
+			}
+		} else if input.AutoPublish && epochChanged {
 			// A new authorization gets a new job identity. Never rewrite the original
 			// author's request/evidence or reuse its in-flight lease as fresh authority.
 			result.Job, input.Retry = onlinebulletins.AdminJob{}, false
 		} else if metadataChanged && (input.AutoPublish || result.Job.Status == "review_ready" && snapshot) {
 			// Recheck corrected metadata without modifying the old immutable evidence.
 			result.Job, input.Retry = onlinebulletins.AdminJob{}, false
-		} else if input.Retry && result.Job.Status == "failed" && r.llmBulletinExtraction {
-			var changed bool
-			if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM hhc_web.online_bulletin_recognition_checkpoint WHERE job_id=$1 AND phase='verified' AND checkpoint_json->'canonical' IS DISTINCT FROM $2::jsonb)`, result.Job.ID, mustJSON(canonical)).Scan(&changed); err != nil {
-				return result, err
-			}
-			if changed {
-				result.Job.ID, input.Retry = "", false
-			}
 		} else if input.AutoPublish && result.Job.Status == "review_ready" && snapshot {
 			// A fresh job reuses immutable source proof under the new request.
 			result.Job, input.Retry = onlinebulletins.AdminJob{}, false
-		} else if r.llmBulletinExtraction && r.bulletinSourcePaperRenderer != "" && !fromUpload && !input.AutoPublish &&
+		} else if r.llmBulletinExtraction && r.bulletinSourcePaperRenderer != "" && !intentRecorded && !input.AutoPublish &&
 			!input.NotifySubscribers && result.Job.Status == "review_ready" && snapshot && !noResult &&
 			(completedRenderer == "v11" || completedRenderer == "v12" && r.bulletinSourcePaperRenderer == "v13") {
 			// A manual request may generate the new layout for review. The old
@@ -475,6 +489,21 @@ func (r *Repository) queueOnlineBulletinExtractionTx(ctx context.Context, tx *sq
 	}
 	if err != nil {
 		return result, err
+	}
+	if retrySource != "" {
+		// Copy only a contiguous verified prefix. The runner still checks each
+		// input hash, continuation and semantic receipt before skipping inference.
+		if _, err = tx.ExecContext(ctx, `INSERT INTO hhc_web.online_bulletin_recognition_checkpoint
+			(id,job_id,source_page,phase,input_sha256,protocol_sha256,deployment,model_version,checkpoint_json,created_at)
+			SELECT gen_random_uuid(),$2,source_page,phase,input_sha256,protocol_sha256,deployment,model_version,checkpoint_json,created_at
+			FROM (SELECT c.*,row_number() OVER (ORDER BY source_page) AS ordinal
+			      FROM hhc_web.online_bulletin_recognition_checkpoint c
+			      WHERE job_id=$1 AND phase='verified' AND protocol_sha256=$3 AND deployment=$4 AND model_version=$5
+			      AND checkpoint_json ? 'result' AND COALESCE(checkpoint_json->>'errorCode','')='') prefix
+			WHERE source_page=ordinal`, retrySource, result.Job.ID, onlinebulletins.RecognitionProtocolSHA256(),
+			onlinebulletins.RecognitionDeployment, onlinebulletins.RecognitionModelVersion); err != nil {
+			return result, err
+		}
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE hhc_web.online_bulletin_extraction_job e SET publication_intent_id=v.online_intent_id,publication_intent_epoch=NULLIF(v.online_intent_epoch,0) FROM hhc_web.bulletin_version v WHERE e.id=$1 AND v.issue_id=e.issue_id AND v.series=e.series AND v.locale=e.content_locale`, result.Job.ID); err != nil {
 		return result, err

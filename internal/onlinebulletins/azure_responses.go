@@ -9,10 +9,12 @@ import (
 	"unicode/utf8"
 )
 
+const responseTimeout = 90 * time.Second
+
 // Shared bounded Responses transport; callers validate their own typed result.
 func (c *AzureExtractor) respond(parent context.Context, payload []byte, result any) (RecognitionUsage, error) {
 	var usage RecognitionUsage
-	ctx, cancel := context.WithTimeout(parent, 90*time.Second)
+	ctx, cancel := context.WithTimeout(parent, responseTimeout)
 	defer cancel()
 	started := time.Now()
 	response, err := c.client.Do(ctx, payload, 4<<20)
