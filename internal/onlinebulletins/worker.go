@@ -34,6 +34,9 @@ type ExtractionWorker struct {
 	BatchSize, MaxAttempts int
 }
 
+const RecognitionYield = "recognition_yield"
+
+var errRecognitionYield = errors.New(RecognitionYield)
 var errExtractorPanic = errors.New("extractor_panic")
 var errExtractorVersion = errors.New("extractor_update_required")
 
@@ -220,6 +223,8 @@ func (w ExtractionWorker) runJob(parent context.Context, job ExtractionJob) erro
 	if err != nil {
 		code := "extraction_failed"
 		switch {
+		case errors.Is(err, errRecognitionYield):
+			code = RecognitionYield
 		case errors.Is(err, errExtractorVersion):
 			code = "extractor_update_required"
 		case errors.Is(err, errExtractorPanic):
