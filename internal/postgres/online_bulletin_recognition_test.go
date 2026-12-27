@@ -251,3 +251,45 @@ func TestRecognitionRetryPreservesVerifiedPrefix(t *testing.T) {
 		})
 	}
 }
+
+func TestRecognitionPublicationResumeKeepsPrefixAndOriginalReceipt(t *testing.T) {
+	repo, job, _, _ := progressFixture(t)
+	repo.WithAudit(NewAuditOutbox(repo.db)).WithLLMBulletinExtraction(true).WithAutomaticBulletinExtraction(true).WithExplicitOnlinePublication(true)
+	ctx := bulletinAuditContext()
+	now := time.Now().UTC()
+	issue := job.Canonical.IssueID
+	input, result := progressPage(t, job, 1, nil)
+	persistProgressCheckpoint(t, repo, job, input, result)
+	failure := onlinebulletins.RecognitionCheckpoint{Page: 2, Phase: "recognition", ErrorCode: "recognition_failed", Canonical: job.Canonical.Metadata, InputSHA256: strings.Repeat("b", 64), ProtocolSHA256: onlinebulletins.RecognitionProtocolSHA256(), Deployment: onlinebulletins.RecognitionDeployment, ModelVersion: onlinebulletins.RecognitionModelVersion, Usage: onlinebulletins.RecognitionUsage{Requests: 1}}
+	if err := repo.SaveRecognitionCheckpoint(ctx, job, failure, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.FailOnlineBulletinExtraction(ctx, job, "recognition_failed", now, 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.db.Exec(`UPDATE hhc_web.bulletin_version SET auto_publish=true,auto_publish_request='original',verified_pdf_asset_id=pdf_asset_id WHERE issue_id=$1`, issue); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.db.Exec(`UPDATE hhc_web.online_bulletin_extraction_job SET requested_metadata=$2,auto_publish=true,authorizer_id=$3,authorizer_request_id='original' WHERE id=$1`, job.ID, mustJSON(job.Canonical.Metadata), postgresBulletinAuditActor); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		receipt, err := repo.UpdateBulletinPublication(ctx, issue, 1, bulletins.PublicationUpdateInput{}, "resume-page", postgresBulletinAuditActor, now)
+		if err != nil || receipt.Outcome.Status != "preparing" {
+			t.Fatal(receipt.Outcome, err)
+		}
+	}
+	resumed, err := repo.ClaimOnlineBulletinExtraction(ctx, now, onlinebulletins.RecognitionJobTimeout, 3)
+	if err != nil || resumed == nil || resumed.ID == job.ID {
+		t.Fatal("expected a fresh recovery job", err)
+	}
+	var ok bool
+	if err := repo.db.QueryRow(`SELECT old.superseded AND old.authorizer_request_id='original' AND j.auto_publish
+	 AND j.publication_intent_id=v.online_intent_id AND j.authorizer_request_id=v.auto_publish_request
+	 AND (SELECT count(*) FROM hhc_web.online_bulletin_recognition_checkpoint WHERE job_id=j.id)=1
+	 AND EXISTS(SELECT 1 FROM hhc_web.online_bulletin_recognition_checkpoint WHERE job_id=j.id AND source_page=1 AND phase='verified')
+	 FROM hhc_web.online_bulletin_extraction_job old,hhc_web.online_bulletin_extraction_job j,hhc_web.bulletin_version v
+	 WHERE old.id=$1 AND j.id=$2 AND v.issue_id=j.issue_id AND v.locale=j.content_locale AND v.series=j.series`, job.ID, resumed.ID).Scan(&ok); err != nil || !ok {
+		t.Fatal("publication authority or checkpoint lost", err)
+	}
+}

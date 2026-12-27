@@ -428,6 +428,29 @@ func (r *Repository) resumeBulletinPublication(ctx context.Context, tx *sql.Tx, 
 	if state.stage == "upload" {
 		return r.queueExistingBulletinSource(ctx, tx, issue, current, state.asset, actor, now)
 	}
+	if state.stage == "extraction" && state.extractionError == "recognition_failed" {
+		// Keep the failed request immutable. Reuse the editor retry path with
+		// the publisher's renewed intent, without creating a second epoch.
+		var checksum string
+		err := tx.QueryRowContext(ctx, `SELECT e.source_asset_checksum
+			FROM hhc_web.online_bulletin_extraction_job e JOIN hhc_web.bulletin_version v
+			  ON (e.issue_id,e.series,e.content_locale)=(v.issue_id,v.series,v.locale)
+			WHERE e.id=$1 AND e.issue_id=$2 AND e.source_asset_id=$3 AND e.status='failed'
+			  AND e.auto_publish AND NOT e.superseded AND e.snapshot_json IS NULL
+			  AND e.source_asset_id=v.pdf_asset_id AND e.source_asset_checksum=v.pdf_sha256
+			FOR UPDATE OF e`, state.extraction, issue, state.asset).Scan(&checksum)
+		if errors.Is(err, sql.ErrNoRows) {
+			return bulletins.ErrConflict
+		}
+		if err != nil {
+			return err
+		}
+		_, err = r.queueOnlineBulletinExtractionTx(ctx, tx, issue, onlinebulletins.QueueExtractionInput{
+			CanonicalVersion: current, OnlineVersion: state.onlineVersion, SourceAssetID: state.asset,
+			SourceChecksum: checksum, Retry: true, AutoPublish: true,
+		}, actor, now, true)
+		return err
+	}
 	if state.stage != "pdf" || state.extraction != "" {
 		if err := productAffected(tx.ExecContext(ctx, `UPDATE hhc_web.online_bulletin_extraction_job e SET authorizer_id=$2,authorizer_request_id=$3,publication_intent_id=v.online_intent_id,publication_intent_epoch=v.online_intent_epoch FROM hhc_web.bulletin_version v WHERE e.id=$1 AND NOT e.superseded AND e.auto_publish AND (e.issue_id,e.series,e.content_locale)=(v.issue_id,v.series,v.locale) AND v.pdf_asset_id=e.source_asset_id AND v.pdf_sha256=e.source_asset_checksum`, state.extraction, actor, request)); err != nil {
 			return err

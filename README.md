@@ -1460,7 +1460,8 @@ wake without using a failure attempt. A segment with no new verified pages
 still obeys the timeout and attempt limits.
 
 For a failed current-issue recognition with an unresolved page, the existing
-version-checked Admin retry creates a new job and request IDs. The original
+version-checked editor retry and whole-issue publisher recovery both use the
+same queue logic for a new job and request IDs. The original
 failed attempt stays recorded. Only the contiguous verified prefix for the
 same source, metadata and recognition protocol is eligible for reuse. The
 worker revalidates each page against its input and continuation before skipping
