@@ -3,6 +3,7 @@ package onlinebulletins
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -33,6 +34,19 @@ func (s *recognitionMemoryStore) SaveRecognitionCheckpoint(ctx context.Context, 
 		s.pages[value.Page] = value
 	}
 	return nil
+}
+
+// Simulate reaching the processing cutoff just after the first verified page.
+type segmentDeadline struct {
+	context.Context
+	store *recognitionMemoryStore
+}
+
+func (c segmentDeadline) Deadline() (time.Time, bool) {
+	if len(c.store.pages) != 0 {
+		return time.Now().Add(2 * time.Second), true
+	}
+	return c.Context.Deadline()
 }
 
 func TestRecognitionRunnerResumesWithoutRepeatingPaidPages(t *testing.T) {
@@ -75,6 +89,13 @@ func TestRecognitionRunnerResumesWithoutRepeatingPaidPages(t *testing.T) {
 	runner := RecognitionRunner{Client: client, Store: store, Assets: validDocument(4).LayoutManifest.Assets}
 	snapshot := ConversionTemplateSettings()
 	job := ExtractionJob{LeaseUntil: time.Now().Add(RecognitionJobTimeout), Canonical: candidateIssue(), SourceAssetChecksum: source.SourceSHA256, TemplateSnapshot: &snapshot, ExtractorVersion: RecognitionExtractorVersion()}
+	short := segmentDeadline{context.Background(), store}
+	if _, _, err := runner.Run(short, job, source, pages, nil); !errors.Is(err, errRecognitionYield) || calls != 2 || len(store.pages) != 1 {
+		t.Fatal("expected a clean yield before page two", calls, len(store.pages), err)
+	}
+	if _, _, err := runner.Run(short, job, source, pages, nil); !errors.Is(err, context.DeadlineExceeded) || calls != 2 {
+		t.Fatal("no progress must not earn unlimited segments", calls, err)
+	}
 	for range 2 {
 		candidate, issues, err := runner.Run(context.Background(), job, source, pages, nil)
 		if err != nil || candidate.Document == nil || !ValidRecognitionEvidence(candidate.Recognition, *candidate.Document) || len(issues) != 0 {

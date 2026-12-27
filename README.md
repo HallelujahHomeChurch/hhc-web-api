@@ -1453,8 +1453,22 @@ and a rolling previous-page hash bind cross-page continuations and checkpoints.
 
 A ten-minute extraction lease, 720-second replica limit and 780-second queue
 visibility permit bounded execution without a resident converter. Verified pages
-resume from private job checkpoints after a timeout; legacy extraction, layout
-and Simplified conversion retain their existing deadlines. Completed checkpoints
+resume from private job checkpoints. Before starting an unverified page the
+worker reserves room for up to four 90-second calls plus ten seconds of overhead.
+If time is short after new progress, it releases the lease and defers the same
+wake without using a failure attempt. A segment with no new verified pages
+still obeys the timeout and attempt limits.
+
+For a failed current-issue recognition with an unresolved page, the existing
+version-checked editor retry and whole-issue publisher recovery both use the
+same queue logic for a new job and request IDs. The original
+failed attempt stays recorded. Only the contiguous verified prefix for the
+same source, metadata and recognition protocol is eligible for reuse. The
+worker revalidates each page against its input and continuation before skipping
+inference. A retry may incur another charge for an indeterminate call. No
+automatic retry discards uncertain evidence. Historical staging, legacy
+extraction, layout and Simplified conversion keep their existing retry rules.
+Completed checkpoints
 remove proposal text while retaining request/token usage; failed/superseded
 checkpoints expire after seven days when the next Event Job runs.
 

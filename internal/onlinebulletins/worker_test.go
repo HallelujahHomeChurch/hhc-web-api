@@ -203,3 +203,14 @@ func TestFullRecognitionSkipsLegacyLearningClassificationAndDuplicateLayout(t *t
 		t.Fatal("recognition did not queue one normal layout gate", issues, err)
 	}
 }
+
+func TestRecognitionYieldRequeuesWithoutCompletingPartialDocument(t *testing.T) {
+	store := &extractionStoreStub{}
+	worker := ExtractionWorker{Store: store, MaxAttempts: 3, Recognize: func(context.Context, ExtractionJob) (DocumentCandidate, []ReviewIssue, error) {
+		return DocumentCandidate{}, nil, errRecognitionYield
+	}}
+	job := ExtractionJob{LeaseUntil: time.Now().Add(RecognitionJobTimeout), ExtractorVersion: RecognitionExtractorVersion(), TemplateVersion: "v1"}
+	if err := worker.runJob(t.Context(), job); err != nil || len(store.saved) != 0 || len(store.failed) != 1 || store.failed[0] != RecognitionYield {
+		t.Fatal(err, store.failed, len(store.saved))
+	}
+}

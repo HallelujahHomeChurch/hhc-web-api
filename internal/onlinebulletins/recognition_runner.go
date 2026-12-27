@@ -44,6 +44,7 @@ func (r RecognitionRunner) Run(ctx context.Context, job ExtractionJob, source Ge
 	}
 	receipt := &RecognitionEvidence{ProtocolSHA256: RecognitionProtocolSHA256(), Deployment: r.Client.deployment, ModelVersion: RecognitionModelVersion, SourceSHA256: source.SourceSHA256}
 	var continuation *RecognitionContinuation
+	advanced := false
 	for index, input := range inputs {
 		input.Continuation = continuation
 		if err := ctx.Err(); err != nil {
@@ -77,6 +78,14 @@ func (r RecognitionRunner) Run(ctx context.Context, job ExtractionJob, source Ge
 				return DocumentCandidate{}, nil, ErrRecognition
 			}
 		} else {
+			// Budget both reads, a repair and independent confirmation before
+			// sending anything. Only newly verified work earns a free continuation.
+			if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < 4*responseTimeout+10*time.Second {
+				if advanced {
+					return DocumentCandidate{}, nil, errRecognitionYield
+				}
+				return DocumentCandidate{}, nil, context.DeadlineExceeded
+			}
 			result, total, err = r.Client.resumeVerifiedPage(airesponses.WithReviewJob(ctx, "recognition/"+job.ID+"/"+strconv.Itoa(input.Page)), input, saved, func(phase string, result RecognitionResult, usage, aggregate RecognitionUsage, code string) error {
 				checkpoint := key
 				checkpoint.Phase, checkpoint.Result, checkpoint.Usage, checkpoint.TotalUsage, checkpoint.ErrorCode = phase, result, usage, aggregate, code
@@ -92,6 +101,7 @@ func (r RecognitionRunner) Run(ctx context.Context, job ExtractionJob, source Ge
 			if err != nil {
 				return DocumentCandidate{}, nil, err
 			}
+			advanced = true
 		}
 		continuation, err = NextRecognitionContinuation(input, result)
 		if err != nil {
