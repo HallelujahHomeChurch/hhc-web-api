@@ -50,7 +50,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.sha }}
-          EXTRACTOR_FORCE_FULL: ${{ vars.EXTRACTOR_FORCE_FULL }}
+          EXTRACTOR_FORCE_FULL: "true"
         run: python3 scripts/extractor_selection.py route-ci "$EVENT_NAME" "$BASE_SHA" "$HEAD_SHA" >> "$GITHUB_OUTPUT"
 
   verify_policy:
@@ -97,6 +97,8 @@ jobs:
         run: |
           ./scripts/test-ci-concurrency.sh
           python3 scripts/test-ci-renderer-reuse.py
+          python3 scripts/test-release-ci.py
+          python3 scripts/test-seal-extractor-attempt.py
           ./scripts/test-ci-extractor.sh
           python3 scripts/test-ci-extractor-artifact.py
           python3 -m unittest discover -s scripts -p test_extractor_selection.py
@@ -188,6 +190,7 @@ jobs:
       run_id: ${{ steps.image.outputs.run_id }}
       image_id: ${{ steps.image.outputs.image_id }}
       archive_sha256: ${{ steps.image.outputs.archive_sha256 }}
+      renderer_image: ${{ steps.renderer.outputs.image }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -276,6 +279,11 @@ jobs:
             APT_CACHE_DATE=${{ steps.build_date.outputs.date }}
           cache-from: type=gha,scope=hhc-extractor-ci-${{ github.event.pull_request.number || github.ref_name }}-${{ steps.build_date.outputs.date }}
           cache-to: type=gha,mode=max,scope=hhc-extractor-ci-${{ github.event.pull_request.number || github.ref_name }}-${{ steps.build_date.outputs.date }}
+      - name: Scan immutable extractor image
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+            ghcr.io/aquasecurity/trivy@sha256:62b1e65e8869bc4b4c6aa4fa2b21595256c7c2f6018a9d9ad61caf87187c1969 \
+            image --db-repository ghcr.io/aquasecurity/trivy-db:2 --db-repository public.ecr.aws/aquasecurity/trivy-db:2 --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 bulletin-extractor:verify
       - name: Export extractor image for verification
         id: image
         shell: bash
@@ -300,7 +308,7 @@ jobs:
           path: ${{ runner.temp }}/extractor-image.tar.gz
           if-no-files-found: error
           compression-level: 0
-          retention-days: 1
+          retention-days: 7
 
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
         with:
@@ -312,7 +320,8 @@ jobs:
           EXTRACTOR_IMAGE_REF: bulletin-extractor:verify
           CI_RENDERER_IMAGE: ${{ steps.renderer.outputs.image }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          EXTRACTOR_FORCE_FULL: ${{ vars.EXTRACTOR_FORCE_FULL }}
+          EXTRACTOR_FORCE_FULL: "true"
+          CI_PROMOTION: "true"
           GH_TOKEN: ${{ github.token }}
         run: |
           ./scripts/prepare_extractor_tests.sh
@@ -476,16 +485,22 @@ jobs:
             -m unittest discover -s tools/bulletin_watermark -p 'test_*.py'
       - name: Scan image
         run: |
-          trivy_cache="$RUNNER_TEMP/trivy-cache"
-          mkdir -p "$trivy_cache"
           for image in hhc-web-api:verify hhc-web-watermark:verify; do
-            docker run --rm \
-              -v /var/run/docker.sock:/var/run/docker.sock \
-              -v "$PWD/.vex:/vex:ro" \
-              -v "$trivy_cache:/root/.cache/trivy" \
-              ghcr.io/aquasecurity/trivy@sha256:62b1e65e8869bc4b4c6aa4fa2b21595256c7c2f6018a9d9ad61caf87187c1969 \
-              image --db-repository ghcr.io/aquasecurity/trivy-db:2 --db-repository public.ecr.aws/aquasecurity/trivy-db:2 --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --vex /vex/lightning-2.6.6.openvex.json --show-suppressed "$image"
+            sh scripts/scan-image.sh "$image"
           done
+          docker run --rm -v "$RUNNER_TEMP/trivy-cache:/root/.cache/trivy" \
+            ghcr.io/aquasecurity/trivy@sha256:62b1e65e8869bc4b4c6aa4fa2b21595256c7c2f6018a9d9ad61caf87187c1969 \
+            version --format json | jq -r '"- Vulnerability DB updated: " + .VulnerabilityDB.UpdatedAt' >> "$GITHUB_STEP_SUMMARY"
+      - name: Seal verified API and watermark images
+        run: python3 scripts/ci-image-bundle.py pack "$RUNNER_TEMP/ci-images" "$GITHUB_SHA"
+      - name: Store verified runtime images
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ci-images-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ci-images
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
 
   verify:
     if: ${{ always() && needs.changes.outputs.config_only != 'true' }}
@@ -542,3 +557,26 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/extractor_selection.py verify release artifacts/extractor-selection/release-check.json extractor-results-release
+      - name: Require authenticated renderer for a promotable candidate
+        if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.config_only != 'true' && (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
+        env:
+          RENDERER_IMAGE: ${{ needs.prepare_extractor.outputs.renderer_image }}
+        run: test -n "$RENDERER_IMAGE"
+      - name: Seal full release-mode extractor proof
+        if: needs.prepare_extractor.outputs.release_check == 'true' && needs.prepare_extractor.outputs.renderer_image != ''
+        env:
+          RENDERER_IMAGE: ${{ needs.prepare_extractor.outputs.renderer_image }}
+          ARCHIVE_SHA256: ${{ needs.prepare_extractor.outputs.archive_sha256 }}
+        run: |
+          mkdir -p promoted-extractor/receipts
+          cp artifacts/extractor-selection/release-check.json promoted-extractor/release.json
+          find extractor-results-release -name '*.json' -exec cp '{}' promoted-extractor/receipts/ \;
+          jq -n --arg renderer "$RENDERER_IMAGE" --arg archive "$ARCHIVE_SHA256" '{renderer: $renderer, archive: $archive}' > promoted-extractor/publication.json
+      - name: Store immutable extractor proof
+        if: needs.prepare_extractor.outputs.release_check == 'true' && needs.prepare_extractor.outputs.renderer_image != ''
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: extractor-promotion-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: promoted-extractor
+          if-no-files-found: error
+          retention-days: 7

@@ -10,7 +10,7 @@ workflows = {name: dict(re.findall(r'^  (\w+):\n(.*?)(?=^  \w+:\n|\Z)',
              Path(f'.github/workflows/{name}.yml').read_text(), re.M | re.S))
              for name in ['ci', 'release']}
 expected_prefixes = {}
-for workflow, go_job in [('ci', 'verify_go'), ('release', 'verify')]:
+for workflow, go_job in [('ci', 'verify_go')]:
     for job, role in [(go_job, 'race-core')]:
         body = workflows[workflow][job]
         steps = re.split(r'(?=^      - )', body, flags=re.M)
@@ -47,7 +47,7 @@ for workflow, go_job in [('ci', 'verify_go'), ('release', 'verify')]:
         if role in expected_prefixes:
             assert prefix == expected_prefixes[role], 'CI and release cache toolchain/roles must align'
         expected_prefixes[role] = prefix
-for workflow in ['ci', 'release']:
+for workflow in ['ci']:
     consumer = workflows[workflow]['verify_extractor']
     assert 'cache: false' in consumer
     assert 'Cache Go modules' not in consumer and 'Cache incremental Go builds' not in consumer
@@ -109,9 +109,6 @@ assert 'id-token: write' not in native and 'docker login' not in native
 release = Path('.github/workflows/release.yml').read_text()
 assert 'hhc-renderer-ci-' not in release and 'hhc-extractor-ci-' not in release, 'production cannot import PR native image caches'
 assert 'hhc-web-api-lean-ci-' not in release, 'production cannot import the PR API cache'
-assert 'api_cache_ref="${ACR_LOGIN_SERVER}/${IMAGE_REPOSITORY}:buildcache-api"' in release
-api_release = release.split('docker buildx build --platform linux/amd64 --target api', 1)[1].split('--file Dockerfile --push .', 1)[0]
-assert '--cache-from "type=registry,ref=${api_cache_ref}"' in api_release
-assert '--cache-to "type=registry,ref=${api_cache_ref},mode=max"' in api_release
+assert 'docker buildx build' not in release and 'azure acr build' not in release
 print('Source-aware Go and isolated CI image cache policy verified')
 PY
