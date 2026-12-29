@@ -129,22 +129,24 @@ def validate(plan, mode, head):
     return plan
 
 
-def load(path, mode):
+def load(path, mode, head=None):
     data = Path(path).read_bytes()
     assert len(data) < 1024 * 1024
-    return validate(json.loads(data), mode, os.environ['GITHUB_SHA'])
+    return validate(json.loads(data), mode, head or os.environ['GITHUB_SHA'])
 
 
-def aggregate(plan, receipts):
+def aggregate(plan, receipts, run=None, attempt=None):
+    run = run or os.environ['GITHUB_RUN_ID']
+    attempt = attempt or os.environ['GITHUB_RUN_ATTEMPT']
     assert len(receipts) == len(plan['groups'])
     assert sorted(r['group'] for r in receipts) == list(range(len(plan['groups'])))
     prior_jobs = {}
     run_head = None
     for r in receipts:
         assert set(r) == {'head', 'run', 'attempt', 'mode', 'plan', 'image', 'group', 'entries'}
-        assert (r['head'], r['run'], r['mode'], r['plan']) == (plan['head'], os.environ['GITHUB_RUN_ID'], plan['mode'], plan['digest'])
-        assert re.fullmatch(r'[1-9][0-9]*', r['attempt']) and int(r['attempt']) <= int(os.environ['GITHUB_RUN_ATTEMPT'])
-        if r['attempt'] != os.environ['GITHUB_RUN_ATTEMPT']:
+        assert (r['head'], r['run'], r['mode'], r['plan']) == (plan['head'], run, plan['mode'], plan['digest'])
+        assert re.fullmatch(r'[1-9][0-9]*', r['attempt']) and int(r['attempt']) <= int(attempt)
+        if r['attempt'] != attempt:
             from extractor_evidence import api, REPO
             # Actions jobs identify the PR head; the executed plan identifies its merge commit.
             if run_head is None:
@@ -170,7 +172,8 @@ def prepare(mode):
         diff = changes(base, head)
     except (ValueError, AssertionError, subprocess.SubprocessError):
         diff = None
-    check_release = diff is None or any(p.startswith(('scripts/', '.github/', 'cmd/extractor/')) for _, p, _ in diff)
+    promotion = mode == 'ci' and os.environ.get('CI_PROMOTION') == 'true'
+    check_release = promotion or diff is None or any(p.startswith(('scripts/', '.github/', 'cmd/extractor/')) for _, p, _ in diff)
     producer = producer_evidence()
     if producer:
         if mode == 'ci':
@@ -206,14 +209,15 @@ def prepare(mode):
     from image_config_digest import image_config_digest
     image_id = image_config_digest(image)
     binaries = json.loads((target / 'binaries.json').read_text())
-    plan = make_plan(head, base, mode, diff, runtime, verification, producer, checkpoint, os.environ.get('EXTRACTOR_FORCE_FULL') == 'true', image_id, binaries)
+    plan = make_plan(head, base, mode, diff, runtime, verification, producer, checkpoint, promotion or os.environ.get('EXTRACTOR_FORCE_FULL') == 'true', image_id, binaries)
     (target / f'{mode}.json').write_text(json.dumps(plan))
     if checkpoint:
         (target / 'baseline.json').write_text(json.dumps(checkpoint))
     if mode == 'ci':
         synthetic = {'full': {v: {'runtime': runtime, 'verification': verification[v]} for v in VERSIONS}}
         check_diff = [('M', 'internal/onlinebulletins/template_v10_test.go' if plan['groups'] == GROUPS else 'docs/unchanged.md', True)]
-        check = make_plan(head, head, 'release', check_diff, runtime, verification, {'synthetic': True}, synthetic, image=image_id, binaries=binaries)
+        check = (make_plan(head, base, 'release', diff, runtime, verification, producer, force=True, image=image_id, binaries=binaries)
+                 if promotion else make_plan(head, head, 'release', check_diff, runtime, verification, {'synthetic': True}, synthetic, image=image_id, binaries=binaries))
         (target / 'release-check.json').write_text(json.dumps(check))
     with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
         out.write('release_check=' + str(mode == 'ci' and check_release).lower() + '\n')

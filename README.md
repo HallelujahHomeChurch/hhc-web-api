@@ -260,8 +260,7 @@ database from core/contracts. `scripts/test-go-lanes.py` requires distinct loopb
 test DSNs (`HHW_TEST_DATABASE_URL` for core/contracts and
 `HHW_TEST_STORAGE_DATABASE_URL` for storage, retaining the guarded `hhc_web_test`
 database name), discovers every package, rejects incomplete results, and stops both
-process groups on failure or cancellation. Its regression tests run in CI and
-release. Bootstrap, converter tests and vet still run once.
+process groups on failure or cancellation. Its regression tests, bootstrap, converter tests and vet run in CI.
 
 Extractor consumers execute authenticated prebuilt test binaries with `go tool
 test2json`; they retain the pinned Go toolchain but no unused module/build caches.
@@ -271,18 +270,19 @@ the Python/JavaScript tests executed inside image builds. Test-only Go and READM
 pushes do not deploy a new runtime; manual production releases remain available.
 
 PR CI builds the pinned renderer and extractor image once, then sends that exact
-image to four independently isolated PostgreSQL/native-verification shards. The
-one-day CI artifact is selected by its producer's immutable artifact ID and checked
-against the checkout/run, archive SHA256 and loaded image ID. Failed-consumer reruns
-reuse the original producer output; after artifact expiry, rerun all jobs to rebuild.
-These artifacts are never promoted to production.
+image to four independently isolated PostgreSQL/native-verification shards.
+Application candidates verify the complete release-mode extractor version matrix
+and the API/watermark runtime checks and scans before merging. Each shard executes
+identical full cases only once across the two verification plans, whose matching
+runtime, image config and test binary hashes bind their independent receipts.
 
-When CI also rehearses release selection, each shard executes the union of both
-plans in one process. Only identical `(test tier, renderer version)` cases are
-deduplicated; full and smoke tests both run when requested. Head, image, runtime,
-verification and binary hashes must match, and neither receipt is written unless
-the complete union passes. Both existing exact-coverage aggregates remain. Actual
-release runs still execute their own selected tests; no PR result is promoted.
+CI exports the verified API, watermark and extractor images and the complete
+extractor release-mode receipts. Production admission requires a successful CI
+run for the exact merged tree and immutable artifact identities. Production
+publishes those images and validates the registry config digests, then retains the
+existing deployment, migration, private prerequisites and public acceptance gates.
+Seven-day image and proof artifacts require fresh exact main CI when expired or
+missing; exact source renderer fallback does not qualify for promotion.
 
 CI targets ten minutes from run creation to final check, with fifteen minutes as
 the review threshold. Application/build jobs have a fifteen-minute execution
@@ -1386,9 +1386,9 @@ Markdown-only PRs do not start CI or PR cache-cleanup workflows.
 
 CI authenticates the fixed renderer pin with the existing producer release proof
 before using its registry digest. Missing, expired or mismatched evidence keeps
-the exact source checkout/build fallback. PR artifacts and caches do not become
-production release artifacts. Renderer/extractor native security refresh dates,
-scans, full-verification fallback and evidence retention are unchanged.
+the exact source checkout/build fallback for verification. Production admission
+requires authenticated renderer digest evidence for the pinned image and the full
+extractor matrix. Native security refresh dates and all scans apply in CI.
 
 The API build compiles its four required executables; the watermark worker has
 its own build stage and explicit Go package inputs. API command changes no longer
@@ -1396,7 +1396,7 @@ invalidate the worker compilation. New worker dependencies must be added to its
 COPY inputs; the actual worker build fails if any are missing. This is local
 implementation evidence, not a measured Actions saving. Checkpoint sealing is independent of OpenAPI publication; a publication failure
 still fails the release while preserving accepted, source-bound extractor proof.
-Cross-run production artifact promotion remains disabled.
+Checkpoint provenance records the admitted CI commit, run, attempt and config digest alongside the accepted merged release.
 Publication cleanup persists user provenance in new retirement, unpublish and
 compensation payloads. Legacy compensation recovers the original actor only from
 the referenced durable publication event with matching aggregate/version/type;

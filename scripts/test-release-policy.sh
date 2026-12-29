@@ -50,39 +50,25 @@ configuration_job="$(release_job configuration)"
 api_job="$(release_job prepare_api)"
 extractor_job="$(release_job prepare_extractor)"
 deploy_job="$(release_job deploy)"
-load_job="$(release_job verify_extractor)"
-scan_job="$(release_job scan_extractor)"
-test -n "$scan_job" || { echo 'missing immutable extractor scan gate' >&2; exit 1; }
-printf '%s\n' "$scan_job" | grep -Fq 'needs: prepare_extractor'
-printf '%s\n' "$scan_job" | grep -Fq 'ghcr.io/aquasecurity/trivy@sha256:62b1e65e8869bc4b4c6aa4fa2b21595256c7c2f6018a9d9ad61caf87187c1969'
-printf '%s\n' "$scan_job" | grep -Fq 'docker pull "$EXTRACTOR_IMAGE_REF"'
-printf '%s\n' "$scan_job" | grep -Fq 'image --db-repository ghcr.io/aquasecurity/trivy-db:2 --db-repository public.ecr.aws/aquasecurity/trivy-db:2 --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 "$EXTRACTOR_IMAGE_REF"'
-! printf '%s\n' "$scan_job" | grep -Fq 'continue-on-error:'
-printf '%s\n' "$extractor_job" | grep -Fq -- 'docker buildx build --platform linux/amd64 --push --provenance=false -f Dockerfile.extractor'
-! printf '%s\n' "$extractor_job" | grep -Eq -- '--load|docker run|docker push'
-printf '%s\n' "$load_job" | grep -Fq 'needs: prepare_extractor'
-printf '%s\n' "$load_job" | grep -Fq 'fail-fast: false'
-printf '%s\n' "$load_job" | grep -Fq 'matrix: ${{ fromJSON(needs.prepare_extractor.outputs.matrix) }}'
-printf '%s\n' "$load_job" | grep -Fq 'scripts/run_extractor_selection.py release'
-printf '%s\n' "$extractor_job" | grep -Fq './scripts/prepare_extractor_tests.sh'
-printf '%s\n' "$load_job" | grep -Fq 'docker pull "$EXTRACTOR_IMAGE_REF"'
-printf '%s\n' "$load_job" | grep -Fq '[[ "$EXTRACTOR_BUILD_COMMIT" == "$GITHUB_SHA" ]] || exit 1'
-! printf '%s\n' "$load_job" | grep -Fq 'continue-on-error:'
-
+ci=.github/workflows/ci.yml
+grep -Fq 'name: Scan immutable extractor image' "$ci"
+grep -Fq 'image --db-repository ghcr.io/aquasecurity/trivy-db:2 --db-repository public.ecr.aws/aquasecurity/trivy-db:2 --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 bulletin-extractor:verify' "$ci"
+grep -Fq 'scripts/run_extractor_selection.py ci' "$ci"
+grep -Fq './scripts/prepare_extractor_tests.sh' "$ci"
+grep -Fq 'scripts/extractor_selection.py verify release' "$ci"
 test -n "$configuration_job" && test -n "$api_job" && test -n "$extractor_job"
 ! printf '%s\n' "$configuration_job" | grep -Eq 'id-token: write|azure/login@'
-printf '%s\n' "$deploy_job" | grep -Fq 'needs: [configuration, verify, prepare_api, prepare_extractor, scan_extractor, verify_extractor, verify_extractor_evidence]'
+printf '%s\n' "$deploy_job" | grep -Fq 'needs: [configuration, verify, prepare_api, prepare_extractor]'
 for preparation in "$api_job" "$extractor_job"; do
-  printf '%s\n' "$preparation" | grep -Fq 'needs: configuration'
+  printf '%s\n' "$preparation" | grep -Fq 'needs: [configuration, verify]'
   printf '%s\n' "$preparation" | grep -Fq 'environment: production'
   printf '%s\n' "$preparation" | grep -Fq 'id-token: write'
-  printf '%s\n' "$preparation" | grep -Fq 'docker buildx create --use --driver docker-container'
-  printf '%s\n' "$preparation" | grep -Fq -- '--driver-opt image=moby/buildkit@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea'
-  printf '%s\n' "$preparation" | grep -Fq -- '--platform linux/amd64'
-  printf '%s\n' "$preparation" | grep -Fq -- '--cache-from "type=registry,ref=${cache_ref}"'
-  printf '%s\n' "$preparation" | grep -Fq -- '--cache-to "type=registry,ref=${cache_ref},mode=max"'
+  printf '%s\n' "$preparation" | grep -Fq 'digest-mismatch: error'
+  printf '%s\n' "$preparation" | grep -Fq 'run-id: ${{ needs.verify.outputs.run_id }}'
+  printf '%s\n' "$preparation" | grep -Fq 'scripts/verify-published-image.py'
   printf '%s\n' "$preparation" | grep -Fq 'commit: ${{ steps.image.outputs.commit }}'
   printf '%s\n' "$preparation" | grep -Fq 'image_digest: ${{ steps.image.outputs.image_digest }}'
+  ! printf '%s\n' "$preparation" | grep -Eq 'docker buildx build|docker build '
 done
 printf '%s\n' "$deploy_job" | grep -Fq '[[ "$API_BUILD_COMMIT" == "$GITHUB_SHA" && "$EXTRACTOR_BUILD_COMMIT" == "$GITHUB_SHA" ]]'
 printf '%s\n' "$deploy_job" | grep -Fq 'secrets.IMAGE_REPOSITORY, needs.prepare_api.outputs.image_digest'
@@ -159,28 +145,10 @@ check_prepared_artifacts fail "$artifact_sha" "$artifact_sha" example.azurecr.io
 check_prepared_artifacts fail "$artifact_sha" "$artifact_sha" "$artifact_api" example.azurecr.io/example/hhc-web-bulletin-extractor@sha256:bad refs/heads/main
 check_prepared_artifacts fail "$artifact_sha" "$artifact_sha" "exampleXazurecr.io/example/hhc-web-api@$artifact_digest" "$artifact_extractor" refs/heads/main
 # Reuse deployment provenance fixtures for both immutable extractor consumers.
-for consumer in "$scan_job" "$load_job"; do
-  validation_line="$(printf '%s\n' "$consumer" | grep -n 'name: Validate prepared extractor artifact' | cut -d: -f1)"
-  login_line="$(printf '%s\n' "$consumer" | grep -n 'uses: azure/login@' | cut -d: -f1)"
-  test "$validation_line" -lt "$login_line"
-  artifact_validation_body="$(printf '%s\n' "$consumer" | awk '
-    /name: Validate prepared extractor artifact/ { found=1; next }
-    found && /^        run: \|$/ { capture=1; next }
-    capture && /^      - / { exit }
-    capture { sub(/^          /, ""); print }
-  ')"
-  test -n "$artifact_validation_body"
-  check_prepared_artifacts pass "$artifact_sha" "$artifact_sha" "$artifact_api" "$artifact_extractor" refs/heads/main
-  check_prepared_artifacts fail "$artifact_sha" other "$artifact_api" "$artifact_extractor" refs/heads/main
-  check_prepared_artifacts fail "$artifact_sha" "$artifact_sha" "$artifact_api" "$artifact_extractor" refs/heads/feature
-  check_prepared_artifacts fail "$artifact_sha" "$artifact_sha" "$artifact_api" example.azurecr.io/example/hhc-web-bulletin-extractor:latest refs/heads/main
-  check_prepared_artifacts fail "$artifact_sha" "$artifact_sha" "$artifact_api" example.azurecr.io/example/hhc-web-bulletin-extractor@sha256:bad refs/heads/main
-  check_prepared_artifacts fail "$artifact_sha" "$artifact_sha" "$artifact_api" "exampleXazurecr.io/example/hhc-web-bulletin-extractor@$artifact_digest" refs/heads/main
-done
 for preparation in "$api_job" "$extractor_job"; do
-  printf '%s\n' "$preparation" | grep -Fq -- '--build-arg APT_CACHE_DATE="$(date -u +%F)"'
   ! printf '%s\n' "$preparation" | grep -Fq 'continue-on-error:'
 done
+grep -Fq -- 'APT_CACHE_DATE=${{ steps.build_date.outputs.date }}' "$ci"
 ! printf '%s\n' "$deploy_job" | grep -Fq 'if: ${{ always() }}'
 test "$(grep -Fc 'ARG APT_CACHE_DATE' Dockerfile)" -eq 1
 test "$(grep -Fc 'ARG APT_CACHE_DATE' Dockerfile.extractor)" -eq 2
@@ -205,20 +173,14 @@ if [ "${#ci_renderer_digest}" -ne 64 ] || [ "$release_renderer_digest" != "$ci_r
   exit 1
 fi
 verify_job="$(sed -n '/^  verify:/,/^  prepare_api:/p' "$workflow")"
-printf '%s\n' "$verify_job" | grep -Fq 'fetch-depth: 0'
-printf '%s\n' "$verify_job" | grep -Fq 'working-directory: tools/bulletin-conversion'
-printf '%s\n' "$verify_job" | grep -Fq 'npm ci --ignore-scripts --no-audit --no-fund && npm test'
-# Registry authentication precedes image builds and immutable-image load tests.
-extractor_build="$extractor_job"
-registry_login_line="$(printf '%s\n' "$extractor_build" | grep -n 'az acr login' | cut -d: -f1)"
-image_build_line="$(printf '%s\n' "$extractor_build" | grep -n 'docker buildx build --platform linux/amd64 --push --provenance=false -f Dockerfile.extractor' | cut -d: -f1)"
-load_login_line="$(printf '%s\n' "$load_job" | grep -n 'az acr login' | cut -d: -f1)"
-load_pull_line="$(printf '%s\n' "$load_job" | grep -n 'docker pull' | cut -d: -f1)"
-load_gate_line="$(printf '%s\n' "$load_job" | grep -n 'scripts/run_extractor_selection.py release' | cut -d: -f1)"
-test -n "$registry_login_line" && test -n "$image_build_line" && test -n "$load_gate_line"
-test "$registry_login_line" -lt "$image_build_line"
-test "$load_login_line" -lt "$load_pull_line"
-test "$load_pull_line" -lt "$load_gate_line"
+printf '%s\n' "$verify_job" | grep -Fq 'scripts/resolve-release-ci.py'
+grep -Fq 'working-directory: tools/bulletin-conversion' "$ci"
+grep -Fq 'npm ci --ignore-scripts --no-audit --no-fund && npm test' "$ci"
+for preparation in "$api_job" "$extractor_job"; do
+  load_line="$(printf '%s\n' "$preparation" | grep -n 'name: Load scanned' | cut -d: -f1)"
+  login_line="$(printf '%s\n' "$preparation" | grep -n 'uses: azure/login@' | cut -d: -f1)"
+  test "$load_line" -lt "$login_line"
+done
 import_workflow=.github/workflows/content-migration.yml
 home_v2_workflow=.github/workflows/home-v2-migration.yml
 
@@ -276,7 +238,7 @@ grep -q 'environment: production' "$workflow"
 grep -q 'Verify isolated runtime prerequisites' "$workflow"
 grep -q "roleDefinitionName=='Key Vault Secrets User'" "$workflow"
 grep -q 'properties.accessPolicies' "$workflow"
-grep -q 'IMAGE_REF=.*@${digest}' "$workflow"
+grep -Fq 'python3 scripts/verify-published-image.py "${ACR_LOGIN_SERVER}/${IMAGE_REPOSITORY}@${digest}"' "$workflow"
 grep -q 'az deployment group what-if' "$workflow"
 grep -q -- '--validation-level Provider' "$workflow"
 grep -q -- '--no-pretty-print' "$workflow"
@@ -362,7 +324,7 @@ test "$(grep -Fc 'cmsTranslationEnabled="$CMS_TRANSLATION_ENABLED" azureOpenAIEn
 grep -q 'test-migration-policy-test.sh' .github/workflows/ci.yml
 grep -q 'test-what-if-policy.sh' .github/workflows/ci.yml
 grep -Fq 'test-migration-policy.sh internal/migrations/sql/*.sql' .github/workflows/ci.yml
-grep -Fq 'test-migration-policy.sh internal/migrations/sql/*.sql' "$workflow"
+! grep -Fq 'test-migration-policy.sh internal/migrations/sql/*.sql' "$workflow"
 grep -Fq 'npx --yes @redocly/cli@2.47.0 lint openapi.yaml' .github/workflows/ci.yml
 grep -Fq './scripts/test-release-policy.sh' .github/workflows/ci.yml
 for job in changes verify_policy verify_go prepare_extractor verify_extractor verify_image; do
@@ -377,38 +339,22 @@ grep -Fq 'test "${{ needs.prepare_extractor.result }}" = skipped' .github/workfl
 grep -Fq 'test "${{ needs.verify_extractor.result }}" = success' .github/workflows/ci.yml
 grep -Fq 'test "${{ needs.verify_image.result }}" = success' .github/workflows/ci.yml
 scanner='ghcr.io/aquasecurity/trivy@sha256:62b1e65e8869bc4b4c6aa4fa2b21595256c7c2f6018a9d9ad61caf87187c1969'
-test "$(grep -Fc "$scanner" .github/workflows/ci.yml)" -eq 2
-test "$(grep -Fc "$scanner" "$workflow")" -eq 3
+test "$(grep -Fc "$scanner" "$ci")" -eq 3
+! grep -Fq "$scanner" "$workflow"
 python3 scripts/test-trivy-report.py
-grep -Fq 'fs --db-repository ghcr.io/aquasecurity/trivy-db:2 --db-repository public.ecr.aws/aquasecurity/trivy-db:2 --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1' .github/workflows/ci.yml
-grep -Fq 'fs --db-repository ghcr.io/aquasecurity/trivy-db:2 --db-repository public.ecr.aws/aquasecurity/trivy-db:2 --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1' "$workflow"
-grep -Fq 'image --db-repository ghcr.io/aquasecurity/trivy-db:2 --db-repository public.ecr.aws/aquasecurity/trivy-db:2 --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --vex /vex/lightning-2.6.6.openvex.json --show-suppressed "$image"' .github/workflows/ci.yml
-grep -Fq 'docker pull "$IMAGE_REF"' "$workflow"
-grep -Fq 'sh scripts/scan-image.sh "$verified_image"' "$workflow"
-# The reviewed VEX must remain exact and visible in every image scan; source scans stay unfiltered.
-test "$(grep -Fc -- '-v "$PWD/.vex:/vex:ro"' .github/workflows/ci.yml)" -eq 1
+grep -Fq 'fs --db-repository ghcr.io/aquasecurity/trivy-db:2 --db-repository public.ecr.aws/aquasecurity/trivy-db:2 --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1' "$ci"
+grep -Fq 'sh scripts/scan-image.sh "$image"' "$ci"
+# The reviewed VEX remains exact in the runtime scanner; source and extractor scans stay unfiltered.
 test "$(grep -Fc -- '-v "$PWD/.vex:/vex:ro"' scripts/scan-image.sh)" -eq 1
-test "$(grep -Fc -- '--vex /vex/lightning-2.6.6.openvex.json --show-suppressed' .github/workflows/ci.yml)" -eq 1
 test "$(grep -Fc -- '--vex /vex/lightning-2.6.6.openvex.json --show-suppressed' scripts/scan-image.sh)" -eq 1
 grep -Fq -- '--format json --vex /vex/lightning-2.6.6.openvex.json --show-suppressed' scripts/scan-image.sh
-release_pull_line="$(grep -nF 'docker pull "$IMAGE_REF"' "$workflow" | cut -d: -f1)"
-release_guard_line="$(grep -nF -- '-m unittest discover -s tools/bulletin_watermark -p '\''test_*.py'\''' "$workflow" | cut -d: -f1)"
-release_gate_line="$(grep -nF 'sh scripts/scan-image.sh "$verified_image"' "$workflow" | cut -d: -f1)"
-grep -Fq -- '--entrypoint /opt/watermark/bin/python' "$workflow"
-grep -Fq -- '-v "$PWD:/workspace:ro" -w /workspace "$WATERMARK_IMAGE_REF"' "$workflow"
-grep -Fq 'HHC_WATERMARK_PDF_TESTS=1 -e HHC_WATERMARK_PDFTOPPM=/usr/bin/pdftoppm' "$workflow"
-release_verify="$(awk '/^  verify:/{found=1; next} found && /^  prepare_api:/{exit} found{print}' "$workflow")"
-! printf '%s\n' "$release_verify" | grep -Fq 'docker build -t hhc-web-api:verify .'
-! printf '%s\n' "$release_verify" | grep -Fq 'hhc-web-api:verify'
-ci_policy_job="$(awk '/^  verify_policy:/{found=1; next} found && /^  verify_go:/{exit} found{print}' .github/workflows/ci.yml)"
-ci_go_job="$(awk '/^  verify_go:/{found=1; next} found && /^  verify_image:/{exit} found{print}' .github/workflows/ci.yml)"
+grep -Fq -- '--entrypoint /opt/watermark/bin/python' "$ci"
+grep -Fq -- '-v "$PWD:/workspace:ro" -w /workspace hhc-web-watermark:verify' "$ci"
+grep -Fq 'HHC_WATERMARK_PDF_TESTS=1 -e HHC_WATERMARK_PDFTOPPM=/usr/bin/pdftoppm' "$ci"
+ci_policy_job="$(awk '/^  verify_policy:/{found=1; next} found && /^  verify_go:/{exit} found{print}' "$ci")"
+ci_go_job="$(awk '/^  verify_go:/{found=1; next} found && /^  prepare_extractor:/{exit} found{print}' "$ci")"
 ! printf '%s\n' "$ci_policy_job" | grep -Fq './scripts/bootstrap-migration-role.test.sh'
 printf '%s\n' "$ci_go_job" | grep -Fq './scripts/bootstrap-migration-role.test.sh'
-test "$release_pull_line" -lt "$release_guard_line"
-test "$release_guard_line" -lt "$release_gate_line"
-release_scan_line="$(grep -nF 'name: Test and scan immutable image' "$workflow" | cut -d: -f1)"
-release_what_if_line="$(grep -nF 'name: Reject destructive infrastructure changes' "$workflow" | cut -d: -f1)"
-test "$release_scan_line" -lt "$release_what_if_line"
 grep -Fq 'SITE_LAYOUT_SMOKE_URL: https://www.alive.org.tw/api/site-layout?locale=zh-Hant' "$workflow"
 grep -Fq 'PAGE_SMOKE_BASE_URL: https://www.alive.org.tw/api/pages' "$workflow"
 grep -Fq 'for locale in zh-Hant zh-Hans en ja ko; do' scripts/smoke-release.sh

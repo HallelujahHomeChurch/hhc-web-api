@@ -31,7 +31,7 @@ assert '"${release_args[@]}"' in jobs['verify_extractor']
 from extractor_selection import GROUPS, VERSIONS
 assert len(GROUPS) == 4 and sorted(v for group in GROUPS for v in group) == sorted(VERSIONS)
 assert 'HHC_EXTRACTOR_LOAD_IMAGE=' not in jobs['verify_go']
-for go_job, bootstrap_step in [(jobs['verify_go'], 'Bootstrap migration role'), (release['verify'], 'Test migration and deployment policies')]:
+for go_job, bootstrap_step in [(jobs['verify_go'], 'Bootstrap migration role')]:
     assert 'strategy:' not in go_job, 'Go groups share one runner'
     assert 'continue-on-error:' not in go_job
     assert 'run: go vet ./...' in go_job
@@ -57,7 +57,7 @@ upload = next(step for step in re.split(r'(?=^      - )', extractor, flags=re.M)
               if 'name: Store extractor verification image' in step)
 for field in ['actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a',
               'name: extractor-ci-${{ github.run_id }}-${{ github.run_attempt }}',
-              'retention-days: 1', 'compression-level: 0', 'if-no-files-found: error']:
+              'retention-days: 7', 'compression-level: 0', 'if-no-files-found: error']:
     assert field in upload, ('unsafe image artifact producer', field)
 download = next(step for step in re.split(r'(?=^      - )', consumer, flags=re.M)
                 if 'name: Download prepared extractor inputs' in step)
@@ -96,24 +96,18 @@ assert 'scripts/extractor_selection.py verify ci' in jobs['verify']
 assert 'scripts/extractor_selection.py verify release' in jobs['verify']
 assert 'id-token: write' not in workflow, 'PR verification has no deployment authority'
 
-release_load = release['verify_extractor']
-assert 'matrix: ${{ fromJSON(needs.prepare_extractor.outputs.matrix) }}' in release_load
-assert 'fail-fast: false' in release_load and 'continue-on-error:' not in release_load
-assert 'scripts/run_extractor_selection.py release' in release_load
-assert './scripts/prepare_extractor_tests.sh' in release['prepare_extractor']
-assert 'scripts/extractor_selection.py verify release' in release['verify_extractor_evidence']
-assert 'needs: [prepare_extractor, verify_extractor_evidence, public_acceptance]' in release['seal_extractor_evidence']
+assert 'needs: [verify, prepare_extractor, public_acceptance]' in release['seal_extractor_evidence']
 assert 'retention-days: 90' in release['seal_extractor_evidence']
-assert 'needs: prepare_extractor' in release_load
-assert 'needs: [configuration, verify, prepare_api, prepare_extractor, scan_extractor, verify_extractor, verify_extractor_evidence]' in release['deploy']
+assert 'needs: [configuration, verify, prepare_api, prepare_extractor]' in release['deploy']
 gate = release['deploy'].split('    if: >-\n', 1)[1].split('    runs-on:', 1)[0]
 assert "!cancelled() && needs.configuration.result == 'success'" in gate
-for required in ['verify', 'prepare_api', 'prepare_extractor', 'scan_extractor', 'verify_extractor', 'verify_extractor_evidence']:
+for required in ['verify', 'prepare_api', 'prepare_extractor']:
     assert f"needs.{required}.result == 'success'" in gate
 assert 'recovery_run' not in gate and "'skipped'" not in gate
-assert 'continue-on-error:' not in release['scan_extractor']
-assert not re.search(r'^    if:|^        if:', release['scan_extractor'], re.M), 'the scanner gate must execute unconditionally'
-scan_step = re.search(r'      - name: Scan immutable extractor image\n.*?        run: \|\n(.*?)(?=^      - |\Z)', release['scan_extractor'], re.M | re.S).group(1)
+assert 'scripts/promoted_extractor.py promoted-extractor' in release['prepare_extractor']
+assert 'CI_PROMOTION: "true"' in extractor and 'EXTRACTOR_FORCE_FULL: "true"' in jobs['changes']
+assert 'Store immutable extractor proof' in jobs['verify']
+scan_step = re.search(r'      - name: Scan immutable extractor image\n.*?        run: \|\n(.*?)(?=^      - |\Z)', extractor, re.M | re.S).group(1)
 scan_body = '\n'.join(line[10:] for line in scan_step.splitlines())
 # Exercise the real scanner shell: a scanner failure must fail its deploy dependency.
 with tempfile.TemporaryDirectory() as directory:

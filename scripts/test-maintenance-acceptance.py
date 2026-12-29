@@ -162,7 +162,7 @@ class Acceptance(unittest.TestCase):
         publish=text.split('  publish_openapi:')[1].split('  seal_extractor_evidence:')[0]
         self.assertIn('needs: public_acceptance',publish)
         self.assertIn('needs.public_acceptance.outputs.commit',publish)
-        self.assertIn('needs: [prepare_extractor, verify_extractor_evidence, public_acceptance]',text)
+        self.assertIn('needs: [verify, prepare_extractor, public_acceptance]',text)
         deploy=text.split('  deploy:')[1].split('  public_acceptance:')[0]
         self.assertIn("if: ${{ failure() && steps.deploy_runtime.outcome != 'skipped' }}",deploy)
         self.assertIn('SMOKE_MODE=rollback ./scripts/smoke-release.sh',deploy)
