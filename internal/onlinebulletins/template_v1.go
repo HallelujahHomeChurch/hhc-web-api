@@ -233,16 +233,25 @@ func sourceFontRole(family string) (string, bool) {
 	}
 }
 
-func isWingdingsFont(family string) bool {
+func pdfFontFamily(family string) string {
 	if len(family) > 7 && family[6] == '+' {
 		for _, point := range family[:6] {
 			if point < 'A' || point > 'Z' {
-				return false
+				return family
 			}
 		}
 		family = family[7:]
 	}
-	family = strings.TrimSpace(family)
+	return strings.TrimSpace(family)
+}
+
+func isSymbolFont(family string) bool {
+	family = pdfFontFamily(family)
+	return strings.EqualFold(family, "Symbol") || strings.EqualFold(family, "SymbolMT")
+}
+
+func isWingdingsFont(family string) bool {
+	family = pdfFontFamily(family)
 	return strings.EqualFold(family, "Wingdings") || strings.EqualFold(family, "Wingdings-Regular")
 }
 
@@ -473,10 +482,16 @@ func buildParagraphBlock(componentID string, ordinal int, lines []geometryLine, 
 		for _, part := range line.parts {
 			partRole, partKnown := sourceFontRole(part.FontFamily)
 			boldFace := partRole == "emphasis" || part.boldFace
+			wingdings, symbol := isWingdingsFont(part.FontFamily), isSymbolFont(part.FontFamily)
 			for byteIndex, character := range part.Text {
 				role, known := partRole, partKnown
-				if isWingdingsFont(part.FontFamily) {
+				if wingdings {
 					character, role, known = wingdingsRune(character)
+				} else if symbol {
+					// Only Adobe Symbol codes with identical ASCII meanings. Letters are Greek.
+					if character >= 0xf020 && character <= 0xf07e && strings.ContainsRune(" !#%&()+,./0123456789:;<=>?[]{|}", character-0xf000) {
+						character, known = character-0xf000, true
+					}
 				} else if preserveScriptureEmphasis && (boldFace || (byteIndex < len(part.boldBytes) && part.boldBytes[byteIndex] != 0)) {
 					role = "emphasis"
 				} else if scripture || preserveScriptureEmphasis {

@@ -23,7 +23,9 @@ func restoreEmbeddedFontNames(document *GeometryDocument, data []byte) error {
 					return ErrGeometryLimits
 				}
 				candidate, known := sourceFontRole(name)
-				if isWingdingsFont(name) {
+				if isSymbolFont(name) {
+					candidate, known = "adobe-symbol", true
+				} else if isWingdingsFont(name) {
 					candidate, known = "symbol", true
 				}
 				if !known {
@@ -40,7 +42,7 @@ func restoreEmbeddedFontNames(document *GeometryDocument, data []byte) error {
 			for n := range document.Pages[index].Texts {
 				text := &document.Pages[index].Texts[n]
 				if text.FontFamily == alias {
-					if _, known := sourceFontRole(alias); !known && !isWingdingsFont(alias) {
+					if _, known := sourceFontRole(alias); !known && !isWingdingsFont(alias) && !isSymbolFont(alias) {
 						text.FontFamily = family
 					}
 				}
