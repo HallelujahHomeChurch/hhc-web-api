@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/google/uuid"
 )
@@ -197,7 +198,7 @@ func assembleRecognition(source GeometryDocument, pages []RecognitionPage, resul
 				}
 				// Preserve native weight even when an unbundled family is normalized.
 				parts[i].boldFace = strings.Contains(strings.ToLower(parts[i].FontFamily), "bold")
-				if _, known := sourceFontRole(parts[i].FontFamily); !known && !isWingdingsFont(parts[i].FontFamily) {
+				if _, known := sourceFontRole(parts[i].FontFamily); !known && !isWingdingsFont(parts[i].FontFamily) && !isSymbolFont(parts[i].FontFamily) {
 					parts[i].FontFamily = "MingLiU"
 				}
 			}
@@ -238,7 +239,7 @@ func assembleRecognition(source GeometryDocument, pages []RecognitionPage, resul
 			if role == "body_topic" || role == "body_paragraph" || role == "body_subtitle" {
 				whole, partial := recognitionTopicFrame(lines, page.Frames)
 				switch {
-				case role == "body_topic" && whole:
+				case role == "body_topic" && (whole || recognized.Mode == "native" && annotatedTopic(lines, page.Frames, page.Glyphs)):
 					block.Sentences[0].Source.FramedTopic = true
 				case role == "body_topic" || partial:
 					issues = append(issues, ReviewIssue{Code: "topic_frame_unverified", ComponentID: componentID, BlockID: block.ID, SourcePage: page.Number, Blocking: true})
@@ -373,6 +374,42 @@ func recognitionScriptureRole(role string, lines []geometryLine, citedArticle bo
 		return "body_scripture"
 	}
 	return ""
+}
+
+var topicAnnotation = regexp.MustCompile(`(?:\([^()（）]+\)|（[^()（）]+）)$`)
+
+// A verified topic and its parenthetical can share one PDF run. Check the
+// measured border against the opening bracket without trimming the reader text.
+func annotatedTopic(lines []geometryLine, frames []GeometryFrame, glyphs []GeometryGlyph) bool {
+	if len(lines) != 1 || len(lines[0].parts) != 1 {
+		return false
+	}
+	part := lines[0].parts[0]
+	text := strings.TrimRightFunc(part.Text, unicode.IsSpace)
+	match := topicAnnotation.FindStringIndex(text)
+	if match == nil {
+		return false
+	}
+	prefix := text[:match[0]]
+	if strings.TrimSpace(prefix) == "" {
+		return false
+	}
+	boxes := recognitionCharacterBoxes(part, glyphs)
+	if len(boxes) == 0 {
+		return false
+	}
+	opening := len([]rune(prefix))
+	for _, frame := range frames {
+		edge := frame.Box.X + frame.Box.Width
+		if frame.Element != "bodyHeadingFrame" || !validBox(frame.Box) {
+			continue
+		}
+		if math.Abs(boxes[opening].X-edge) <= .002 && math.Abs(part.Box.X-frame.Box.X) <= .002 &&
+			part.Box.Y >= frame.Box.Y-.002 && part.Box.Y+part.Box.Height <= frame.Box.Y+frame.Box.Height+.002 {
+			return true
+		}
+	}
+	return false
 }
 
 // Wrapped headings may occupy several lines, but must fit the same source frame.
