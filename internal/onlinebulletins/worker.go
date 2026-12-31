@@ -271,6 +271,7 @@ func (w ExtractionWorker) process(ctx context.Context, job ExtractionJob) (candi
 		if candidate.Document == nil || !ValidRecognitionEvidence(candidate.Recognition, *candidate.Document) || candidate.Document.SourceAssetChecksum != job.SourceAssetChecksum {
 			return DocumentCandidate{}, nil, ErrRecognition
 		}
+		restoreSplitTitles(candidate.Document, candidate.Evidence)
 		// Reconciliation changes IDs before persistence; measure the saved Local once.
 		return candidate, append(issues, ReviewIssue{Code: "layout_validation_required", Blocking: true}), nil
 	}
