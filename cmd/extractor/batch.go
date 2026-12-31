@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"crypto/sha256"
-	"database/sql"
 	"encoding/hex"
 	"log/slog"
 	"os"
@@ -14,6 +13,7 @@ import (
 	"github.com/HallelujahHomeChurch/hhc-web-api/internal/airesponses"
 	"github.com/HallelujahHomeChurch/hhc-web-api/internal/assetclient"
 	"github.com/HallelujahHomeChurch/hhc-web-api/internal/config"
+	"github.com/HallelujahHomeChurch/hhc-web-api/internal/dbbudget"
 	"github.com/HallelujahHomeChurch/hhc-web-api/internal/onlinebulletins"
 	"github.com/HallelujahHomeChurch/hhc-web-api/internal/postgres"
 	_ "github.com/jackc/pgx/v5/stdlib"
@@ -51,7 +51,7 @@ func runBatch(ctx context.Context) error {
 	if err = assetClient.ConfigureVerifiedCapabilities(cfg.AssetWorkload.OwnerContent, cfg.AssetWorkload.TrustedDerivation); err != nil {
 		return errInvalidJob
 	}
-	db, err := sql.Open("pgx", cfg.DatabaseURL)
+	db, err := dbbudget.Open(cfg.DatabaseURL, "hhc_web_jobs", 24, 2, 1)
 	if err != nil {
 		return err
 	}
