@@ -30,15 +30,18 @@ def az(*args):
     return json.loads(result.stdout)
 
 
+def execution_rows(job_path, query):
+    return [{"name": row["name"], "status": row["properties"].get("status"),
+                   "images": template_images(row["properties"])}
+                  for row in arm_rows(job_path + "/executions", query)]
+
+
 def inventory_rows(group, app, job, query):
     app_path = resource_path(group, "containerApps", app)
     job_path = resource_path(group, "jobs", job)
     revisions = [{"name": row["name"], "active": row["properties"].get("active"),
                   "images": template_images(row["properties"]), "release": runtime_release(row["properties"])}
                  for row in arm_rows(app_path + "/revisions", query)]
-    executions = [{"name": row["name"], "status": row["properties"].get("status"),
-                   "images": template_images(row["properties"])}
-                  for row in arm_rows(job_path + "/executions", query)]
     if not revisions:
         raise ValueError("API revision inventory unavailable")
     cli_revisions=query("containerapp","revision","list","-g",group,"-n",app,"--all","--query","[].{name:name,active:properties.active}")
@@ -47,13 +50,21 @@ def inventory_rows(group, app, job, query):
         raise ValueError("independent API revision inventory differs")
     # Independently check the CLI's active identities against the paginated
     # ARM view, including a late execution visible only in the second listing.
-    cli=query("containerapp","job","execution","list","-g",group,"-n",job,
-              "--query","[].{name:name,status:properties.status}")
+    executions = execution_rows(job_path, query)
+    cli = query("containerapp", "job", "execution", "list", "-g", group, "-n", job,
+                "--query", "[].{name:name,status:properties.status}")
     if not isinstance(cli,list) or any(not isinstance(row,dict) or not isinstance(row.get("name"),str) or row.get("status") not in TERMINAL+ACTIVE for row in cli):
         raise ValueError("independent bulletin execution inventory unavailable")
-    arm={row["name"]:row["status"] for row in executions}
-    if any(row["status"] in ACTIVE and arm.get(row["name"]) not in ACTIVE for row in cli):
-        raise ValueError("active extractor execution absent from complete ARM inventory")
+    running = {row["name"] for row in cli if row["status"] in ACTIVE}
+    observed = {row["name"] for row in executions if row["status"] in ACTIVE}
+    if not running <= observed:
+        # A queue wake can start between the paginated ARM read and the CLI read.
+        # Require every active identity from either view in the newer complete scan.
+        if any(row["status"] not in ACTIVE + TERMINAL for row in executions):
+            raise ValueError("unknown predecessor execution state")
+        executions = execution_rows(job_path, query)
+        if not (running | observed) <= {row["name"] for row in executions}:
+            raise ValueError("active extractor execution absent from complete ARM inventory")
     return revisions, executions
 
 

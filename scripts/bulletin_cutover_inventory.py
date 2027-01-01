@@ -11,7 +11,21 @@ def resource_path(group, kind, name):
     return f"/subscriptions/{required('AZURE_SUBSCRIPTION_ID')}/resourceGroups/{group}/providers/Microsoft.App/{kind}/{name}"
 
 
+class DuplicateIdentity(ValueError):
+    pass
+
+
 def arm_rows(path, query):
+    try:
+        return _arm_rows(path, query)
+    except DuplicateIdentity:
+        if not path.endswith("/executions"):
+            raise
+        # A new execution can shift page boundaries. Discard the entire scan.
+        return _arm_rows(path, query)
+
+
+def _arm_rows(path, query):
     url = "https://management.azure.com" + path + "?api-version=2025-01-01"
     seen, rows = set(), []
     while url:
@@ -30,8 +44,10 @@ def arm_rows(path, query):
         if url is not None and (not isinstance(url, str) or not url):
             raise ValueError("invalid bulletin inventory continuation")
     names = [row.get("name") for row in rows if isinstance(row, dict)]
-    if len(names) != len(rows) or any(not isinstance(name, str) or not NAME.fullmatch(name) for name in names) or len(set(names)) != len(names):
+    if len(names) != len(rows) or any(not isinstance(name, str) or not NAME.fullmatch(name) for name in names):
         raise ValueError("bulletin inventory identity missing or duplicated")
+    if len(set(names)) != len(names):
+        raise DuplicateIdentity("bulletin inventory identity missing or duplicated")
     return rows
 
 

@@ -83,7 +83,20 @@ assert prove(evidence())["apiRevisions"][1]["replicas"] == 0
 assert module["expected_inventory"]("group","api","extractor",evidence())["revisions"]==["new","previous"]
 assert module["expected_inventory"]("group","api","extractor",evidence())["executions"]==[]
 assert module["expected_inventory"]("group","api","extractor",evidence())["terminalExecutions"]==["old-execution","wake"]
+first_page = [{"name": "new"}]
+scans = iter([first_page * 2, first_page])
+assert module["arm_rows"]("/executions", lambda *_: {"value": next(scans)}) == first_page
+try:
+    module["arm_rows"]("/executions", lambda *_: {"value": first_page * 2})
+except ValueError:
+    pass
+else:
+    raise AssertionError("persistent duplicate accepted")
+
+between = {"name":"between-reads", "status":"Running", "images":[extractor]}
+assert prove(evidence(late=between, silent=between))["executions"][-1]["name"] == between["name"]
 for invalid in (
+    evidence(late={**between,"images":[prior_extractor]}, silent=between),
     evidence(reps={"new": ["current"], "previous": ["lingering"]}),
     evidence(revs=[revisions[0], {**revisions[1], "active": True}]),
     evidence(revs=[{"name": "new", "images": [api]}]),
