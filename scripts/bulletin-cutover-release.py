@@ -3,6 +3,7 @@
 import base64
 import hashlib
 import secrets
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import json
 import os
@@ -56,6 +57,15 @@ def inventory_rows(group, app, job, query):
     return revisions, executions
 
 
+def replica_counts(app_path, revisions, query):
+    # Check all retained revisions within the three-minute proof window.
+    def count(name):
+        return name, len(arm_rows(f"{app_path}/revisions/{name}/replicas", query))
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        return dict(pool.map(count, revisions))
+
+
 def expected_inventory(group, app, job, query=az):
     revisions, executions = inventory_rows(group, app, job, query)
     if any(e.get("status") not in TERMINAL + ACTIVE for e in executions):
@@ -63,7 +73,8 @@ def expected_inventory(group, app, job, query=az):
     names = [e["name"] for e in executions if e["status"] in ACTIVE]
     terminal = [e["name"] for e in executions if e["status"] in TERMINAL]
     app_path=resource_path(group,"containerApps",app)
-    retired=[r["name"] for r in revisions if r["active"] is False and not arm_rows(app_path+"/revisions/"+r["name"]+"/replicas",query)]
+    counts = replica_counts(app_path, [r["name"] for r in revisions if r["active"] is False], query)
+    retired = [name for name, count in counts.items() if count == 0]
     return {"revisions": [r["name"] for r in revisions], "executions": names,"terminalExecutions":terminal,"retiredRevisions":retired}
 
 
@@ -95,12 +106,13 @@ def inventory(group, app, job, api_image, extractor_image, generation, wake="", 
     revisions, executions = inventory_rows(group, app, job, query)
     proof_revisions = []
     app_path = resource_path(group, "containerApps", app)
+    counts = replica_counts(app_path, [r["name"] for r in revisions], query)
     for revision in revisions:
         if (type(revision.get("active")) is not bool
                 or not isinstance(revision.get("images"), list) or len(revision["images"]) != 1
                 or not revision["images"][0]):
             raise ValueError("API revision evidence incomplete")
-        replicas = arm_rows(app_path + "/revisions/" + revision["name"] + "/replicas", query)
+        replicas = counts[revision["name"]]
         current = revision["name"] == expected_revision
         if current:
             if not revision["active"] or revision["images"] != [api_image] or not replicas or (release and revision.get("release") != release):
@@ -108,7 +120,7 @@ def inventory(group, app, job, api_image, extractor_image, generation, wake="", 
         elif revision["active"] or replicas:
             raise ValueError("another API revision can still execute bulletin work")
         proof_revisions.append({"name": revision["name"], "active": revision["active"],
-                                "image": revision["images"][0], "replicas": len(replicas)})
+                                "image": revision["images"][0], "replicas": replicas})
     if sum(r["name"] == expected_revision for r in proof_revisions) != 1:
         raise ValueError("expected API revision absent or duplicated")
     # Repeat the complete execution/revision enumeration after checking replicas.
