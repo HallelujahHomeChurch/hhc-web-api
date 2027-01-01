@@ -10,7 +10,7 @@ import (
 	"github.com/HallelujahHomeChurch/hhc-web-api/internal/onlinebulletins"
 )
 
-// Retain only verified page structures for a week. Replays cannot renew that TTL.
+// A resumed lease sets p.reused even for this job’s own pages. Only reusedFrom indicates a different job. Replays cannot renew that TTL.
 func retainVerifiedPages(ctx context.Context, tx *sql.Tx, job onlinebulletins.ExtractionJob, now time.Time) error {
 	if job.ExtractorVersion != onlinebulletins.RecognitionExtractorVersion() || job.RecheckOf != "" {
 		return nil
@@ -22,7 +22,7 @@ func retainVerifiedPages(ctx context.Context, tx *sql.Tx, job onlinebulletins.Ex
  JOIN hhc_web.online_bulletin_extraction_job j ON j.id=p.job_id
  WHERE p.job_id=$1 AND c.phase='verified' AND c.input_sha256=p.input_sha256
  AND j.history_issue_version IS NULL AND j.snapshot_json#>>'{candidate,recognition,sourceSha256}'=j.source_asset_checksum
- AND NOT (c.checkpoint_json ? 'reusedFrom') AND NOT p.reused
+ AND NOT (c.checkpoint_json ? 'reusedFrom')
  AND c.checkpoint_json#>>'{result,semanticSha256}'=p.semantic_sha256
  AND encode(sha256(convert_to((c.checkpoint_json->'result')::text,'UTF8')),'hex')=p.result_sha256
  ON CONFLICT DO NOTHING`, job.ID, now.Add(7*24*time.Hour))

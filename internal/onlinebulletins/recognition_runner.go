@@ -173,5 +173,5 @@ func (r RecognitionRunner) Run(ctx context.Context, job ExtractionJob, source Ge
 			retained = append(retained, issue)
 		}
 	}
-	return candidate, retained, nil
+	return candidate, RepairSermonBoundary(candidate, retained), nil
 }
