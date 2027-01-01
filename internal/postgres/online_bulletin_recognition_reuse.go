@@ -48,6 +48,7 @@ func (r *Repository) LoadReusableRecognition(ctx context.Context, job onlinebull
 	if hex.EncodeToString(digest[:]) != hash || candidate.Document == nil || !onlinebulletins.ValidRecognitionEvidence(candidate.Recognition, *candidate.Document) || candidate.Document.IssueID != job.Canonical.IssueID || candidate.Document.Series != job.Canonical.Series || candidate.Document.ContentLocale != job.Canonical.ContentLocale || candidate.Document.SourceAssetChecksum != job.SourceAssetChecksum || candidate.Evidence.SourceSHA256 != job.SourceAssetChecksum || !reflect.DeepEqual(candidate.Document.TemplateSnapshot, job.TemplateSnapshot) {
 		return nil, nil, tx.Commit()
 	}
+	snapshot.Issues = onlinebulletins.RepairSermonBoundary(candidate, snapshot.Issues)
 	for _, issue := range snapshot.Issues {
 		if issue.Code != "layout_validation_required" {
 			return nil, nil, tx.Commit()

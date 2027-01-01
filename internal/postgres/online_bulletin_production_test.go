@@ -196,7 +196,7 @@ func TestProductionProgressSurvivesCompletionProofCleanup(t *testing.T) {
 			t.Fatal(err)
 		}
 		persistProgressCheckpoint(t, repo, job, input, result)
-		if err := store.CompleteRecognitionPage(t.Context(), job, input, result, false, time.Now().UTC()); err != nil {
+		if err := store.CompleteRecognitionPage(t.Context(), job, input, result, page == 1, time.Now().UTC()); err != nil {
 			t.Fatal(err)
 		}
 		proof, err := onlinebulletins.VerifiedRecognitionProgress(input, result)
