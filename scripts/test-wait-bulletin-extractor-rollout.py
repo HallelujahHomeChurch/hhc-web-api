@@ -22,7 +22,8 @@ assert workflow.index('- name: Deploy isolated bulletin extractor') < workflow.i
 assert workflow.index('python3 scripts/wait-bulletin-extractor-rollout.py') < workflow.index('- name: Deploy API')
 
 producer=workflow.index('- name: Deploy API')
-assert workflow.index('EXTRACTOR_RECOVERY_REQUIRED=false',workflow.index('python3 scripts/wait-bulletin-extractor-rollout.py')) < producer
+assert workflow.index('EXTRACTOR_RECOVERY_REQUIRED=false',workflow.index('python3 scripts/wait-bulletin-extractor-rollout.py')) > producer
 
-assert "env.EXTRACTOR_COMPATIBLE_DEPLOYED != 'true'" in workflow
-assert workflow.index('EXTRACTOR_COMPATIBLE_DEPLOYED=true') < producer
+assert workflow.index('python3 scripts/bulletin-cutover-release.py prepare') < producer
+assert workflow.index('python3 scripts/bulletin-cutover-release.py activate') > producer
+assert "steps.bulletin_cutover_rollback.outcome == 'success'" in workflow

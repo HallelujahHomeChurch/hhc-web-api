@@ -28,7 +28,7 @@ type bulletinProductState struct {
 	onlineVersion                                                   int64
 	traditionalRevision                                             sql.NullInt64
 	metadataMismatch, extractionBlocked, layoutBlocked              bool
-	retryLocatedLayout                                              bool
+	retryLocatedLayout, sourceReview, independentPDF                bool
 	stage                                                           string
 }
 
@@ -70,7 +70,13 @@ func (r *Repository) loadBulletinProductStates(ctx context.Context, query bullet
  COALESCE(l.status='failed' AND l.last_error_code='layout_validation_failed' AND l.has_repair AND d.local_revision=u.result_revision AND d.incoming_revision IS NULL
  AND l.canonical_metadata=m.value AND NOT EXISTS(SELECT 1 FROM jsonb_array_elements(l.review_issues) finding WHERE finding->>'code' IS DISTINCT FROM 'layout_validation_failed'),false),
  mc.metadata_json,COALESCE(ml.id::text,''),COALESCE(ml.status,''),COALESCE(ml.review_issues<>'[]'::jsonb,false),
- COALESCE(dc.last_error_code IN('derived_content_not_ready','conversion_source_changed') OR dl.review_issues<>'[]'::jsonb,false)
+ COALESCE(dc.last_error_code IN('derived_content_not_ready','conversion_source_changed') OR dl.review_issues<>'[]'::jsonb,false),
+ EXISTS(SELECT FROM hhc_web.online_bulletin_extraction_job e
+ WHERE e.document_id=d.id AND e.source_asset_id=v.pdf_asset_id AND e.source_asset_checksum=v.pdf_sha256
+ AND NOT e.superseded AND e.auto_publish AND e.authorizer_request_id=v.auto_publish_request
+ AND COALESCE(e.snapshot_json->'canonicalMetadata',e.requested_metadata)=m.value
+ AND e.result_revision IS NOT NULL AND `+sourceRequiresHumanReview+`),
+ b.intent_id IS NOT NULL
  FROM hhc_web.bulletin_issue i JOIN hhc_web.bulletin_version v ON v.issue_id=i.id AND v.series='general' AND v.locale='zh-Hant'
  CROSS JOIN LATERAL(SELECT jsonb_build_object('title',v.title,'subtitle',v.subtitle,'issueNumber',i.issue_number,'date',i.issue_date::text)) m(value)
  LEFT JOIN hhc_web.bulletin_published_version pdf ON pdf.issue_id=i.id AND pdf.series=v.series AND pdf.locale=v.locale
@@ -107,7 +113,7 @@ func (r *Repository) loadBulletinProductStates(ctx context.Context, query bullet
 			&a.PDF, &a.Traditional, &a.Simplified, &c.PDF, &c.Traditional, &c.Simplified,
 			&p.uploadStatus, &p.uploadError, &p.extraction, &p.extractionStatus, &p.extractionError,
 			&p.update, &p.updateStatus, &p.updateError, &p.sourceAssessment, &p.layout, &p.layoutStatus, &p.layoutError,
-			&p.pdfStatus, &p.derived, &p.derivedStatus, &p.derivedError, &p.metadataMismatch, &p.extractionBlocked, &p.layoutBlocked, &p.retryLocatedLayout, &pending, &p.correction, &p.correctionStatus, &p.correctionBlocked, &p.derivedBlocked); err != nil {
+			&p.pdfStatus, &p.derived, &p.derivedStatus, &p.derivedError, &p.metadataMismatch, &p.extractionBlocked, &p.layoutBlocked, &p.retryLocatedLayout, &pending, &p.correction, &p.correctionStatus, &p.correctionBlocked, &p.derivedBlocked, &p.sourceReview, &p.independentPDF); err != nil {
 			return nil, err
 		}
 		if len(pending) > 0 && json.Unmarshal(pending, &p.outcome.PendingMetadata) != nil {
@@ -187,6 +193,10 @@ func (p *bulletinProductState) classify(productEnabled bool) {
 		attention("unsupported_source", "replace_source", "")
 	case p.automatic && p.metadataMismatch:
 		attention("metadata_mismatch", "update_metadata", "")
+	case p.automatic && p.independentPDF && p.pdfStatus == "failed":
+		attention("processing_failed", "resume", "pdf")
+	case p.automatic && !outcome.Current.Traditional && p.sourceReview:
+		attention("review_required", "review", "")
 	case p.automatic && p.extractionBlocked:
 		attention("unsupported_source", "replace_source", "")
 	case p.automatic && p.extractionStatus == "failed":
@@ -281,6 +291,9 @@ func (r *Repository) UpdateBulletinPublication(ctx context.Context, issue string
 		return receipt, err
 	}
 	defer tx.Rollback()
+	if err := requireBulletinCutoverOpen(ctx, tx); err != nil {
+		return receipt, err
+	}
 	var current int64
 	err = tx.QueryRowContext(ctx, `SELECT version FROM hhc_web.bulletin_issue WHERE id=$1 FOR UPDATE`, issue).Scan(&current)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -394,6 +407,21 @@ func (r *Repository) resumeBulletinPublication(ctx context.Context, tx *sql.Tx, 
 	if !state.automatic || state.stage == "" {
 		return bulletins.ErrConflict
 	}
+	// The failed independent PDF workflow is replaceable under the same
+	// authorization. Online review and recognition evidence retain their epoch.
+	if state.stage == "pdf" && state.independentPDF {
+		if err := productAffected(tx.ExecContext(ctx, `UPDATE hhc_web.bulletin_independent_release b SET pdf_workflow_id=NULL
+ FROM hhc_web.bulletin_version v,hhc_web.publication_workflow w
+ WHERE v.issue_id=$1 AND v.series='general' AND v.locale='zh-Hant'
+ AND b.intent_id=v.online_intent_id AND w.id=b.pdf_workflow_id AND w.status='failed' AND w.asset_id=v.pdf_asset_id`, issue)); err != nil {
+			return err
+		}
+		scheduled, err := r.scheduleIndependentPDF(ctx, tx, issue, now, actor)
+		if err == nil && !scheduled {
+			return bulletins.ErrConflict
+		}
+		return err
+	}
 	// A retry transfers only this publisher's current edition to a fresh epoch.
 	// Fence a claimed PDF before replacing its authority.
 	var previous string
@@ -428,7 +456,7 @@ func (r *Repository) resumeBulletinPublication(ctx context.Context, tx *sql.Tx, 
 	if state.stage == "upload" {
 		return r.queueExistingBulletinSource(ctx, tx, issue, current, state.asset, actor, now)
 	}
-	if state.stage == "extraction" && state.extractionError == "recognition_failed" {
+	if state.stage == "extraction" && (state.extractionError == "recognition_failed" || state.extractionError == "cutover_interrupted") {
 		// Keep the failed request immutable. Reuse the editor retry path with
 		// the publisher's renewed intent, without creating a second epoch.
 		var checksum string
@@ -474,7 +502,7 @@ func (r *Repository) resumeBulletinPublication(ctx context.Context, tx *sql.Tx, 
 		return enqueueOnlineBulletinWake(ctx, tx, state.layout, now)
 	case "pdf":
 		if previous != "" {
-			scheduled, err := r.scheduleIndependentPDF(ctx, tx, issue, now)
+			scheduled, err := r.scheduleIndependentPDF(ctx, tx, issue, now, "")
 			if err == nil && !scheduled {
 				return bulletins.ErrConflict
 			}

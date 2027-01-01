@@ -10,6 +10,7 @@ import (
 	"github.com/HallelujahHomeChurch/hhc-web-api/internal/auditclient"
 	"github.com/HallelujahHomeChurch/hhc-web-api/internal/bulletins"
 	"github.com/HallelujahHomeChurch/hhc-web-api/internal/onlinebulletins"
+	"github.com/HallelujahHomeChurch/hhc-web-api/internal/platform"
 	"github.com/HallelujahHomeChurch/hhc-web-api/internal/publication"
 )
 
@@ -38,10 +39,16 @@ func TestScannedUploadSchedulesPDFBeforeRecognitionAndReplayIsIdempotent(t *test
 // Use the same verified semantic and measured-layout fixture as qualified
 // recovery. Both publication paths still execute their normal commit routines.
 func TestIndependentReleaseOrderAndNotification(t *testing.T) {
-	for _, order := range []string{"pdf-first", "online-first", "concurrent", "cancel-after-claim", "pdf-only-after-online-failure", "retry-pdf-after-online", "online-after-pdf-failure", "manual-online-first", "recovery-first"} {
+	for _, order := range []string{"ambiguous_body_heading", "unknown_font_role", "retry-pdf-with-review", "retry-pdf-old-review", "pdf-first", "online-first", "concurrent", "cancel-after-claim", "pdf-only-after-online-failure", "retry-pdf-after-online", "online-after-pdf-failure", "manual-online-first", "recovery-first"} {
 		for _, notify := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/notify=%t", order, notify), func(t *testing.T) {
-				repo, source, state, now := prepareRecoverableBulletin(t)
+				var findings []onlinebulletins.ReviewIssue
+				if order == "ambiguous_body_heading" || order == "unknown_font_role" {
+					findings = []onlinebulletins.ReviewIssue{{Code: order, ComponentID: "body", Blocking: true}}
+				} else if order == "retry-pdf-with-review" || order == "retry-pdf-old-review" {
+					findings = []onlinebulletins.ReviewIssue{{Code: "ambiguous_body_heading", ComponentID: "body", Blocking: true}}
+				}
+				repo, source, state, now := prepareRecoverableBulletin(t, findings...)
 				issue := state.IssueID
 				ctx := auditclient.WithProvenance(context.Background(), postgresBulletinAuditActor, "autopilot-test")
 				tx, err := repo.db.BeginTx(ctx, nil)
@@ -92,6 +99,22 @@ func TestIndependentReleaseOrderAndNotification(t *testing.T) {
 					n = 1
 				}
 				switch order {
+				case "ambiguous_body_heading", "unknown_font_role":
+					if err = pdf(); err != nil {
+						t.Fatal(err)
+					}
+					progressed, err := repo.AutoPublishNextRecognition(ctx, now)
+					if err != nil {
+						t.Fatal(err)
+					}
+					var pubs int
+					if err = repo.db.QueryRow(`SELECT count(*) FROM hhc_web.online_bulletin_publication WHERE document_id=$1`, state.DocumentID).Scan(&pubs); err != nil {
+						t.Fatal(err)
+					}
+					if progressed || pubs != 0 || len(state.Local.ReviewIssues) != 1 || state.Local.ReviewIssues[0].Code != order || !state.Local.ReviewIssues[0].Blocking {
+						t.Errorf("lost human review: issues=%v pubs=%d progressed=%t", state.Local.ReviewIssues, pubs, progressed)
+					}
+					return
 				case "cancel-after-claim":
 					tx, err := repo.db.BeginTx(ctx, nil)
 					if err != nil {
@@ -174,22 +197,39 @@ func TestIndependentReleaseOrderAndNotification(t *testing.T) {
 					}
 					counts(0, 1, 0)
 					return
-				case "retry-pdf-after-online":
-					if err = online(); err != nil {
-						t.Fatal(err)
+				case "retry-pdf-after-online", "retry-pdf-with-review", "retry-pdf-old-review":
+					review := order != "retry-pdf-after-online"
+					if !review {
+						if err = online(); err != nil {
+							t.Fatal(err)
+						}
 					}
 					if err = repo.FailPublish(ctx, event, source.SourceAssetID, "", "temporary_failure", now); err != nil {
 						t.Fatal(err)
 					}
-					counts(0, 1, 0)
-					retryCtx := auditclient.WithProvenance(context.Background(), postgresBulletinAuditActor, "retry-independent-pdf")
+					if review {
+						counts(0, 0, 0)
+					} else {
+						counts(0, 1, 0)
+					}
+					if order == "retry-pdf-old-review" {
+						if _, err = repo.db.Exec(`UPDATE hhc_web.online_bulletin_extraction_job SET extractor_version='azure-bulletin-v1-aaaaaaaaaaaaaaaa' WHERE id=$1`, source.ID); err != nil {
+							t.Fatal(err)
+						}
+					}
+					retryActor := platform.NewID()
+					retryCtx := auditclient.WithProvenance(context.Background(), retryActor, "retry-independent-pdf")
+					var intent string
+					if err = repo.db.QueryRow(`SELECT online_intent_id::text FROM hhc_web.bulletin_version WHERE issue_id=$1 AND series='general' AND locale='zh-Hant'`, issue).Scan(&intent); err != nil {
+						t.Fatal(err)
+					}
 					repo.WithAutomaticBulletinExtraction(true)
 					state, err := repo.BulletinPublicationOutcome(retryCtx, issue)
 					if err != nil || state.NextAction != "resume" {
 						t.Fatal("retry state", state, err)
 					}
 					for range 2 {
-						if _, err = repo.UpdateBulletinPublication(retryCtx, issue, event.AggregateVersion, bulletins.PublicationUpdateInput{Action: "resume", CommandToken: state.CommandToken}, "retry-pdf", postgresBulletinAuditActor, now); err != nil {
+						if _, err = repo.UpdateBulletinPublication(retryCtx, issue, event.AggregateVersion, bulletins.PublicationUpdateInput{Action: "resume", CommandToken: state.CommandToken}, "retry-pdf", retryActor, now); err != nil {
 							t.Fatal("retry", err)
 						}
 					}
@@ -198,6 +238,29 @@ func TestIndependentReleaseOrderAndNotification(t *testing.T) {
 					}
 					if err = pdf(); err != nil {
 						t.Fatal(err)
+					}
+					var retained bool
+					if err = repo.db.QueryRow(`SELECT v.online_intent_id=$2 AND e.publication_intent_id=$2 AND EXISTS(SELECT FROM hhc_web.publication_workflow w WHERE w.id=b.pdf_workflow_id AND w.created_by=$3)
+ FROM hhc_web.bulletin_version v JOIN hhc_web.bulletin_independent_release b ON b.intent_id=v.online_intent_id JOIN hhc_web.online_bulletin_extraction_job e ON e.id=$4
+ WHERE v.issue_id=$1 AND v.series='general' AND v.locale='zh-Hant'`, issue, intent, retryActor, source.ID).Scan(&retained); err != nil || !retained {
+						t.Fatal("PDF retry changed recognition authority", retained, err)
+					}
+					if notify {
+						var actor string
+						if err = repo.db.QueryRow(`SELECT payload_json->>'actorId' FROM hhc_web.outbox_event WHERE aggregate_id=$1 AND event_type='bulletin.notification.submit'`, issue).Scan(&actor); err != nil || actor != postgresBulletinAuditActor {
+							t.Fatal("notification authority changed", actor, err)
+						}
+					}
+					if review {
+						if progressed, err := repo.AutoPublishNextRecognition(ctx, now); err != nil || progressed {
+							t.Fatal("PDF retry released source review", progressed, err)
+						}
+						counts(1, 0, n)
+						outcome, err := repo.BulletinPublicationOutcome(ctx, issue)
+						if err != nil || outcome.NextAction != "review" {
+							t.Fatal("source review lost", outcome, err)
+						}
+						return
 					}
 				case "concurrent":
 					// SKIP LOCKED may defer a competing claim. Run the next scheduler tick.

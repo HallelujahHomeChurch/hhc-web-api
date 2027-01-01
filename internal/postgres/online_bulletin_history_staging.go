@@ -104,7 +104,7 @@ func currentHistoricalRecognition(ctx context.Context, tx *sql.Tx, job onlinebul
 // and empty-document conditions. Only the write path verifies the actor and
 // rechecks the live Asset. The old job ID fences replays even after a failure.
 const historyRetryCandidateSQL = `
- j.status='failed' AND j.last_error_code='recognition_failed' AND j.attempts>0
+ j.status='failed' AND j.last_error_code IN ('recognition_failed','cutover_interrupted') AND j.attempts>0
  AND j.template_version='v1' AND j.lease_token IS NULL AND j.lease_until IS NULL
  AND j.snapshot_json IS NULL AND j.result_revision IS NULL
  AND NOT j.auto_publish AND j.publication_intent_id IS NULL AND j.publication_intent_epoch IS NULL

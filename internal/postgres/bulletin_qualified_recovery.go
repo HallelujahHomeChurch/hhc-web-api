@@ -40,6 +40,9 @@ func (r *Repository) RecoverOnlineBulletinPublication(ctx context.Context, issue
 		return result, err
 	}
 	defer tx.Rollback()
+	if err := requireBulletinCutoverOpen(ctx, tx); err != nil {
+		return result, err
+	}
 	// Canonical issue -> edition -> document precedes intent/event/workflow locks.
 	var canonical int64
 	var asset, checksum string
@@ -150,6 +153,11 @@ func (r *Repository) RecoverOnlineBulletinPublication(ctx context.Context, issue
 	var measuredMetadata onlinebulletins.CanonicalMetadata
 	if json.Unmarshal(snapshot, &source) != nil || source.Candidate.Document == nil || !onlinebulletins.ValidRecognitionEvidence(source.Candidate.Recognition, *source.Candidate.Document) || json.Unmarshal(inputRaw, &semantic) != nil || json.Unmarshal(evidenceRaw, &evidence) != nil || !onlinebulletins.ValidUpdateEvidence(semantic, evidence) || json.Unmarshal(mappingsRaw, &mappings) != nil {
 		return result, recoveryBlocked("semantic_proof_missing")
+	}
+	for _, issue := range source.Issues {
+		if !onlinebulletins.InformationalReviewIssue(issue) && issue.Code != "layout_validation_required" && issue.Code != "layout_validation_failed" {
+			return result, recoveryBlocked("review_required")
+		}
 	}
 	snapshotDigest := sha256.Sum256(mustJSON(source))
 	var frozen *onlinebulletins.TemplateSettings

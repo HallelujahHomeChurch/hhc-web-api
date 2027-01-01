@@ -5,6 +5,8 @@ python3 scripts/test-deployment-config.py
 python3 scripts/test-public-release-evidence.py
 grep -Fq "name: 'CMS_DAPR_ENABLED', value: cmsDaprEnabled ? 'true' : 'false'" infra/main.bicep
 python3 scripts/test-release-runtime.py
+python3 scripts/test-bulletin-preflight-workflow.py
+python3 scripts/test-bulletin-recovery-workflow.py
 api_scale="$(awk '/^resource api / { in_api = 1; next } in_api && /^resource / { exit } in_api { print }' infra/main.bicep)"
 for expected in 'minReplicas: 1' 'maxReplicas: 12' "name: 'cpu-scaler'" "type: 'cpu'" "type: 'Utilization'" "value: '50'"; do
   printf '%s\n' "$api_scale" | grep -Fq "$expected"
@@ -83,7 +85,7 @@ from pathlib import Path
 raw=Path(sys.argv[1]).read_text().split('  deploy:\n',1)[1].split('  public_acceptance:\n',1)[0]
 steps={v.splitlines()[0]:v for v in raw.split('      - name: ')[1:]}
 login='Sign in as the CMS AI deployment principal'
-scoped={login,'Require distinct deployment authority','Reject destructive infrastructure changes','Deploy isolated bulletin extractor','Deploy API','Restore only the prior PDF route on the compatible image','Restore previous extractor trigger and image','Roll back failed runtime'}
+scoped={login,'Require distinct deployment authority','Reject destructive infrastructure changes','Deploy isolated bulletin extractor','Deploy API','Restore previous extractor trigger and image','Roll back failed runtime'}
 assert {k for k,v in steps.items() if 'AZURE_CONFIG_DIR: ${{ runner.temp }}/cms-ai-release' in v} == scoped
 assert raw.count('uses: azure/login@') == 2 and raw.count('AZURE_CONFIG_DIR:') == len(scoped)
 assert raw.index(login) < raw.index('Require distinct deployment authority') < raw.index('Reject destructive infrastructure changes')
@@ -595,14 +597,15 @@ if printf '%s\n%s\n' "$content_import_job" "$content_import_env" | grep -Eq 'mig
   exit 1
 fi
 
-test "$(grep -Fc 'az containerapp job start' "$workflow")" -eq 2
-grep -Fq 'az containerapp job start -g "$RESOURCE_GROUP" -n "$MIGRATION_JOB_NAME"' "$workflow"
+test "$(grep -Fc 'az containerapp job start' "$workflow")" -eq 1
+grep -Fq 'python3 scripts/bulletin-cutover-release.py prepare' "$workflow"
+grep -Fq 'run_control(group, job, api, action, payload)' scripts/bulletin-cutover-release.py
 grep -Fq 'Verify content import job image' "$workflow"
 grep -Fq 'CONTENT_IMPORT_JOB_NAME: hhc-web-content-import' "$workflow"
 grep -Fq 'az containerapp job show' "$workflow"
 grep -Fq '[[ "$content_import_image" == "$IMAGE_REF" ]]' "$workflow"
 release_update_line="$(grep -nF 'name: Update release jobs' "$workflow" | cut -d: -f1)"
-release_migration_start_line="$(grep -nF 'az containerapp job start -g "$RESOURCE_GROUP" -n "$MIGRATION_JOB_NAME"' "$workflow" | cut -d: -f1)"
+release_migration_start_line="$(grep -nF 'python3 scripts/bulletin-cutover-release.py prepare' "$workflow" | cut -d: -f1)"
 release_deploy_line="$(grep -nF 'name: Deploy API' "$workflow" | cut -d: -f1)"
 release_import_verify_line="$(grep -nF 'name: Verify content import job image' "$workflow" | cut -d: -f1)"
 release_rollback_line="$(grep -nF 'name: Roll back failed runtime' "$workflow" | cut -d: -f1)"
@@ -1137,11 +1140,12 @@ deploy=block.index('az deployment group create')
 smoke=block.index('SMOKE_MODE=forward ./scripts/smoke-release.sh')
 clear=block.rindex('echo "EXTRACTOR_RECOVERY_REQUIRED=false"')
 drain=block.index('python3 scripts/wait-bulletin-extractor-rollout.py')
-compatible=block.index('EXTRACTOR_COMPATIBLE_DEPLOYED=true')
+opened=block.index('python3 scripts/bulletin-cutover-release.py activate')
 producer=block.index('      - name: Deploy API')
-assert start < deploy < drain < compatible < producer < smoke < clear, 'Extractor must precede producer and retain legacy recovery through smoke'
-assert 'if [[ "$BULLETIN_LLM_EXTRACTION_ENABLED" == true ]]; then' in block[drain:compatible]
-assert "env.EXTRACTOR_COMPATIBLE_DEPLOYED != 'true'" in s, 'Queued LLM work must retain its compatible consumer during API rollback'
+assert s.index('python3 scripts/bulletin-cutover-release.py prepare') < s.index('      - name: Deploy isolated bulletin extractor')
+assert start < deploy < drain < producer < smoke < block.index('      - name: Verify bulletin wake transport while paused') < opened < clear, 'Bulletin gate opens only after both images, transport and smoke'
+assert s.index('python3 scripts/bulletin-cutover-release.py check-rollback') < s.index('./scripts/rollback-bulletin-extractor.sh',s.index('python3 scripts/bulletin-cutover-release.py check-rollback')) < s.index('python3 scripts/bulletin-cutover-release.py rollback')
+assert "steps.bulletin_cutover_rollback.outcome == 'success'" in s
 PYEXTRACTOR
 echo 'release policy verified'
 

@@ -28,6 +28,9 @@ func (r *Repository) importApprovedPaperLayout(ctx context.Context, issueID, ser
 		return result, err
 	}
 	defer tx.Rollback()
+	if err := requireBulletinCutoverOpen(ctx, tx); err != nil {
+		return onlinebulletins.SavedDraft{}, err
+	}
 
 	var canonical onlinebulletins.CanonicalMetadata
 	var canonicalVersion int64

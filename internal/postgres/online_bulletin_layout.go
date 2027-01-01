@@ -23,6 +23,9 @@ func (r *Repository) QueueOnlineBulletinLayout(ctx context.Context, documentID s
 		return "", err
 	}
 	defer tx.Rollback()
+	if err := requireBulletinCutoverOpen(ctx, tx); err != nil {
+		return "", err
+	}
 	var revision, version int64
 	var documentJSON []byte
 	var metadata onlinebulletins.CanonicalMetadata
@@ -90,6 +93,9 @@ func (r *Repository) ClaimOnlineBulletinLayout(ctx context.Context, now time.Tim
 		return nil, err
 	}
 	defer tx.Rollback()
+	if open, err := bulletinCutoverOpen(ctx, tx); err != nil || !open {
+		return nil, err
+	}
 	if _, err = tx.ExecContext(ctx, `UPDATE hhc_web.online_bulletin_layout_job SET status='failed',last_error_code='attempt_limit',lease_token=NULL,lease_until=NULL,updated_at=$1 WHERE attempts >= $2 AND (status='queued' OR (status='validating' AND lease_until <= $1))`, now, maxAttempts); err != nil {
 		return nil, err
 	}

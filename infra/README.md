@@ -167,21 +167,92 @@ network-isolated container limited to 1 CPU / 2 GiB without swap, and records it
 cgroup peak memory. It is not a measurement of production peak usage; record
 that separately before activation.
 
+The bulletin cutover bridge retains the predecessor recognition and update
+protocols on first adoption. The migration Job closes the durable bulletin
+gate before changing either image (on first installation, immediately after
+creating the gate). The initial unprotected predecessor does not acquire the
+gate lock, and can still admit old work or publish while paused. Initial
+deployment atomically installs a database write fence while pausing, and
+refuses the transaction if any bulletin claim remains in flight. A three-second
+DDL lock timeout fails closed. During this first window, defer all bulletin
+edits and PDF publication. Legacy outbox claims for online bulletins and PDF
+asset publication fail until the old API retires. Other outbox rows stay
+writable, although a legacy poller can stall behind the first blocked event.
+Only activation after inventory proof removes the triggers, in the same
+transaction as reopening. An interrupted first release requires the compatible
+repair workflow. Never manually remove the fence. Bridge writers and claims stop at the gate;
+the shared dispatcher skips only online-bulletin events and its linked
+automatic PDF workflow. Existing claims may persist results under their
+original lease. Delayed work and already authorized notifications retain their
+records.
+
+After the serving and extractor image digests, API revision/replica inventory,
+and extractor execution inventory match the candidate, the migration Job
+checks durable claims. A live or expired ambiguous claim blocks reopening;
+lease expiry alone cannot prove that a paid call did not occur. A protocol
+change additionally requires no executable old queued work, incomplete
+automatic authority or pending online intent. Resolve such cases under the
+protected prior pair or explicit staff review before proceeding. Successfully
+opening the gate writes its proof and a single durable content-free wake in
+one transaction. The previous exact protected pair is the rollback target
+while the release is paused. Returning to an unprotected image is refused even before the first successful
+bridge activation: it could bypass the paused gate. On incomplete inventory or
+unresolved claims, keep the bulletin gate closed; other outbox work and member
+reads continue. The original predecessor and CMS/watermark settings are read
+before the infrastructure preview on both first execution and rerun. A pending
+first installation may be repaired by the same run or a new, same-protocol
+protected release. The migration control binds the takeover to the pending
+generation and recorded ready/latest image identities; it preserves every
+attempt and records which exact revision passed runtime and availability
+checks. Mixed readiness requires matching alias, private pins and Dapr state
+across both exact templates. Unknown or incompatible revisions refuse further
+deployment. Positively observed inactive zero-replica revisions can age out;
+unknown retirements still block activation. Recovery reads the exact still-pending generation again before writes and
+requires terminal prior and current ARM deployments and resource provisioning.
+A missing activation response after a committed open does not authorize
+recovery. A proven completed generation retains its historical capture even
+when new snapshot fields differ; the next prepare uses a fresh capture. A
+pending generation with incomplete evidence still refuses recovery. First
+recovery preflight durably invalidates that exact candidate’s forward
+authority before checking external operations, so even a refused recovery
+cannot be followed by late verification, confirmation, or activation. Only
+a new compatible candidate can proceed forward. Watermark recovery remains independent of permission to restore the
+bulletin API/extractor pair, but only a proven deployment exposure in that
+pending generation permits it. Authorize the exact watermark recovery attempt
+durably before recreating the App; the original digest and recorded attempt
+identify a partially restored App across reruns and compatible repairs.
+The verified runtime recovery classification survives subsequent shell steps.
+Before watermark recovery, the Job image and RELEASE must match the original
+snapshot or a known forward deployment with its exact image and release
+parameters. The first verified recovery read is persisted before recovery
+writes and survives compatible takeovers. Authorization and later preflights
+must match that same identity, including confirmed absence; only a verified
+new forward watermark deployment can supersede it. The authorized identity
+is checked before App restoration, before pausing the Job, and after pausing
+it. Unknown or changed identity refuses recovery. The final read and ARM
+update are not atomic; deployment-side exclusion still needs independent proof.
+Authorization invalidates a late forward activation until a new verified
+candidate completes its watermark cutover. If rollback to the pair is refused,
+verify the retained API without reactivating the old revision; an incomplete
+rollout remains unaccepted.
+
 Release scans the extractor image, rejects unsafe what-if changes, deploys the
 exact digest, reads back the Job configuration and repeats the API smoke check.
 Before deployment, release captures the existing Job's Key Vault references,
 configuration and template; inline secret values are rejected. Recovery omits
 read-only `imageType` and empty provider-added `dapr`/`identitySettings` fields
-that the update schema rejects; configured or unknown variants fail closed. On failure after
-Job deployment starts, `rollback-bulletin-extractor.sh` restores this snapshot,
-pins the previous immutable image, explicitly clears the opposite trigger, and
-verifies provisioning, trigger configuration, image and activation. This restores
-the old Schedule on the first cutover, or the prior Event configuration later.
+that the update schema rejects; configured or unknown variants fail closed. On failure after Job deployment starts, the protected-pair rollback check must
+first authorize restoring the extractor. Then `rollback-bulletin-extractor.sh`
+restores this snapshot, pins the previous immutable image, explicitly clears
+the opposite trigger, and verifies provisioning, trigger configuration, image
+and activation. The first unprotected Schedule fallback remains unavailable;
+subsequent protected Event configurations can be restored.
 The existing Job and its image are required rollback sources; preserve its ACR
 digest. This cutover path does not bootstrap an absent extractor. Already-running
 executions may finish within their bounded deadline; leases prevent stale completion.
-Rollback never reverts database migrations. The release's full-template `--wake`
-execution checks queue send access and adopts old queued work without a cron.
+Rollback never reverts database migrations. While paused, the full-template
+`--wake` execution verifies queue transport; the guarded reopening transaction
+records a durable wake for the existing dispatcher, including delayed queued work.
 
 ## B1 broadcast writer rollout
 
@@ -333,9 +404,10 @@ Set enabled for CMS, assistantEnabled for the assistant and pdfEnabled for the e
 separate changes. First stage the complete pinned catalog with all flags
 false. Keep Azure settings available during the rollback window. Review a
 complete what-if for both resources, including scoped identity sets and the
-removed environment entries. If producer rollout fails after the extractor
-was accepted, restore the old PDF route on the compatible image. Do not
-downgrade a consumer that may already have new-format work. When no model
+removed environment entries. If producer rollout fails while the bulletin cutover is paused, restore only
+the recorded compatible pair and verify its complete execution inventory before
+reopening. Never downgrade a consumer that may already have executable
+new-format work. When no model
 route exists, first deploy the PDF route with BULLETIN_LLM_EXTRACTION_ENABLED
 set to false. Verify it before enabling extraction in a later release. Route
 preflight rejects activation without a restorable predecessor.

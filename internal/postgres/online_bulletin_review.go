@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -22,6 +23,11 @@ func (r *Repository) ConfirmOnlineBulletin(ctx context.Context, issueID, series,
 		return onlinebulletins.ConfirmedRevision{}, err
 	}
 	defer tx.Rollback()
+	if series == "general" && (locale == "zh-Hant" || locale == "zh-Hans") {
+		if err := requireBulletinCutoverOpen(ctx, tx); err != nil {
+			return onlinebulletins.ConfirmedRevision{}, err
+		}
+	}
 	result, err := r.confirmOnlineBulletinTx(ctx, tx, issueID, series, locale, input, actor, now, nil)
 	if err != nil {
 		return result, err
@@ -39,7 +45,7 @@ func (r *Repository) confirmOnlineBulletinTx(ctx context.Context, tx *sql.Tx, is
 	var canonicalVersion int64
 	var proof string
 	var documentJSON, issuesJSON []byte
-	err := tx.QueryRowContext(ctx, `SELECT d.id::text,d.version,d.local_revision,i.version,v.title,v.subtitle,i.issue_number,i.issue_date::text,r.document_json,r.review_issues,COALESCE(r.layout_validation_hash,'')
+	err := tx.QueryRowContext(ctx, `SELECT d.id::text,d.version,d.local_revision,i.version,v.title,v.subtitle,i.issue_number,i.issue_date::text,r.document_json,`+effectiveBulletinReview("r")+`,COALESCE(r.layout_validation_hash,'')
 	 FROM hhc_web.online_bulletin_document d JOIN hhc_web.bulletin_issue i ON i.id=d.issue_id
 	 JOIN hhc_web.bulletin_version v ON v.issue_id=i.id AND v.series=d.series AND v.locale=d.content_locale
 	 JOIN hhc_web.online_bulletin_revision r ON r.document_id=d.id AND r.revision=d.local_revision
@@ -91,7 +97,32 @@ func (r *Repository) confirmOnlineBulletinTx(ctx context.Context, tx *sql.Tx, is
 		return result, err
 	}
 	if count != 1 {
-		return result, bulletins.ErrConflict
+		var priorJSON []byte
+		err = tx.QueryRowContext(ctx, `SELECT accepted_issues FROM hhc_web.online_bulletin_confirmation WHERE document_id=$1 AND revision=$2 AND canonical_metadata=$3::jsonb AND layout_validation_hash=$4 AND page_count=$5`, result.DocumentID, result.Revision, canonicalJSON, proof, input.PageCount).Scan(&priorJSON)
+		if errors.Is(err, sql.ErrNoRows) {
+			return result, bulletins.ErrConflict
+		}
+		if err != nil {
+			return result, err
+		}
+		var prior []onlinebulletins.ReviewIssue
+		if json.Unmarshal(priorJSON, &prior) != nil || onlinebulletins.ValidateReview(issues, prior) == nil {
+			return result, bulletins.ErrConflict
+		}
+		// The original proof remains immutable; only findings still present in
+		// this exact Local can be explicitly accepted by a new human review.
+		for _, old := range prior {
+			if !slices.Contains(issues, old) {
+				return result, bulletins.ErrConflict
+			}
+		}
+		supplement, err := tx.ExecContext(ctx, `INSERT INTO hhc_web.online_bulletin_confirmation_supplement(document_id,revision,accepted_issues,created_by,created_at) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`, result.DocumentID, result.Revision, accepted, actor, now)
+		if err != nil {
+			return result, err
+		}
+		if n, err := supplement.RowsAffected(); err != nil || n != 1 {
+			return result, bulletins.ErrConflict
+		}
 	}
 	var extractor string
 	if err = tx.QueryRowContext(ctx, `SELECT extractor_version FROM hhc_web.online_bulletin_revision WHERE document_id=$1 AND revision=$2`, result.DocumentID, result.Revision).Scan(&extractor); err != nil {

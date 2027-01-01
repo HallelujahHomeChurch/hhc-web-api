@@ -92,6 +92,9 @@ func (r *Repository) ClaimOnlineBulletinUpdate(ctx context.Context, now time.Tim
 		return nil, err
 	}
 	defer tx.Rollback()
+	if open, err := bulletinCutoverOpen(ctx, tx); err != nil || !open {
+		return nil, err
+	}
 	if _, err = tx.ExecContext(ctx, `UPDATE hhc_web.online_bulletin_update_job SET status='superseded',lease_token=NULL,lease_until=NULL,updated_at=$1 WHERE status IN ('queued','planning') AND id NOT IN (SELECT u.id`+currentUpdateSource+` WHERE true`+validUpdateSource+` AND u.protocol_sha256=$2)`, now, onlinebulletins.UpdateProtocolSHA256()); err != nil {
 		return nil, err
 	}
@@ -248,7 +251,40 @@ func (r *Repository) CompleteOnlineBulletinUpdate(ctx context.Context, job onlin
 	if err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO hhc_web.online_bulletin_revision(document_id,issue_id,series,content_locale,revision,document_json,source_asset_checksum,template_version,extractor_version,content_hash,renderer_version,renderer_artifact_sha256,review_issues,created_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'[{"code":"layout_validation_required","blocking":true}]','bulletin-update')`, job.DocumentID, job.Input.Canonical.IssueID, job.Input.Canonical.Series, job.Input.Canonical.ContentLocale, revision, raw, document.SourceAssetChecksum, document.TemplateVersion, onlinebulletins.RecognitionExtractorVersion(), contentHash, document.LayoutManifest.RendererVersion, document.LayoutManifest.RendererArtifactSha256); err != nil {
+	// The semantic plan is not a human acceptance. Preserve the immutable source's
+	// findings and any unresolved findings on the preceding Local.
+	rows, err := tx.QueryContext(ctx, `SELECT `+effectiveBulletinReview("r")+` FROM hhc_web.online_bulletin_revision r JOIN hhc_web.online_bulletin_document d ON d.id=r.document_id
+ WHERE r.document_id=$1 AND (r.revision=$2 OR r.revision=d.local_revision AND NOT EXISTS(SELECT 1 FROM hhc_web.online_bulletin_effective_confirmation c WHERE c.document_id=r.document_id AND c.revision=r.revision AND c.layout_validation_hash=r.layout_validation_hash AND `+effectiveBulletinReviewAccepted("r", "c")+`))`, job.DocumentID, job.SourceRevision)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	issues := []onlinebulletins.ReviewIssue{{Code: "layout_validation_required", Blocking: true}}
+	seen := map[onlinebulletins.ReviewIssue]bool{issues[0]: true}
+	for rows.Next() {
+		var rawIssues []byte
+		var findings []onlinebulletins.ReviewIssue
+		if err = rows.Scan(&rawIssues); err != nil {
+			return err
+		}
+		if json.Unmarshal(rawIssues, &findings) != nil {
+			return onlinebulletins.ErrUpdatePlan
+		}
+		for _, issue := range findings {
+			if !seen[issue] && !onlinebulletins.InformationalReviewIssue(issue) {
+				issues = append(issues, issue)
+				seen[issue] = true
+			}
+		}
+	}
+	if err = rows.Err(); err != nil {
+		return err
+	}
+	rows.Close()
+	if len(issues) > 4096 {
+		return onlinebulletins.ErrUpdatePlan
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO hhc_web.online_bulletin_revision(document_id,issue_id,series,content_locale,revision,document_json,source_asset_checksum,template_version,extractor_version,content_hash,renderer_version,renderer_artifact_sha256,review_issues,created_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'bulletin-update')`, job.DocumentID, job.Input.Canonical.IssueID, job.Input.Canonical.Series, job.Input.Canonical.ContentLocale, revision, raw, document.SourceAssetChecksum, document.TemplateVersion, onlinebulletins.RecognitionExtractorVersion(), contentHash, document.LayoutManifest.RendererVersion, document.LayoutManifest.RendererArtifactSha256, mustJSON(issues)); err != nil {
 		return err
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE hhc_web.online_bulletin_document SET base_revision=$2,local_revision=$3,incoming_revision=NULL,updated_at=$4 WHERE id=$1`, job.DocumentID, job.SourceRevision, revision, now); err != nil {

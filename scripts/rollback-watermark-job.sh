@@ -42,13 +42,38 @@ ready_image() {
 
 app_exists="$(count '' "$WATERMARK_WORKER_APP_NAME")"
 job_exists="$(count job "$WATERMARK_JOB_NAME")"
+verify_job_identity() {
+  local present actual
+  present="$(count job "$WATERMARK_JOB_NAME")"
+  [[ "$present" == "$job_exists" ]] || return 1
+  actual='[]'
+  if [[ "$present" == 1 ]]; then
+    actual="$(az containerapp job show -g "$RESOURCE_GROUP" -n "$WATERMARK_JOB_NAME" --query properties.template.containers -o json --only-show-errors \
+      | jq -ce 'if type == "array" and length == 1 then .[0] | [.image, ([.env[]? | select(.name == "RELEASE" and (.secretRef | not)) | .value] | if length == 1 then .[0] else "" end)] else error("watermark container identity unavailable") end')"
+  fi
+  jq -en --argjson actual "$actual" --argjson expected "${BULLETIN_WATERMARK_JOB_IDENTITY:?missing durable watermark Job identity}" '$actual == $expected' >/dev/null
+}
+verify_job_identity || { echo 'Watermark Job identity differs from authorized recovery' >&2; exit 1; }
 if [[ "$app_exists" == 1 ]]; then
   # Releases no longer write the App, so a present App normally still runs the
   # captured revision. Anything else is restored by an exact revision copy.
-  [[ -n "$previous_app_image" && -n "${PREVIOUS_WORKER_REVISION:-}" ]] || { echo 'Watermark worker App exists without a captured revision' >&2; exit 1; }
-  if [[ "$(ready_image)" != "$previous_app_image" ]]; then
-    bash "$(dirname "$0")/rollback-watermark-worker.sh"
-    [[ "$(ready_image)" == "$target" ]] || { echo 'Restored watermark worker App is not healthy at the expected image' >&2; exit 1; }
+  if [[ -z "$previous_app_image" ]]; then
+    # A previous attempt may have recreated the App from the captured Job.
+    # Verify its exact rollback identity before completing the Job pause.
+    [[ "${BULLETIN_PREDECESSOR_RESTORED:-}" == 1 && "${BULLETIN_WATERMARK_MAY_HAVE_CHANGED:-}" == 1 && -n "$previous_job_image" && "$(ready_image)" == "$target" ]] ||
+      { echo 'Watermark worker App exists without a captured or recovered revision' >&2; exit 1; }
+    ready="$(az containerapp show -g "$RESOURCE_GROUP" -n "$WATERMARK_WORKER_APP_NAME" --query properties.latestReadyRevisionName -o tsv --only-show-errors)"
+    marker="$(az containerapp revision show -g "$RESOURCE_GROUP" -n "$WATERMARK_WORKER_APP_NAME" --revision "$ready" --query "properties.template.containers[0].env[?name=='RELEASE'].value | [0]" -o tsv --only-show-errors)"
+    [[ "$marker" =~ ^rollback-[0-9]+-[0-9]+$ ]] &&
+      jq -e --arg attempt "${marker#rollback-}" 'type == "array" and index($attempt) != null' <<<"${BULLETIN_WATERMARK_ROLLBACK_ATTEMPTS:-[]}" >/dev/null ||
+      { echo 'Watermark App is not a receipt for an authorized rollback attempt' >&2; exit 1; }
+    [[ "$(az containerapp show -g "$RESOURCE_GROUP" -n "$WATERMARK_WORKER_APP_NAME" --query properties.template.scale.minReplicas -o tsv --only-show-errors)" == 0 ]] || exit 1
+  else
+    [[ -n "${PREVIOUS_WORKER_REVISION:-}" ]] || exit 1
+    if [[ "$(ready_image)" != "$previous_app_image" ]]; then
+      bash "$(dirname "$0")/rollback-watermark-worker.sh"
+      [[ "$(ready_image)" == "$target" ]] || { echo 'Restored watermark worker App is not healthy at the expected image' >&2; exit 1; }
+    fi
   fi
   echo 'Watermark worker App retained at its previous revision'
 else
@@ -82,9 +107,11 @@ else
   [[ "$min" == 0 ]] || exit 1
 fi
 
+verify_job_identity || { echo 'Watermark Job identity changed during recovery' >&2; exit 1; }
 if [[ "$job_exists" == 1 ]]; then
   az containerapp job update -g "$RESOURCE_GROUP" -n "$WATERMARK_JOB_NAME" --max-executions 0 --only-show-errors --output none
   paused="$(az containerapp job show -g "$RESOURCE_GROUP" -n "$WATERMARK_JOB_NAME" --query properties.configuration.eventTriggerConfig.scale.maxExecutions -o tsv --only-show-errors)"
   [[ "$paused" == 0 ]] || { echo 'Watermark Job admission was not paused' >&2; exit 1; }
+  verify_job_identity || { echo 'Watermark Job identity changed during pause' >&2; exit 1; }
   echo 'Watermark Job admission paused (maxExecutions=0)'
 fi

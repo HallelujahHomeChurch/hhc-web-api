@@ -59,6 +59,11 @@ func (r *Repository) saveOnlineLocal(ctx context.Context, issueID, series, local
 		return result, err
 	}
 	defer tx.Rollback()
+	if series == "general" && (locale == "zh-Hant" || locale == "zh-Hans") {
+		if err := requireBulletinCutoverOpen(ctx, tx); err != nil {
+			return result, err
+		}
+	}
 	var canonicalVersion, local int64
 	var currentJSON, issuesJSON []byte
 	var extractor string
@@ -280,6 +285,9 @@ func (r *Repository) QueueOnlineBulletinExtraction(ctx context.Context, issueID 
 		return result, err
 	}
 	defer tx.Rollback()
+	if err := requireBulletinCutoverOpen(ctx, tx); err != nil {
+		return result, err
+	}
 	if input.HistorySource != nil {
 		result, err = r.stageHistoricalRecognition(ctx, tx, issueID, input, actor, now)
 		if err != nil {
@@ -391,7 +399,7 @@ func (r *Repository) queueOnlineBulletinExtractionTx(ctx context.Context, tx *sq
 				result.Job.ID, mustJSON(canonical)).Scan(&blocked, &changed); err != nil {
 				return result, err
 			}
-			if blocked || changed || metadataChanged || input.AutoPublish && epochChanged {
+			if result.Job.ErrorCode == "cutover_interrupted" || blocked || changed || metadataChanged || input.AutoPublish && epochChanged {
 				if !changed && !metadataChanged {
 					retrySource = result.Job.ID
 				}
@@ -531,9 +539,9 @@ func (r *Repository) OnlineBulletinState(ctx context.Context, issueID, series, l
 	// changes, without locking the editor's read against the worker or publisher.
 	err := r.db.QueryRowContext(ctx, `SELECT i.version,v.title,v.subtitle,i.issue_number,i.issue_date::text,v.status,
 	 COALESCE(d.id::text,''),COALESCE(d.version,0),COALESCE(d.draft_status,'notStarted'),d.base_revision,d.incoming_revision,d.published_revision,COALESCE(d.metadata_sync_pending,false),
-	 CASE WHEN rev.revision IS NOT NULL THEN jsonb_build_object('revision',rev.revision,'document',rev.document_json,'reviewIssues',rev.review_issues) END,
+	 CASE WHEN rev.revision IS NOT NULL THEN jsonb_build_object('revision',rev.revision,'document',rev.document_json,'reviewIssues',`+effectiveBulletinReview("rev")+`) END,
 	 pub.canonical_metadata,
-	 EXISTS(SELECT 1 FROM hhc_web.online_bulletin_confirmation c WHERE c.document_id=d.id AND c.revision=d.local_revision AND c.layout_validation_hash=rev.layout_validation_hash AND c.canonical_metadata=jsonb_build_object('title',v.title,'subtitle',v.subtitle,'issueNumber',i.issue_number,'date',i.issue_date::text)),
+	 EXISTS(SELECT 1 FROM hhc_web.online_bulletin_effective_confirmation c WHERE c.document_id=d.id AND c.revision=d.local_revision AND c.layout_validation_hash=rev.layout_validation_hash AND c.canonical_metadata=jsonb_build_object('title',v.title,'subtitle',v.subtitle,'issueNumber',i.issue_number,'date',i.issue_date::text) AND `+effectiveBulletinReviewAccepted("rev", "c")+`),
 	 COALESCE(
 	  (SELECT jsonb_build_object('id',e.id,'status',CASE WHEN e.status='failed' THEN 'failed' ELSE 'queued' END,'attempts',e.attempts,'errorCode',CASE WHEN e.last_error ~ '^[a-z0-9_]{1,64}$' THEN e.last_error ELSE CASE WHEN e.status='failed' THEN 'upload_request_failed' ELSE 'upload_source_pending' END END,'reviewIssues','[]'::jsonb)
 	   FROM (SELECT * FROM hhc_web.outbox_event WHERE aggregate_id=i.id AND event_type='bulletin.online.ensure_extraction' AND payload_json->>'assetId'=v.pdf_asset_id ORDER BY aggregate_version DESC LIMIT 1) e

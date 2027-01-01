@@ -8,6 +8,7 @@ trap 'rm -r -- "$tmp"' EXIT
 export PATH="$tmp:$PATH" API_APP_NAME=hhc-web-api RESOURCE_GROUP=fixture
 export GITHUB_ENV="$tmp/env" FIXTURE_VERSION=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 export FIXTURE_REVISION=hhc-web-api--0000298
+export CMS_PRIVATE_SERVICE_PREVIOUS_VERSIONS='{}'
 cat >"$tmp/az" <<'MOCK'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -30,7 +31,7 @@ case "$*" in
       exit 0
     fi
     jq -nc --arg identity "$identity" --arg url "$url" --argjson inline "$inline" '{
-      latest:env.FIXTURE_REVISION, ready:env.FIXTURE_REVISION, mode:"Single",
+      latest:(env.FIXTURE_LATEST // env.FIXTURE_REVISION), ready:env.FIXTURE_REVISION, mode:"Single",
       ingress:{external:(env.FIXTURE_STATE == "unsafe-ingress"),allowInsecure:false,targetPort:8082,transport:"Auto",fqdn:"hhc-web-api.internal.example.eastasia.azurecontainerapps.io",traffic:[{latestRevision:true,weight:100}]},
       dapr:{enabled:(env.FIXTURE_STATE != "dapr-off"),appId:"hhc-web-api",appPort:8082}, identities:{($identity):{}},
       credential:(if ["enabled","retained","inline"] | index(env.FIXTURE_STATE)
@@ -56,6 +57,14 @@ case "$*" in
       .privateBindings = ($pins | map({name:.name,ref:.secret,inline:$inline}))
     else . end' ;;
   'containerapp revision show '*)
+    if [[ "$*" == *'ends_with(name,'* ]]; then
+      if [[ "${FIXTURE_MIXED_BINDINGS:-}" == true && "$*" == *"--revision $FIXTURE_LATEST "* ]]; then
+        echo '[{"name":"CMS_DAPR_ENABLED","ref":null,"value":"false"}]'
+      else
+        echo '[]'
+      fi
+      exit 0
+    fi
     case "$FIXTURE_STATE" in
       enabled) jq -nc --argjson inline "$inline" '[{inline:$inline,ref:"cms-gateway-locations-token"}]' ;;
       inline) echo '[{"ref":null,"inline":true}]' ;;
@@ -115,6 +124,17 @@ if FIXTURE_STATE=disabled CMS_LOCATIONS_ENABLED=false CMS_LOCATIONS_VERSION="$FI
     ./scripts/cms-locations-release.sh verify "$FIXTURE_REVISION" 2>/dev/null; then
   echo 'CMS alias readback accepted a missing retained reference after rollback' >&2
   exit 1
+fi
+FIXTURE_STATE=disabled FIXTURE_LATEST=hhc-web-api--pending CMS_LOCATIONS_ENABLED=false CMS_LOCATIONS_VERSION='' \
+    ./scripts/cms-locations-release.sh verify-serving "$FIXTURE_REVISION" hhc-web-api--pending
+if FIXTURE_STATE=disabled FIXTURE_LATEST=hhc-web-api--pending FIXTURE_MIXED_BINDINGS=true CMS_LOCATIONS_ENABLED=false CMS_LOCATIONS_VERSION='' \
+    ./scripts/cms-locations-release.sh verify-serving "$FIXTURE_REVISION" hhc-web-api--pending 2>/dev/null; then
+  echo 'Mixed revision private bindings were accepted' >&2; exit 1
+fi
+if FIXTURE_STATE=enabled FIXTURE_PRIVATE=active CMS_LOCATIONS_ENABLED=true CMS_LOCATIONS_VERSION="$FIXTURE_VERSION" \
+    CMS_LOCATIONS_PREVIOUS_ENABLED=true CMS_LOCATIONS_PREVIOUS_VERSION="$FIXTURE_VERSION" \
+    ./scripts/cms-locations-release.sh verify-rollback "$FIXTURE_REVISION" 2>/dev/null; then
+  echo 'Rollback accepted a different private pin' >&2; exit 1
 fi
 for mode in retained disabled; do
   FIXTURE_STATE="$mode" CMS_LOCATIONS_ENABLED=true CMS_LOCATIONS_VERSION="$FIXTURE_VERSION" \

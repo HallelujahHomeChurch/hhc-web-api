@@ -44,6 +44,11 @@ func (r *Repository) StartPublishSelection(ctx context.Context, issue string, in
 	if canonical != expected {
 		return bulletins.Workflow{}, bulletins.ErrPrecondition
 	}
+	if input.Series == "general" && input.Locale == "zh-Hant" && (enabled || input.OnlinePublication != "") {
+		if err := requireBulletinCutoverOpen(ctx, tx); err != nil {
+			return bulletins.Workflow{}, err
+		}
+	}
 	if input.PreserveHistoricalReading {
 		if enabled || input.Series != "general" || input.Locale != "zh-Hans" || input.NotifySubscribers || input.OnlinePublication != "" || input.OnlineVersion != nil || input.VerifiedHistory != nil {
 			return bulletins.Workflow{}, bulletins.ErrInvalid

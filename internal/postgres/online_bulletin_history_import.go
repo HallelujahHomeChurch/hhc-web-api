@@ -38,6 +38,9 @@ func (r *Repository) ImportHistoryDraft(ctx context.Context, issueID string, inp
 		return out, err
 	}
 	defer tx.Rollback()
+	if err := requireBulletinCutoverOpen(ctx, tx); err != nil {
+		return out, err
+	}
 	var canonical onlinebulletins.CanonicalMetadata
 	err = tx.QueryRowContext(ctx, `SELECT v.title,v.subtitle,i.issue_number,i.issue_date::text`+historicalSourceSQL+`
  AND i.id=$1 AND i.version=$2 AND v.pdf_asset_id=$3 AND v.pdf_sha256=$4

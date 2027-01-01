@@ -20,7 +20,7 @@ const independentPDFEligibility = ` FROM hhc_web.bulletin_independent_release b 
 
 // The issue lock serializes branch submission, revocation and projection writes.
 // Empty issue picks up a deferred submission when another edition was publishing.
-func (r *Repository) scheduleIndependentPDF(ctx context.Context, tx *sql.Tx, issue string, now time.Time) (bool, error) {
+func (r *Repository) scheduleIndependentPDF(ctx context.Context, tx *sql.Tx, issue string, now time.Time, retryActor string) (bool, error) {
 	var intent, actor, request, checksum string
 	var version int64
 	var notify bool
@@ -33,7 +33,11 @@ func (r *Repository) scheduleIndependentPDF(ctx context.Context, tx *sql.Tx, iss
 	if err != nil {
 		return false, err
 	}
-	ctx = auditclient.WithProvenance(ctx, actor, request)
+	if retryActor == "" {
+		ctx = auditclient.WithProvenance(ctx, actor, request)
+	} else {
+		actor = retryActor
+	}
 	w, err := r.startBulletinPublishTx(ctx, tx, issue, "general", "zh-Hant", version, notify, actor, now)
 	if err != nil {
 		return false, err

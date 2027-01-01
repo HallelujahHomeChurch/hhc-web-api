@@ -17,8 +17,14 @@ import (
 )
 
 func main() {
+	cutover := flag.String("bulletin-cutover", "", "prepare, check-rollback, activate or rollback the bulletin bridge")
+	cutoverInput := flag.String("bulletin-cutover-input", "", "immutable image pair and execution inventory JSON")
 	publicIDs := flag.String("recording-public-ids", "", "plan counts or apply one batch of at most 100; does not run schema migrations")
 	flag.Parse()
+	if *cutover != "" && *publicIDs != "" || *cutover == "" && *cutoverInput != "" {
+		fmt.Fprintln(os.Stderr, "bulletin cutover is a separate migration operation")
+		os.Exit(2)
+	}
 	if *publicIDs != "" && *publicIDs != "plan" && *publicIDs != "apply" {
 		fmt.Fprintln(os.Stderr, "recording-public-ids must be plan or apply")
 		os.Exit(2)
@@ -40,7 +46,11 @@ func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	run := runMigrations
-	if *publicIDs != "" {
+	if *cutover != "" {
+		run = func(ctx context.Context, db *sql.DB) error {
+			return runBulletinCutover(ctx, db, *cutover, *cutoverInput)
+		}
+	} else if *publicIDs != "" {
 		run = func(ctx context.Context, db *sql.DB) error {
 			return runRecordingPublicIDs(ctx, db, *publicIDs == "apply")
 		}

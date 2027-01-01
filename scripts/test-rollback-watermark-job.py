@@ -41,7 +41,13 @@ elif args[:3] == ['containerapp', 'job', 'update']:
         sys.exit(0)
     state['max_executions'] = int(value('--max-executions')); save()
 elif args[:3] == ['containerapp', 'job', 'show']:
-    print(state['max_executions'])
+    if 'template.containers' in value('--query'):
+        image=state['job_image']
+        if 'job_image_after_restore' in state and state.get('deploy_params'):
+            image=state['job_image_after_restore']
+        print(json.dumps([{'image':image,'env':[{'name':'RELEASE','value':state['job_release']}]}]))
+    else:
+        print(state['max_executions'])
 elif args[:3] == ['deployment', 'group', 'create']:
     params = dict(p.split('=', 1) for p in args[args.index('--parameters') + 1:] if '=' in p and not p.startswith('--'))
     state['deploy_params'] = params
@@ -49,6 +55,7 @@ elif args[:3] == ['deployment', 'group', 'create']:
         state['app'] = True
         state['revision'] = 'hhc-web-bulletin-worker--recreated'
         state['image'] = state.get('recreate_image') or params['watermarkWorkerImage']
+        state['release'] = params['release']
         state['ready_after'] = state.get('ready_delay', 0)
     save()
 elif args[:3] == ['containerapp', 'revision', 'copy']:
@@ -67,6 +74,8 @@ elif args[:2] == ['containerapp', 'show']:
     else:
         print(state['revision'])
 elif args[:3] == ['containerapp', 'revision', 'show']:
+    if 'RELEASE' in value('--query'):
+        print(state.get('release','')); sys.exit(0)
     if value('--query') == 'properties.template.containers[0].image':
         print(state['image']); sys.exit(0)
     print(json.dumps({'image': state['image'], 'active': state.get('active', True), 'health': state.get('health', 'Healthy'), 'running': state.get('running', 'Running')}))
@@ -78,7 +87,7 @@ else:
 
 class RollbackWatermarkJob(unittest.TestCase):
     def run_rollback(self, state, **env_overrides):
-        defaults = {'app': False, 'job': True, 'max_executions': 20, 'revision': 'hhc-web-bulletin-worker--previous', 'image': APP_IMAGE}
+        defaults = {'app': False, 'job': True, 'max_executions': 20, 'revision': 'hhc-web-bulletin-worker--previous', 'image': APP_IMAGE, 'job_image': JOB_IMAGE, 'job_release':'b'*40}
         state = {**defaults, **state}
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -97,9 +106,10 @@ class RollbackWatermarkJob(unittest.TestCase):
                    'IMAGE_REF': API_IMAGE, 'RUNTIME_CPU': '0.5', 'RUNTIME_MEMORY': '1Gi',
                    'BULLETIN_WATERMARK_PRIVACY_VERSION': 'privacy-test', 'BULLETIN_EXTRACTOR_ASSET_AUDIENCE': 'api://asset-api',
                    'BULLETIN_WORKER_IDENTITY_ENABLED': 'false', 'BULLETIN_WORKER_ASSET_AUTH': 'dapr',
-                   'GITHUB_RUN_ID': '123', 'GITHUB_RUN_ATTEMPT': '2'}
+                   'GITHUB_RUN_ID': '123', 'GITHUB_RUN_ATTEMPT': '2',
+                   'BULLETIN_WATERMARK_JOB_IDENTITY': json.dumps([JOB_IMAGE,'b'*40] if state['job'] else [])}
             env.update(env_overrides)
-            result = subprocess.run(['bash', 'scripts/rollback-watermark-job.sh'], env=env,
+            result = subprocess.run(['bash', os.environ.get('HHC_TEST_ROLLBACK_SCRIPT','scripts/rollback-watermark-job.sh')], env=env,
                                     capture_output=True, text=True, timeout=30)
             events = [json.loads(line) for line in (root / 'events').read_text().splitlines()] if (root / 'events').exists() else []
             return result, events, json.loads((root / 'state.json').read_text())
@@ -149,6 +159,24 @@ class RollbackWatermarkJob(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(state['deploy_params']['watermarkWorkerImage'], JOB_IMAGE)
         self.assertEqual(state['image'], JOB_IMAGE)
+
+    def test_rerun_after_job_fallback_app_was_recreated(self):
+        overrides=dict(PREVIOUS_WORKER_IMAGE_REF='',PREVIOUS_WORKER_REVISION='',
+                       PREVIOUS_WATERMARK_JOB_IMAGE_REF=JOB_IMAGE,
+                       BULLETIN_PREDECESSOR_RESTORED='1',BULLETIN_WATERMARK_MAY_HAVE_CHANGED='1',
+                       BULLETIN_WATERMARK_ROLLBACK_ATTEMPTS='["123-1","401-1"]')
+        result,events,state=self.run_rollback({'app':True,'image':JOB_IMAGE,'release':'rollback-123-1'},**overrides)
+        self.assertEqual(result.returncode,0,result.stderr)
+        self.assertEqual(state['max_executions'],0)
+        self.assertEqual([event[:3] for event in self.writes(events)],[['containerapp','job','update']])
+        result,events,state=self.run_rollback({'app':True,'image':JOB_IMAGE,'release':'rollback-401-1'},GITHUB_RUN_ID='402',**overrides)
+        self.assertEqual(result.returncode,0,result.stderr)
+        self.assertEqual([event[:3] for event in self.writes(events)],[['containerapp','job','update']])
+        for bad in ('unrelated','rollback-456-1','rollback-123-2'):
+            result,events,state=self.run_rollback({'app':True,'image':JOB_IMAGE,'release':bad},**overrides)
+            self.assertNotEqual(result.returncode,0)
+            self.assertEqual(self.writes(events),[])
+            self.assertEqual(state['max_executions'],20)
 
     def test_job_absent_restores_app_without_job_writes(self):
         for app in (True, False):
@@ -219,6 +247,18 @@ class RollbackWatermarkJob(unittest.TestCase):
                                               PREVIOUS_WATERMARK_JOB_IMAGE_REF=JOB_IMAGE)
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(self.writes(events), [])
+
+    def test_foreign_job_before_restore_is_never_mutated(self):
+        result, events, state = self.run_rollback({'job_image': NEW_IMAGE})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.writes(events), [])
+        self.assertEqual(state['max_executions'], 20)
+
+    def test_job_drift_during_app_restore_refuses_pause(self):
+        result, events, state = self.run_rollback({'job_image_after_restore': NEW_IMAGE})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse([e for e in events if e[:3] == ['containerapp','job','update']])
+        self.assertEqual(state['max_executions'], 20)
 
     def test_job_pause_readback_is_required(self):
         result, _, _ = self.run_rollback({'app': True, 'ignore_pause': True})

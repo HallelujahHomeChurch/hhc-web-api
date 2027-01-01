@@ -8,6 +8,7 @@ fixture="$(mktemp)"
 psql_bin="$(command -v psql || true)"
 [[ -n "$psql_bin" ]] || psql_bin="/opt/homebrew/opt/libpq/bin/psql"
 admin_dsn="${TEST_POSTGRES_DSN:-}"
+port="${HHC_WEB_BOOTSTRAP_TEST_PORT:-5432}"
 cleanup() {
   rm -f "$fixture"
   if [[ -n "$admin_dsn" ]]; then
@@ -59,6 +60,9 @@ SQL
 SET ROLE hhc_web;
 CREATE SCHEMA hhc_web;
 CREATE TABLE hhc_web.owned_by_runtime(id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY);
+CREATE TABLE hhc_web.bulletin_cutover(singleton boolean PRIMARY KEY,paused boolean,recognition_protocol text,update_protocol text,capture jsonb,writer_release text);
+CREATE TABLE hhc_web.bulletin_cutover_recovery(id bigint);
+CREATE TABLE hhc_web.bulletin_cutover_generation(generation text);
 RESET ROLE;
 SQL
 
@@ -66,7 +70,7 @@ printf '{"PG_ADMIN_PASSWORD":"bootstrap-password","HHC_WEB_MIGRATE_DB_PASSWORD":
 for _ in 1 2; do
   HHC_ENV_FILE="$fixture" \
   HHC_WEB_DB_HOST=127.0.0.1 \
-  HHC_WEB_DB_PORT=5432 \
+  HHC_WEB_DB_PORT="$port" \
   HHC_WEB_DB_NAME=hhc_web_bootstrap_test \
   HHC_WEB_DB_ADMIN_USER=bootstrap_admin \
   HHC_WEB_DB_SSLMODE=disable \
@@ -81,22 +85,29 @@ SELECT tableowner FROM pg_tables WHERE schemaname='hhc_web' AND tablename='owned
 SELECT has_table_privilege('hhc_web','hhc_web.owned_by_runtime','INSERT');
 SELECT has_schema_privilege('hhc_web','hhc_web','CREATE');
 SELECT has_table_privilege('hhc_web','public.schema_migrations','UPDATE');
+SELECT has_column_privilege('hhc_web','hhc_web.bulletin_cutover','paused','UPDATE');
+SELECT has_column_privilege('hhc_web','hhc_web.bulletin_cutover','singleton','UPDATE');
+SELECT has_column_privilege('hhc_web','hhc_web.bulletin_cutover','capture','SELECT');
+SELECT has_table_privilege('hhc_web','hhc_web.bulletin_cutover_recovery','SELECT');
+SELECT has_column_privilege('hhc_web','hhc_web.bulletin_cutover','writer_release','SELECT');
+SELECT has_column_privilege('hhc_web','hhc_web.bulletin_cutover','writer_release','UPDATE');
+SELECT has_table_privilege('hhc_web','hhc_web.bulletin_cutover_generation','INSERT');
 SQL
 )"
-verification="$(tail -n 5 <<<"$verification")"
-[[ "$verification" == $'hhc_web_migrate\nhhc_web_migrate\nt\nf\nf' ]]
+verification="$(tail -n 12 <<<"$verification")"
+[[ "$verification" == $'hhc_web_migrate\nhhc_web_migrate\nt\nf\nf\nf\nt\nf\nf\nt\nf\nf' ]]
 
 PGPASSWORD=runtime-password "$psql_bin" \
-  'postgres://hhc_web@127.0.0.1:5432/hhc_web_bootstrap_test?sslmode=disable' \
+  "postgres://hhc_web@127.0.0.1:$port/hhc_web_bootstrap_test?sslmode=disable" \
   --set=ON_ERROR_STOP=1 -c 'INSERT INTO hhc_web.owned_by_runtime DEFAULT VALUES' >/dev/null
 if PGPASSWORD=runtime-password "$psql_bin" \
-  'postgres://hhc_web@127.0.0.1:5432/hhc_web_bootstrap_test?sslmode=disable' \
+  "postgres://hhc_web@127.0.0.1:$port/hhc_web_bootstrap_test?sslmode=disable" \
   --set=ON_ERROR_STOP=1 -c 'CREATE TABLE hhc_web.forbidden(id bigint)' >/dev/null 2>&1; then
   echo "runtime role unexpectedly created a table" >&2
   exit 1
 fi
 if PGPASSWORD=runtime-password "$psql_bin" \
-  'postgres://hhc_web@127.0.0.1:5432/hhc_web_bootstrap_test?sslmode=disable' \
+  "postgres://hhc_web@127.0.0.1:$port/hhc_web_bootstrap_test?sslmode=disable" \
   --set=ON_ERROR_STOP=1 -c "INSERT INTO public.schema_migrations(version) VALUES('forbidden')" >/dev/null 2>&1; then
   echo "runtime role unexpectedly modified migration history" >&2
   exit 1
