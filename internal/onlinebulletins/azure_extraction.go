@@ -152,7 +152,7 @@ func FixedRecognitionProtocolSHA256() string {
 const completenessInstructions = "Independently recheck completeness. Account for every permitted source range, especially single glyphs near page edges, headings, bylines, continuation boundaries and outlined text. Verify any excluded label against its position and role. Never infer missing wording."
 
 func recognitionProtocol(version string) string {
-	data, _ := json.Marshal([]any{48, completenessInstructions, RecognitionDeployment, RecognitionModelName, version, recognitionInstructions, recognitionVerificationInstructions, recognitionSchema(), 16384, "low", "high"})
+	data, _ := json.Marshal([]any{49, completenessInstructions, RecognitionDeployment, RecognitionModelName, version, recognitionInstructions, recognitionVerificationInstructions, recognitionSchema(), 16384, "low", "high"})
 	digest := sha256.Sum256(data)
 	return hex.EncodeToString(digest[:])
 }
@@ -204,7 +204,7 @@ func (c *AzureExtractor) recognizePage(parent context.Context, input Recognition
 		Native       []sourceText             `json:"native"`
 		Images       []RecognitionImage       `json:"images"`
 		Frames       []RecognitionFrame       `json:"frames"`
-	}{previous, input.Continuation, input.Canonical, input.Page, input.TotalPages, input.Width, input.Height, native, input.Images, input.Frames})
+	}{previous, semanticContinuation(input.Continuation), input.Canonical, input.Page, input.TotalPages, input.Width, input.Height, native, input.Images, input.Frames})
 	if err != nil || len(source) > 4<<20 {
 		return result, usage, ErrRecognition
 	}

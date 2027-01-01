@@ -7,6 +7,7 @@ import (
 
 // A checkpoint is private job-owned evidence, never an API-supplied draft/proof.
 type RecognitionCheckpoint struct {
+	ReusedFrom     string            `json:"reusedFrom,omitempty"`
 	Canonical      CanonicalMetadata `json:"canonical"`
 	Page           int               `json:"page"`
 	Phase          string            `json:"phase"`

@@ -25,7 +25,7 @@ func lockRecognitionCheckpointLease(ctx context.Context, tx *sql.Tx, job onlineb
  JOIN hhc_web.bulletin_issue i ON i.id=j.issue_id
  WHERE j.id=$1 AND j.lease_token=$2 AND j.lease_until>$3 AND j.status='parsing' AND NOT j.superseded
  AND j.source_asset_id=$4 AND j.source_asset_checksum=$5 AND v.pdf_asset_id=j.source_asset_id AND v.pdf_sha256=j.source_asset_checksum
- AND jsonb_build_object('title',v.title,'subtitle',v.subtitle,'issueNumber',i.issue_number,'date',i.issue_date::text)=$6::jsonb AND COALESCE(j.recheck_of::text,'')=$7 FOR UPDATE OF j`, job.ID, job.LeaseToken, now, job.SourceAssetID, job.SourceAssetChecksum, mustJSON(job.Canonical.Metadata), job.RecheckOf).Scan(&id)
+ AND jsonb_build_object('title',v.title,'subtitle',v.subtitle,'issueNumber',i.issue_number,'date',i.issue_date::text)=$6::jsonb AND COALESCE(j.recheck_of::text,'')=$7 AND j.recheck_mask=$8 FOR UPDATE OF j`, job.ID, job.LeaseToken, now, job.SourceAssetID, job.SourceAssetChecksum, mustJSON(job.Canonical.Metadata), job.RecheckOf, job.RecheckMask).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return onlinebulletins.ErrExtractionLease
 	}
@@ -152,7 +152,7 @@ func (r *Repository) SaveRecognitionCheckpoint(ctx context.Context, job onlinebu
 func copyVerifiedRecognitionPrefix(ctx context.Context, tx *sql.Tx, oldJob, newJob string) error {
 	_, err := tx.ExecContext(ctx, `INSERT INTO hhc_web.online_bulletin_recognition_checkpoint
 		(id,job_id,source_page,phase,input_sha256,protocol_sha256,deployment,model_version,checkpoint_json,created_at)
-		SELECT gen_random_uuid(),$2,source_page,phase,input_sha256,protocol_sha256,deployment,model_version,checkpoint_json,created_at
+		SELECT gen_random_uuid(),$2,source_page,phase,input_sha256,protocol_sha256,deployment,model_version,checkpoint_json || jsonb_build_object('reusedFrom',$1::uuid::text),created_at
 		FROM (SELECT c.*,row_number() OVER (ORDER BY source_page) AS ordinal
 		      FROM hhc_web.online_bulletin_recognition_checkpoint c
 		      JOIN hhc_web.online_bulletin_extraction_job old ON old.id=c.job_id

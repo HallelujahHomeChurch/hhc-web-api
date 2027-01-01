@@ -369,16 +369,18 @@ func queueIncompleteRecheck(ctx context.Context, tx *sql.Tx, job onlinebulletins
 		return false, err
 	}
 	var source string
-	err := tx.QueryRowContext(ctx, `SELECT e.id::text`+currentUpdateSource+`
+	var checkpoints []byte
+	var local bool
+	err := tx.QueryRowContext(ctx, `SELECT e.id::text,u.checkpoint_json,e.recheck_of IS NOT NULL`+currentUpdateSource+`
  WHERE u.id=$1 AND u.status='failed' AND u.last_error_code='source_not_ready'
- AND u.protocol_sha256=$2 AND e.extractor_version=$3 AND e.recheck_of IS NULL AND e.id=$4 AND i.id=$5
+ AND u.protocol_sha256=$2 AND e.extractor_version=$3 AND (e.recheck_of IS NULL OR (e.recheck_mask<>0 AND EXISTS(SELECT FROM hhc_web.online_bulletin_recognition_checkpoint c WHERE c.job_id=e.id AND c.phase='verified' AND c.checkpoint_json ? 'reusedFrom'))) AND e.id=$4 AND i.id=$5
  AND e.series='general' AND e.content_locale='zh-Hant' AND i.issue_number>=1739
  AND e.history_issue_version IS NULL AND e.result_revision=u.source_revision
  AND e.authorizer_id IS NOT NULL AND NOT d.metadata_sync_pending
  AND u.checkpoint_json#>>'{0,plan,readiness}'='incomplete'
  AND u.checkpoint_json#>>'{1,plan,readiness}'='incomplete'
  AND NOT `+unknownUpdateAttempt+` AND NOT `+sourceRequiresHumanReview+validUpdateSource+`
- FOR UPDATE OF e,d,v`, job.ID, onlinebulletins.UpdateProtocolSHA256(), onlinebulletins.RecognitionExtractorVersion(), job.ExtractionJobID, job.Input.Canonical.IssueID).Scan(&source)
+ FOR UPDATE OF e,d,v`, job.ID, onlinebulletins.UpdateProtocolSHA256(), onlinebulletins.RecognitionExtractorVersion(), job.ExtractionJobID, job.Input.Canonical.IssueID).Scan(&source, &checkpoints, &local)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -388,15 +390,23 @@ func queueIncompleteRecheck(ctx context.Context, tx *sql.Tx, job onlinebulletins
 	if _, err = tx.ExecContext(ctx, `UPDATE hhc_web.online_bulletin_extraction_job SET superseded=true,updated_at=$2 WHERE id=$1`, source, now); err != nil {
 		return false, err
 	}
+	var attempts []onlinebulletins.UpdateAttempt
+	if json.Unmarshal(checkpoints, &attempts) != nil {
+		return false, onlinebulletins.ErrUpdatePlan
+	}
+	var mask int64
+	if !local {
+		mask = onlinebulletins.RepairMask(attempts, len(job.Input.Evidence.Pages))
+	}
 	id := platform.NewID()
 	_, err = tx.ExecContext(ctx, `INSERT INTO hhc_web.online_bulletin_extraction_job
  (id,document_id,issue_id,series,content_locale,source_asset_id,source_asset_checksum,template_version,extractor_version,
  available_at,created_at,updated_at,template_snapshot_json,learning_rules_json,authorizer_id,authorizer_request_id,
- auto_publish,requested_metadata,publication_intent_id,publication_intent_epoch,recheck_of)
+ auto_publish,requested_metadata,publication_intent_id,publication_intent_epoch,recheck_of,recheck_mask)
  SELECT $1,document_id,issue_id,series,content_locale,source_asset_id,source_asset_checksum,template_version,extractor_version,
  $2,$2,$2,template_snapshot_json,learning_rules_json,authorizer_id,authorizer_request_id,
- auto_publish,snapshot_json->'canonicalMetadata',publication_intent_id,publication_intent_epoch,$3
- FROM hhc_web.online_bulletin_extraction_job WHERE id=$4`, id, now, job.ID, source)
+ auto_publish,snapshot_json->'canonicalMetadata',publication_intent_id,publication_intent_epoch,$3,$5
+ FROM hhc_web.online_bulletin_extraction_job WHERE id=$4`, id, now, job.ID, source, mask)
 	if err != nil {
 		return false, err
 	}

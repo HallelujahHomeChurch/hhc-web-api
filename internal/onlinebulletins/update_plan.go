@@ -38,6 +38,7 @@ type UpdateChoice struct {
 
 // No replacement text, coordinates, URLs, authorization or publication actions.
 type UpdatePlan struct {
+	MissingPages   []int                     `json:"missingPages,omitempty"`
 	MetadataChoice string                    `json:"metadataChoice"`
 	Readiness      string                    `json:"readiness"`
 	ChangeKind     string                    `json:"changeKind"`
@@ -110,6 +111,18 @@ func UpdateInputSHA256(input UpdateInput) (string, error) {
 func updateHash(raw []byte) string { sum := sha256.Sum256(raw); return hex.EncodeToString(sum[:]) }
 
 func mergeUpdatePlan(input UpdateInput, plan UpdatePlan) (Document, error) {
+	if len(plan.MissingPages) > 0 {
+		if plan.Readiness != "incomplete" || input.DerivedSource != nil || len(plan.MissingPages) > 40 {
+			return Document{}, ErrUpdatePlan
+		}
+		var seen [41]bool
+		for _, n := range plan.MissingPages {
+			if n < 1 || n > 40 || n > len(input.Evidence.Pages) || input.Evidence.Pages[n-1].Number != n || seen[n] {
+				return Document{}, ErrUpdatePlan
+			}
+			seen[n] = true
+		}
+	}
 	if !slices.Contains([]string{"source", "local"}, plan.MetadataChoice) || plan.MetadataChoice == "local" && input.LocalMetadata == nil {
 		return Document{}, ErrUpdatePlan
 	}

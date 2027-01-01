@@ -39,6 +39,9 @@ func seedAutomaticUpdateWithRenderer(t *testing.T, db *sql.DB, now time.Time, ve
 	candidate.Document.TemplateSnapshot = job.TemplateSnapshot
 	candidate.Document.LayoutManifest.RendererVersion, candidate.Document.LayoutManifest.RendererArtifactSha256 = version, digest
 	candidate.Evidence.Pages = []onlinebulletins.GeometryPage{{Number: 1, Texts: []onlinebulletins.GeometryText{{Text: "987654期 2099-12-30"}}}}
+	for i := 2; i <= 4; i++ {
+		candidate.Evidence.Pages = append(candidate.Evidence.Pages, onlinebulletins.GeometryPage{Number: i})
+	}
 	candidate.Recognition = &onlinebulletins.RecognitionEvidence{ProtocolSHA256: onlinebulletins.RecognitionProtocolSHA256(), Deployment: onlinebulletins.RecognitionDeployment, ModelVersion: onlinebulletins.RecognitionModelVersion, SourceSHA256: job.SourceAssetChecksum}
 	for p := 1; p <= 4; p++ {
 		candidate.Recognition.Pages = append(candidate.Recognition.Pages, onlinebulletins.RecognitionPageEvidence{Page: p, InputSHA256: strings.Repeat("b", 64), SemanticSHA256: strings.Repeat("c", 64), Usage: onlinebulletins.RecognitionUsage{Model: onlinebulletins.RecognitionModelName, Requests: 2}})
@@ -373,7 +376,7 @@ func TestAutomaticUpdateAttemptReservation(t *testing.T) {
 }
 
 func TestIncompleteSourceRecheck(t *testing.T) {
-	for _, scenario := range []string{"repaired", "unchanged", "still-incomplete", "disagreement", "revoked", "edited", "source-review"} {
+	for _, scenario := range []string{"localized", "repaired", "unchanged", "still-incomplete", "disagreement", "revoked", "edited", "source-review"} {
 		t.Run(scenario, func(t *testing.T) {
 			ctx, now, db := t.Context(), time.Now().UTC(), accessDB(t)
 			var issues []onlinebulletins.ReviewIssue
@@ -387,6 +390,9 @@ func TestIncompleteSourceRecheck(t *testing.T) {
 				for i, attempt := range verifiedUpdateForTest(t, job.Input).Attempts {
 					if i == 0 || scenario != "disagreement" {
 						attempt.Plan.Readiness = "incomplete"
+						if scenario == "localized" {
+							attempt.Plan.MissingPages = []int{1}
+						}
 					}
 					if err := repo.SaveOnlineBulletinUpdateAttempt(ctx, *job, attempt, now); err != nil {
 						t.Fatal(err)
@@ -421,6 +427,12 @@ func TestIncompleteSourceRecheck(t *testing.T) {
 			}
 			if retry == nil || retry.RecheckOf != first.ID || retry.SourceAssetChecksum != source.SourceAssetChecksum {
 				t.Fatal("missing bound retry")
+			}
+			if scenario == "localized" {
+				if retry.RecheckMask != 3 {
+					t.Fatalf("expected pages 1+2, got %d", retry.RecheckMask)
+				}
+				return
 			}
 			if cached, _, err := repo.LoadReusableRecognition(ctx, *retry, "v11", now); err != nil || cached != nil {
 				t.Fatal("reused rejected snapshot", err)

@@ -235,6 +235,32 @@ func TestProductionProgressSurvivesCompletionProofCleanup(t *testing.T) {
 			t.Fatalf("private progress field leaked: %s", private)
 		}
 	}
+	repo.WithLLMBulletinExtraction(true).WithAutomaticBulletinExtraction(true)
+	now := time.Now().UTC()
+	if _, err := repo.QueueOnlineBulletinExtraction(bulletinAuditContext(), job.Canonical.IssueID, onlinebulletins.QueueExtractionInput{CanonicalVersion: state.CanonicalVersion, OnlineVersion: state.Version, SourceAssetID: job.SourceAssetID, SourceChecksum: job.SourceAssetChecksum, AutoPublish: true}, postgresBulletinAuditActor, now); err != nil {
+		t.Fatal(err)
+	}
+	fresh, err := repo.ClaimOnlineBulletinExtraction(t.Context(), now, onlinebulletins.RecognitionJobTimeout, 3)
+	if err != nil || fresh == nil {
+		t.Fatal(err)
+	}
+	old, err := repo.LoadPageReplay(t.Context(), *fresh, 1, now)
+	if err != nil || old == nil || old.JobID != job.ID || old.Proof.SemanticSHA256 != evidence.Pages[0].SemanticSHA256 {
+		t.Fatal("replay missing", err)
+	}
+	if _, err := repo.db.Exec(`UPDATE hhc_web.online_bulletin_page_replay SET result='{}' WHERE job_id=$1 AND source_page=1`, job.ID); err != nil {
+		t.Fatal(err)
+	}
+	if replay, err := repo.LoadPageReplay(t.Context(), *fresh, 1, now); err != nil || replay != nil {
+		t.Fatal("tampered replay", err)
+	}
+	if _, err := repo.db.Exec(`UPDATE hhc_web.online_bulletin_page_replay SET expires_at=$2 WHERE job_id=$1`, job.ID, now); err != nil {
+		t.Fatal(err)
+	}
+	if replay, err := repo.LoadPageReplay(t.Context(), *fresh, 2, now); err != nil || replay != nil {
+		t.Fatal("expired replay", err)
+	}
+
 }
 
 func TestProductionProgressVerifiedSnapshotReuse(t *testing.T) {

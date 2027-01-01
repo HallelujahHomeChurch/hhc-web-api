@@ -54,7 +54,7 @@ func (r RecognitionRunner) Run(ctx context.Context, job ExtractionJob, source Ge
 	var continuation *RecognitionContinuation
 	advanced := false
 	for index, input := range inputs {
-		input.CompletenessRecheck = job.RecheckOf != ""
+		input.CompletenessRecheck = job.needsFreshPage(input.Page)
 		input.Continuation = continuation
 		if err := ctx.Err(); err != nil {
 			return DocumentCandidate{}, nil, err
@@ -77,6 +77,20 @@ func (r RecognitionRunner) Run(ctx context.Context, job ExtractionJob, source Ge
 		saved, err := r.Store.LoadRecognitionCheckpoint(ctx, job, key, time.Now().UTC())
 		if err != nil {
 			return DocumentCandidate{}, nil, err
+		}
+		if cache, ok := r.Store.(pageReplayStore); ok && saved == nil && !input.CompletenessRecheck {
+			old, err := cache.LoadPageReplay(ctx, job, input.Page, time.Now().UTC())
+			if err != nil {
+				return DocumentCandidate{}, nil, err
+			}
+			if old != nil {
+				if reused, ok := old.bind(input, key); ok {
+					if err := r.Store.SaveRecognitionCheckpoint(ctx, job, reused, time.Now().UTC()); err != nil {
+						return DocumentCandidate{}, nil, err
+					}
+					saved = &reused
+				}
+			}
 		}
 		if saved != nil && (saved.Canonical != key.Canonical || saved.Page != key.Page || saved.InputSHA256 != key.InputSHA256 || saved.ProtocolSHA256 != key.ProtocolSHA256 || saved.Deployment != key.Deployment || saved.ModelVersion != key.ModelVersion) {
 			return DocumentCandidate{}, nil, ErrRecognition
