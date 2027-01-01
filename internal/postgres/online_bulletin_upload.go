@@ -98,7 +98,7 @@ func (r *Repository) CompleteOnlineExtractionRequest(ctx context.Context, event 
 			return err
 		}
 		if p.AutoPublish {
-			if _, err = r.scheduleIndependentPDF(ctx, tx, p.IssueID, now); err != nil {
+			if _, err = r.scheduleIndependentPDF(ctx, tx, p.IssueID, now, ""); err != nil {
 				return err
 			}
 		}

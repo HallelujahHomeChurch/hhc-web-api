@@ -20,7 +20,16 @@ const (
 	migrationLockID int64 = 721732019260730
 )
 
-func Run(ctx context.Context, db *sql.DB) (err error) {
+func Run(ctx context.Context, db *sql.DB) error {
+	return runThrough(ctx, db, "")
+}
+
+// Bootstrap only the bulletin control schema before a protected transition can be paused.
+func RunBulletinControlSchema(ctx context.Context, db *sql.DB) error {
+	return runThrough(ctx, db, "sql/136_bulletin_cutover_attempt_history.sql")
+}
+
+func runThrough(ctx context.Context, db *sql.DB, through string) (err error) {
 	conn, err := db.Conn(ctx)
 	if err != nil {
 		return err
@@ -60,6 +69,9 @@ func Run(ctx context.Context, db *sql.DB) (err error) {
 	}
 	sort.Strings(entries)
 	for _, name := range entries {
+		if through != "" && name > through {
+			break
+		}
 		var exists bool
 		if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM public.schema_migrations WHERE version=$1)`, name).Scan(&exists); err != nil {
 			return err

@@ -91,3 +91,60 @@ func TestOnlineConfirmationIsBoundToMeasuredRevisionAndCanonicalMetadata(t *test
 		t.Fatal("historical confirmation lost", err)
 	}
 }
+
+func TestPriorReviewCanAppendRecoveredSourceAcceptance(t *testing.T) {
+	finding := onlinebulletins.ReviewIssue{Code: "ambiguous_body_heading", ComponentID: "body", Blocking: true}
+	repo, source, state, now := prepareRecoverableBulletin(t, finding)
+	db := repo.db
+	ctx := bulletinAuditContext()
+	proof := state.Local.Document.LayoutManifest.LayoutValidationHash
+	// A pre-bridge automatic update could save a clean Local and an empty
+	// confirmation even with a source finding. Simulate only the synthetic row.
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	for _, q := range []string{`ALTER TABLE hhc_web.online_bulletin_revision DISABLE TRIGGER online_bulletin_revision_immutable`, `UPDATE hhc_web.online_bulletin_revision SET review_issues='[]' WHERE document_id=$1 AND revision=$2`, `ALTER TABLE hhc_web.online_bulletin_revision ENABLE TRIGGER online_bulletin_revision_immutable`} {
+		if strings.HasPrefix(q, "UPDATE") {
+			_, err = tx.Exec(q, state.DocumentID, state.Local.Revision)
+		} else {
+			_, err = tx.Exec(q)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err = tx.Exec(`INSERT INTO hhc_web.online_bulletin_confirmation(document_id,revision,canonical_metadata,layout_validation_hash,page_count,accepted_issues,created_by,created_at) VALUES($1,$2,$3,$4,$5,'[]','prior-publisher',$6)`, state.DocumentID, state.Local.Revision, mustJSON(source.Canonical.Metadata), proof, len(state.Local.Document.Pages), now); err != nil {
+		t.Fatal(err)
+	}
+	if err = tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	current, err := repo.OnlineBulletinState(ctx, source.Canonical.IssueID, "general", "zh-Hant")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current.Confirmed {
+		t.Error("old empty confirmation presented as current review")
+	}
+	if _, err = repo.PublishOnlineBulletin(ctx, source.Canonical.IssueID, "general", "zh-Hant", onlinebulletins.PublishInput{CanonicalVersion: current.CanonicalVersion, OnlineVersion: current.Version, Revision: current.Local.Revision}, postgresBulletinAuditActor, now); !errors.Is(err, bulletins.ErrConflict) {
+		t.Fatal("old confirmation published", err)
+	}
+	input := onlinebulletins.ConfirmInput{CanonicalVersion: current.CanonicalVersion, OnlineVersion: current.Version, Revision: current.Local.Revision, PageCount: len(current.Local.Document.Pages), LayoutValidationHash: proof, AcceptedIssues: []onlinebulletins.ReviewIssue{finding}}
+	confirmed, err := repo.ConfirmOnlineBulletin(ctx, source.Canonical.IssueID, "general", "zh-Hant", input, postgresBulletinAuditActor, now)
+	if err != nil {
+		t.Fatal("explicit supplement rejected", err)
+	}
+	current, err = repo.OnlineBulletinState(ctx, source.Canonical.IssueID, "general", "zh-Hant")
+	if err != nil || !current.Confirmed || current.PublishedRevision != nil || current.Version != confirmed.Version {
+		t.Fatal("supplement was not current confirmation", current.Confirmed, err)
+	}
+	var original string
+	if err = db.QueryRow(`SELECT accepted_issues::text FROM hhc_web.online_bulletin_confirmation WHERE document_id=$1 AND revision=$2`, state.DocumentID, state.Local.Revision).Scan(&original); err != nil || original != "[]" {
+		t.Fatal("original confirmation overwritten", original, err)
+	}
+	if _, err = repo.PublishOnlineBulletin(ctx, source.Canonical.IssueID, "general", "zh-Hant", onlinebulletins.PublishInput{CanonicalVersion: current.CanonicalVersion, OnlineVersion: current.Version, Revision: current.Local.Revision}, postgresBulletinAuditActor, now); err != nil {
+		t.Fatal("supplement could not authorize explicit publication", err)
+	}
+}

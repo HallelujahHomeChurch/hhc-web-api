@@ -48,6 +48,9 @@ func (r *Repository) HistoryRelease(ctx context.Context, id string, version int6
 		return out, err
 	}
 	defer tx.Rollback()
+	if err := requireBulletinCutoverOpen(ctx, tx); err != nil {
+		return out, err
+	}
 	var number int
 	var canonical int64
 	var asset, checksum string

@@ -468,12 +468,15 @@ jobs:
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
       - run: az extension add --name containerapp --upgrade --yes
+      - name: Read pending bulletin recovery before forward checks
+        run: python3 scripts/bulletin-cutover-release.py snapshot
       - name: Verify planned maintenance before any deployment writes
         if: ${{ env.RELEASE_PUBLIC_EXPECTATION == 'maintenance' }}
         run: |
           source scripts/maintenance-contract.sh
           require_gateway_mode on
       - name: Verify isolated runtime prerequisites
+        if: ${{ env.BULLETIN_RECOVERY_REQUIRED != '1' }}
         run: |
           runtime_principal="$(az identity show -g "$RESOURCE_GROUP" -n hhc-web-api-identity --query principalId -o tsv --only-show-errors)"
           migration_principal="$(az identity show -g "$RESOURCE_GROUP" -n hhc-web-migrate-identity --query principalId -o tsv --only-show-errors)"
@@ -511,7 +514,31 @@ jobs:
               --name studio-stream-key-encryption-keys --query name --output tsv --only-show-errors)"
             [[ "$key_name" == "studio-stream-key-encryption-keys" ]]
           fi
+      - name: Sign in as the CMS AI deployment principal
+        uses: azure/login@532459ea530d8321f2fb9bb10d1e0bcf23869a43 # v3.0.0
+        env:
+          AZURE_CONFIG_DIR: ${{ runner.temp }}/cms-ai-release
+        with:
+          client-id: ${{ vars.CMS_AI_RELEASE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Require distinct deployment authority
+        env:
+          AZURE_CONFIG_DIR: ${{ runner.temp }}/cms-ai-release
+          CMS_AI_RELEASE_CLIENT_ID: ${{ vars.CMS_AI_RELEASE_CLIENT_ID }}
+          DEFAULT_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+        run: |
+          [[ -n "$DEFAULT_CLIENT_ID" && "$CMS_AI_RELEASE_CLIENT_ID" =~ ^[0-9a-f-]{36}$ && "${DEFAULT_CLIENT_ID,,}" != "$CMS_AI_RELEASE_CLIENT_ID" ]]
+          [[ "$(az account show --query user.name -o tsv --only-show-errors)" == "$CMS_AI_RELEASE_CLIENT_ID" ]]
+          az extension add --name containerapp --upgrade --yes
+      - name: Resume persisted bulletin rollback
+        id: bulletin_resume_recovery
+        if: ${{ env.BULLETIN_RECOVERY_REQUIRED == '1' }}
+        run: |
+          echo 'Resume the persisted protected bulletin predecessor without recapturing current CMS or watermark state' >&2
+          exit 1
       - name: Capture rollback revision
+        if: ${{ env.BULLETIN_PREDECESSOR_RESTORED != '1' }}
         run: |
           resolve_image_ref() {
             local image="$1"
@@ -531,17 +558,19 @@ jobs:
 
           az containerapp show -g "$RESOURCE_GROUP" -n "$API_APP_NAME" --only-show-errors \
             --query 'properties.configuration.secrets[].{name:name,url:keyVaultUrl}' -o json | python3 scripts/private-ai.py --predecessor
-          revision="$(az containerapp show -g "$RESOURCE_GROUP" -n "$API_APP_NAME" \
-            --query properties.latestReadyRevisionName -o tsv --only-show-errors)"
-          test -n "$revision"
-          image="$(az containerapp revision show -g "$RESOURCE_GROUP" -n "$API_APP_NAME" \
-            --revision "$revision" \
-            --query properties.template.containers[0].image -o tsv --only-show-errors)"
-          test -n "$image"
-          {
-            echo "PREVIOUS_READY_REVISION=$revision"
-            echo "PREVIOUS_IMAGE_REF=$(resolve_image_ref "$image")"
-          } >> "$GITHUB_ENV"
+          if [[ "${BULLETIN_PREDECESSOR_RESTORED:-}" != 1 ]]; then
+            revision="$(az containerapp show -g "$RESOURCE_GROUP" -n "$API_APP_NAME" \
+              --query properties.latestReadyRevisionName -o tsv --only-show-errors)"
+            test -n "$revision"
+            image="$(az containerapp revision show -g "$RESOURCE_GROUP" -n "$API_APP_NAME" \
+              --revision "$revision" \
+              --query properties.template.containers[0].image -o tsv --only-show-errors)"
+            test -n "$image"
+            {
+              echo "PREVIOUS_READY_REVISION=$revision"
+              echo "PREVIOUS_IMAGE_REF=$(resolve_image_ref "$image")"
+            } >> "$GITHUB_ENV"
+          fi
           # The persistent worker App exists until the first Job cutover deletes it;
           # afterwards only the Job's previous image is the rollback source.
           worker_apps="$(az containerapp list -g "$RESOURCE_GROUP" --query "[?name=='${WATERMARK_WORKER_APP_NAME}'] | length(@)" -o tsv --only-show-errors)"
@@ -553,44 +582,38 @@ jobs:
             echo "PREVIOUS_WORKER_REVISION=$worker_revision" >> "$GITHUB_ENV"
             echo "PREVIOUS_WORKER_IMAGE_REF=$(resolve_image_ref "$worker_image")" >> "$GITHUB_ENV"
           fi
-          previous_watermark_job="$(az containerapp job list -g "$RESOURCE_GROUP" --query "[?name=='${WATERMARK_JOB_NAME}'].properties.template.containers[0].image | [0]" -o tsv --only-show-errors)"
+          watermark_jobs="$(az containerapp job list -g "$RESOURCE_GROUP" --query "[?name=='${WATERMARK_JOB_NAME}'].{containers:properties.template.containers[].{image:image,releases:env[?name=='RELEASE'].{value:value,secretRef:secretRef}}}" -o json --only-show-errors)"
+          previous_watermark_job="$(jq -er 'if type == "array" and length == 0 then "" elif length == 1 and (.[0].containers | length) == 1 and (.[0].containers[0].image | type == "string" and length > 0) then .[0].containers[0].image else error("watermark Job identity unavailable") end' <<< "$watermark_jobs")"
           if [[ -n "$previous_watermark_job" ]]; then
+            previous_watermark_release="$(jq -er '.[0].containers[0].releases | if length == 1 and (.[0].secretRef | not) then .[0].value else error("watermark Job RELEASE unavailable") end' <<< "$watermark_jobs")"
+            [[ "$previous_watermark_release" =~ ^[0-9a-f]{40}$ ]]
             echo "PREVIOUS_WATERMARK_JOB_IMAGE_REF=$(resolve_image_ref "$previous_watermark_job")" >> "$GITHUB_ENV"
+            echo "PREVIOUS_WATERMARK_JOB_RELEASE=$previous_watermark_release" >> "$GITHUB_ENV"
           fi
           if [[ "$worker_apps" == 0 && -z "$previous_watermark_job" ]]; then
             echo 'Neither the watermark worker App nor the Job exists; no rollback source' >&2
             exit 1
           fi
-          az containerapp job show -g "$RESOURCE_GROUP" -n hhc-web-bulletin-extractor -o json --only-show-errors \
-            | jq -e 'select(all(.properties.configuration.secrets[]; (.value // "") == ""))' > "$RUNNER_TEMP/extractor-rollback.json"
-          echo "PREVIOUS_EXTRACTOR_SNAPSHOT=$RUNNER_TEMP/extractor-rollback.json" >> "$GITHUB_ENV"
-          jq '[.properties.configuration.secrets[] | {name:.name,url:.keyVaultUrl}]' "$RUNNER_TEMP/extractor-rollback.json" | python3 scripts/private-ai.py --pdf-predecessor
-          pdf_changed="$(jq '[.properties.template.containers[0].env[] | select(.name|startswith("HHC_AI_") or startswith("AZURE_OPENAI_"))]' "$RUNNER_TEMP/extractor-rollback.json" | python3 scripts/private-ai.py --pdf-route-changed)"
-          echo "PDF_ROUTE_CHANGED=$pdf_changed" >> "$GITHUB_ENV"
-          previous_extractor="$(az containerapp job list -g "$RESOURCE_GROUP" --query "[?name=='hhc-web-bulletin-extractor'].properties.template.containers[0].image | [0]" -o tsv --only-show-errors)"
-          if [[ -n "$previous_extractor" ]]; then
-            echo "PREVIOUS_EXTRACTOR_IMAGE_REF=$(resolve_image_ref "$previous_extractor")" >> "$GITHUB_ENV"
+          if [[ "${BULLETIN_PREDECESSOR_RESTORED:-}" != 1 ]]; then
+            az containerapp job show -g "$RESOURCE_GROUP" -n hhc-web-bulletin-extractor -o json --only-show-errors \
+              | jq -e 'select(all(.properties.configuration.secrets[]; (.value // "") == ""))' > "$RUNNER_TEMP/extractor-rollback.json"
+            echo "PREVIOUS_EXTRACTOR_SNAPSHOT=$RUNNER_TEMP/extractor-rollback.json" >> "$GITHUB_ENV"
+            jq '[.properties.configuration.secrets[] | {name:.name,url:.keyVaultUrl}]' "$RUNNER_TEMP/extractor-rollback.json" | python3 scripts/private-ai.py --pdf-predecessor
+            pdf_changed="$(jq '[.properties.template.containers[0].env[] | select(.name|startswith("HHC_AI_") or startswith("AZURE_OPENAI_"))]' "$RUNNER_TEMP/extractor-rollback.json" | python3 scripts/private-ai.py --pdf-route-changed)"
+            echo "PDF_ROUTE_CHANGED=$pdf_changed" >> "$GITHUB_ENV"
+            previous_extractor="$(az containerapp job list -g "$RESOURCE_GROUP" --query "[?name=='hhc-web-bulletin-extractor'].properties.template.containers[0].image | [0]" -o tsv --only-show-errors)"
+            if [[ -n "$previous_extractor" ]]; then
+              echo "PREVIOUS_EXTRACTOR_IMAGE_REF=$(resolve_image_ref "$previous_extractor")" >> "$GITHUB_ENV"
+            fi
           fi
       - name: Capture CMS locations alias release state
+        if: ${{ env.BULLETIN_PREDECESSOR_RESTORED != '1' }}
         run: ./scripts/cms-locations-release.sh capture "$PREVIOUS_READY_REVISION"
-      - name: Sign in as the CMS AI deployment principal
-        uses: azure/login@532459ea530d8321f2fb9bb10d1e0bcf23869a43 # v3.0.0
-        env:
-          AZURE_CONFIG_DIR: ${{ runner.temp }}/cms-ai-release
-        with:
-          client-id: ${{ vars.CMS_AI_RELEASE_CLIENT_ID }}
-          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
-          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
-      - name: Require distinct deployment authority
-        env:
-          AZURE_CONFIG_DIR: ${{ runner.temp }}/cms-ai-release
-          CMS_AI_RELEASE_CLIENT_ID: ${{ vars.CMS_AI_RELEASE_CLIENT_ID }}
-          DEFAULT_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
-        run: |
-          [[ -n "$DEFAULT_CLIENT_ID" && "$CMS_AI_RELEASE_CLIENT_ID" =~ ^[0-9a-f-]{36}$ && "${DEFAULT_CLIENT_ID,,}" != "$CMS_AI_RELEASE_CLIENT_ID" ]]
-          [[ "$(az account show --query user.name -o tsv --only-show-errors)" == "$CMS_AI_RELEASE_CLIENT_ID" ]]
-          az extension add --name containerapp --upgrade --yes
+      - name: Verify persisted bulletin serving state
+        if: ${{ env.BULLETIN_PREDECESSOR_RESTORED == '1' }}
+        run: python3 scripts/bulletin-cutover-release.py verify-serving
       - name: Reject destructive infrastructure changes
+        if: ${{ env.BULLETIN_RECOVERY_REQUIRED != '1' }}
         env:
           AZURE_CONFIG_DIR: ${{ runner.temp }}/cms-ai-release
         run: |
@@ -608,6 +631,7 @@ jobs:
             --output json > what-if.json
           ./scripts/check-what-if.sh what-if.json preview
       - name: Verify extraction queue bootstrap
+        if: ${{ env.BULLETIN_RECOVERY_REQUIRED != '1' }}
         run: |
           principal="$(az identity show -g "$RESOURCE_GROUP" -n hhc-web-api-identity --query principalId -o tsv --only-show-errors)"
           for spec in 'bulletin-extraction:974c5e8b-45b9-4653-ba55-5f855dd0fb88' 'bulletin-extraction-poison:c6a89b2d-59bc-44d0-9896-0f6e12d7b80a'; do
@@ -618,6 +642,7 @@ jobs:
               | jq -e --arg role "$role" --arg scope "$scope" 'any(.[]; (.scope | ascii_downcase) == ($scope | ascii_downcase) and (.roleDefinitionId | endswith($role)))' >/dev/null
           done
       - name: Update release jobs
+        if: ${{ env.BULLETIN_RECOVERY_REQUIRED != '1' }}
         id: update_migration
         run: |
           az deployment group create \
@@ -627,33 +652,16 @@ jobs:
             --parameters "@$RUNNER_TEMP/cms-private-parameters.json" \
             --parameters migrationImage="$IMAGE_REF" runtimeImage="$IMAGE_REF" watermarkWorkerImage="$WATERMARK_IMAGE_REF" runtimeCpu="$RUNTIME_CPU" runtimeMemory="$RUNTIME_MEMORY" bulletinWatermarkPrivacyVersion="$BULLETIN_WATERMARK_PRIVACY_VERSION" release="$GITHUB_SHA" deployRuntime=false deployWatermarkWorker=false provisionPermissions=false retainLegacyRuntimeSecret=false cmsTranslationEnabled="$CMS_TRANSLATION_ENABLED" azureOpenAIEndpoint="$AZURE_OPENAI_ENDPOINT" azureOpenAIDeployment="$AZURE_OPENAI_DEPLOYMENT" bulletinLLMExtractionEnabled="$BULLETIN_LLM_EXTRACTION_ENABLED" videoMediaBaseURL="$VIDEO_MEDIA_BASE_URL" broadcastWritersEnabled="$BROADCAST_WRITERS_ENABLED" studioWritersEnabled="$STUDIO_WRITERS_ENABLED" videoInteractionsEnabled="$VIDEO_INTERACTIONS_ENABLED" videoAnalyticsEnabled="$VIDEO_ANALYTICS_ENABLED" \
             --only-show-errors --output none
-      - name: Run migrations
+      - name: Run migrations with bulletin cutover paused
+        id: bulletin_cutover_prepare
         run: |
-          execution_name="$(az containerapp job start -g "$RESOURCE_GROUP" -n "$MIGRATION_JOB_NAME" --query name -o tsv --only-show-errors)"
-          test -n "$execution_name"
-          for attempt in {1..60}; do
-            status="$(az containerapp job execution list -g "$RESOURCE_GROUP" -n "$MIGRATION_JOB_NAME" \
-              --query "[?name=='${execution_name}'].properties.status | [0]" -o tsv --only-show-errors)"
-            case "$status" in
-              Succeeded) exit 0 ;;
-              Failed|Canceled|Cancelled|Stopped)
-                az containerapp job logs show -g "$RESOURCE_GROUP" -n "$MIGRATION_JOB_NAME" \
-                  --execution "$execution_name" --container hhc-web-migrate --tail 200 || true
-                echo "Migration ${execution_name}: ${status}" >&2
-                exit 1
-                ;;
-            esac
-            sleep 10
-          done
-          echo "Migration timed out" >&2
-          exit 1
+          if [[ "${BULLETIN_ROLLBACK_PENDING:-}" == 1 ]]; then
+            echo 'Resume the persisted bulletin rollback before any forward deployment' >&2
+            exit 1
+          fi
+          python3 scripts/bulletin-cutover-release.py prepare
       - name: Recheck captured CMS locations alias state
-        env:
-          CMS_LOCATIONS_ENABLED: ${{ env.CMS_LOCATIONS_PREVIOUS_ENABLED }}
-          CMS_LOCATIONS_VERSION: ${{ env.CMS_LOCATIONS_PREVIOUS_VERSION }}
-          CMS_PRIVATE_SERVICE_VERSIONS: ${{ env.CMS_PRIVATE_SERVICE_PREVIOUS_VERSIONS }}
-          CMS_DAPR_ENABLED: ${{ env.CMS_DAPR_PREVIOUS_ENABLED }}
-        run: ./scripts/cms-locations-release.sh verify "$PREVIOUS_READY_REVISION"
+        run: python3 scripts/bulletin-cutover-release.py verify-serving
       - name: Deploy isolated bulletin extractor
         env:
           AZURE_CONFIG_DIR: ${{ runner.temp }}/cms-ai-release
@@ -676,11 +684,6 @@ jobs:
              (if $expected == null then all(.env[]; .name != "BULLETIN_EXTRACTION_ENABLED")
               else any(.env[]; .name == "BULLETIN_EXTRACTION_ENABLED" and .value == $expected.value and .secretRef == $expected.secretRef) end)' extractor-verify.json >/dev/null
           python3 scripts/wait-bulletin-extractor-rollout.py
-          # New-format queued jobs must keep a compatible consumer during API rollback.
-          if [[ "$BULLETIN_LLM_EXTRACTION_ENABLED" == true ]]; then
-            echo "EXTRACTOR_RECOVERY_REQUIRED=false" >> "$GITHUB_ENV"
-            echo "EXTRACTOR_COMPATIBLE_DEPLOYED=true" >> "$GITHUB_ENV"
-          fi
       - name: Deploy API
         env:
           AZURE_CONFIG_DIR: ${{ runner.temp }}/cms-ai-release
@@ -693,7 +696,7 @@ jobs:
             --parameters "@$RUNNER_TEMP/cms-private-parameters.json" \
             --parameters enableGatewayLocationsAlias="$CMS_LOCATIONS_ENABLED" gatewayLocationsSecretVersion="$CMS_LOCATIONS_VERSION" cmsPrivateServiceVersions="$CMS_PRIVATE_SERVICE_VERSIONS" cmsDaprEnabled="$CMS_DAPR_ENABLED" auditPrivateHTTPS="$CMS_AUDIT_PRIVATE_HTTPS" assetPrivateHTTPS="$CMS_ASSET_PRIVATE_HTTPS" \
             --parameters bulletinAutoExtractionEnabled="$BULLETIN_AUTO_EXTRACTION_ENABLED" \
-            --parameters migrationImage="$IMAGE_REF" runtimeImage="$IMAGE_REF" watermarkWorkerImage="$WATERMARK_IMAGE_REF" runtimeCpu="$RUNTIME_CPU" runtimeMemory="$RUNTIME_MEMORY" bulletinWatermarkPrivacyVersion="$BULLETIN_WATERMARK_PRIVACY_VERSION" release="$GITHUB_SHA" deployRuntime=true deployWatermarkWorker=false provisionPermissions=false retainLegacyRuntimeSecret=false cmsTranslationEnabled="$CMS_TRANSLATION_ENABLED" azureOpenAIEndpoint="$AZURE_OPENAI_ENDPOINT" azureOpenAIDeployment="$AZURE_OPENAI_DEPLOYMENT" bulletinLLMExtractionEnabled="$BULLETIN_LLM_EXTRACTION_ENABLED" videoMediaBaseURL="$VIDEO_MEDIA_BASE_URL" broadcastWritersEnabled="$BROADCAST_WRITERS_ENABLED" studioWritersEnabled="$STUDIO_WRITERS_ENABLED" videoInteractionsEnabled="$VIDEO_INTERACTIONS_ENABLED" videoAnalyticsEnabled="$VIDEO_ANALYTICS_ENABLED" \
+            --parameters migrationImage="$IMAGE_REF" runtimeImage="$IMAGE_REF" watermarkWorkerImage="$WATERMARK_IMAGE_REF" runtimeCpu="$RUNTIME_CPU" runtimeMemory="$RUNTIME_MEMORY" bulletinWatermarkPrivacyVersion="$BULLETIN_WATERMARK_PRIVACY_VERSION" release="$GITHUB_SHA" runtimeRevisionSuffix="bulletin-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" deployRuntime=true deployWatermarkWorker=false provisionPermissions=false retainLegacyRuntimeSecret=false cmsTranslationEnabled="$CMS_TRANSLATION_ENABLED" azureOpenAIEndpoint="$AZURE_OPENAI_ENDPOINT" azureOpenAIDeployment="$AZURE_OPENAI_DEPLOYMENT" bulletinLLMExtractionEnabled="$BULLETIN_LLM_EXTRACTION_ENABLED" videoMediaBaseURL="$VIDEO_MEDIA_BASE_URL" broadcastWritersEnabled="$BROADCAST_WRITERS_ENABLED" studioWritersEnabled="$STUDIO_WRITERS_ENABLED" videoInteractionsEnabled="$VIDEO_INTERACTIONS_ENABLED" videoAnalyticsEnabled="$VIDEO_ANALYTICS_ENABLED" \
             --only-show-errors --output none
       - name: Verify content import job image
         run: |
@@ -708,7 +711,7 @@ jobs:
           for attempt in {1..60}; do
             latest="$(az containerapp show -g "$RESOURCE_GROUP" -n "$API_APP_NAME" --query properties.latestRevisionName -o tsv --only-show-errors)"
             ready="$(az containerapp show -g "$RESOURCE_GROUP" -n "$API_APP_NAME" --query properties.latestReadyRevisionName -o tsv --only-show-errors)"
-            if [[ -n "$latest" && "$latest" == "$ready" ]]; then
+            if [[ "$latest" == "${API_APP_NAME}--bulletin-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" && "$latest" == "$ready" ]]; then
               image="$(az containerapp revision show -g "$RESOURCE_GROUP" -n "$API_APP_NAME" --revision "$ready" \
                 --query properties.template.containers[0].image -o tsv --only-show-errors)"
               cpu="$(az containerapp revision show -g "$RESOURCE_GROUP" -n "$API_APP_NAME" --revision "$ready" \
@@ -737,6 +740,7 @@ jobs:
         run: |
           SMOKE_MODE=forward ./scripts/smoke-release.sh
           ./scripts/verify-rollout.sh
+          python3 scripts/bulletin-cutover-release.py verify-candidate
       - name: Verify Azure model consumer activation
         run: |
           az containerapp revision show -g "$RESOURCE_GROUP" -n "$API_APP_NAME" --revision "$CANDIDATE_REVISION" --query properties.template.containers[0].env -o json --only-show-errors | python3 scripts/private-ai.py --verify-api
@@ -756,6 +760,8 @@ jobs:
                 [$policy.properties.contentFilters[] | select(.name == $name and .source == $source and .enabled == true and .blocking == true and .severityThreshold == "High")] | length == 1)))
             and ([$policy.properties.contentFilters[] | select(.name == "Jailbreak" and .source == "Prompt" and .enabled == true and .blocking == false)] | length == 1)
           ' rai-policy.json >/dev/null
+      - name: Record bulletin watermark deployment exposure
+        run: python3 scripts/bulletin-cutover-release.py mark-watermark
       - name: Deploy event-driven bulletin worker
         id: deploy_watermark
         run: |
@@ -768,11 +774,12 @@ jobs:
             --only-show-errors --output none
           # Verify the Job, run its --preflight execution, then retire the App.
           ./scripts/cutover-watermark-job.sh
+          python3 scripts/bulletin-cutover-release.py confirm-watermark-forward
       - name: Smoke HHC web API release
         run: SMOKE_MODE=forward ./scripts/smoke-release.sh
-      - name: Wake verified bulletin extractor
+      - name: Verify bulletin wake transport while paused
         run: |
-          # One release wake adopts any queued work from the retired schedule.
+          # Verify the existing transport before admitting new work.
           az containerapp job show -g "$RESOURCE_GROUP" -n hhc-web-bulletin-extractor --only-show-errors -o json \
             | jq '{containers:[.properties.template.containers[0] | {name,image,command,args:["--wake"],env,resources:{cpu:.resources.cpu,memory:.resources.memory}}]}' > "$RUNNER_TEMP/extractor-wake.yaml"
           execution="$(az containerapp job start -g "$RESOURCE_GROUP" -n hhc-web-bulletin-extractor --yaml "$RUNNER_TEMP/extractor-wake.yaml" --query name -o tsv --only-show-errors)"
@@ -783,7 +790,12 @@ jobs:
             sleep 10
           done
           [[ "$state" == Succeeded ]]
+          echo "BULLETIN_WAKE_EXECUTION=$execution" >> "$GITHUB_ENV"
           SMOKE_MODE=forward ./scripts/smoke-release.sh
+      - name: Open verified bulletin cutover and restore durable wake
+        id: bulletin_cutover_open
+        run: |
+          python3 scripts/bulletin-cutover-release.py activate
           echo "EXTRACTOR_RECOVERY_REQUIRED=false" >> "$GITHUB_ENV"
       - name: Capture deployed release identity
         id: release_outputs
@@ -808,6 +820,7 @@ jobs:
           RUNTIME_OUTCOME: ${{ steps.deploy_runtime.outcome }}
           WATERMARK_OUTCOME: ${{ steps.deploy_watermark.outcome }}
           EXTRACTOR_OUTCOME: ${{ steps.deploy_extractor.outcome }}
+          BULLETIN_RECOVERY_RESULT: '1'
         run: |
           FAILED_DEPLOYMENTS="$(python3 - <<'PYCODE'
           import json, os
@@ -817,24 +830,48 @@ jobs:
           )"
           export FAILED_DEPLOYMENTS
           RUNTIME_ENV_MANIFEST=infra/runtime-env.json python3 scripts/verify-release-runtime.py recovery
-      - name: Restore only the prior PDF route on the compatible image
+      - name: Verify paused bulletin recovery and terminal deployment operations
+        id: bulletin_recovery_preflight
+        if: ${{ failure() && (steps.bulletin_cutover_prepare.outcome == 'success' || steps.bulletin_cutover_prepare.outcome == 'failure' || steps.bulletin_resume_recovery.outcome == 'failure') && steps.bulletin_cutover_open.outcome != 'success' }}
         env:
-          AZURE_CONFIG_DIR: ${{ runner.temp }}/cms-ai-release
-        if: ${{ failure() && env.PDF_ROUTE_CHANGED == 'true' && env.EXTRACTOR_COMPATIBLE_DEPLOYED == 'true' }}
-        run: ./scripts/rollback-bulletin-extractor.sh --route-only
+          BULLETIN_RUNTIME_RECOVERY_RESULT: ${{ steps.deploy_runtime.outcome != 'skipped' && (steps.recovery.outputs.result || '20') || '' }}
+        run: python3 scripts/bulletin-cutover-release.py preflight-recovery
+      - name: Verify compatible bulletin rollback pair
+        id: bulletin_cutover_rollback
+        if: ${{ failure() && steps.bulletin_recovery_preflight.outcome == 'success' }}
+        env:
+          RESTORE_API_REQUIRED: ${{ steps.deploy_runtime.outcome != 'skipped' || env.BULLETIN_PREDECESSOR_RESTORED == '1' }}
+        run: |
+          if [[ "$RESTORE_API_REQUIRED" == true ]]; then
+            export BULLETIN_ROLLBACK_REVISION="${API_APP_NAME}--rollback-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          else
+            export BULLETIN_ROLLBACK_REVISION="$PREVIOUS_READY_REVISION"
+          fi
+          python3 scripts/bulletin-cutover-release.py check-rollback
+          echo "BULLETIN_ROLLBACK_REVISION=$BULLETIN_ROLLBACK_REVISION" >> "$GITHUB_ENV"
       - name: Restore previous extractor trigger and image
+        id: bulletin_restore_extractor
         env:
           AZURE_CONFIG_DIR: ${{ runner.temp }}/cms-ai-release
-        if: ${{ failure() && (steps.recovery.outputs.required == 'true' || env.EXTRACTOR_RECOVERY_REQUIRED == 'true') && steps.deploy_extractor.outcome != 'skipped' && env.EXTRACTOR_COMPATIBLE_DEPLOYED != 'true' }}
-        run: ./scripts/rollback-bulletin-extractor.sh
+        if: ${{ failure() && steps.bulletin_cutover_rollback.outcome == 'success' && (steps.deploy_extractor.outcome != 'skipped' || env.BULLETIN_PREDECESSOR_RESTORED == '1') }}
+        run: |
+          python3 scripts/bulletin-cutover-release.py preflight-recovery
+          ./scripts/rollback-bulletin-extractor.sh
+      - name: Authorize durable watermark recovery attempt
+        id: bulletin_watermark_authorize
+        if: ${{ failure() && steps.bulletin_recovery_preflight.outcome == 'success' && env.BULLETIN_WATERMARK_RECOVERY_NEEDED == '1' }}
+        run: python3 scripts/bulletin-cutover-release.py authorize-watermark-rollback
       - name: Roll back watermark Job to the previous worker App
-        if: ${{ failure() && (steps.recovery.outputs.required == 'true' || env.WATERMARK_RECOVERY_REQUIRED == 'true') && steps.deploy_watermark.outcome != 'skipped' }}
+        id: bulletin_restore_watermark
+        if: ${{ failure() && steps.bulletin_watermark_authorize.outcome == 'success' }}
         run: ./scripts/rollback-watermark-job.sh
       - name: Roll back failed runtime
+        id: bulletin_restore_api
         env:
           AZURE_CONFIG_DIR: ${{ runner.temp }}/cms-ai-release
-        if: ${{ failure() && steps.recovery.outputs.required == 'true' && steps.deploy_runtime.outcome != 'skipped' }}
+        if: ${{ failure() && steps.bulletin_cutover_rollback.outcome == 'success' && (steps.deploy_runtime.outcome != 'skipped' || env.BULLETIN_PREDECESSOR_RESTORED == '1') }}
         run: |
+          python3 scripts/bulletin-cutover-release.py preflight-recovery
           python3 scripts/restore-runtime-template.py "$API_APP_NAME" "$PREVIOUS_READY_REVISION" "$PREVIOUS_IMAGE_REF"
 
           for attempt in {1..60}; do
@@ -842,7 +879,7 @@ jobs:
               --query properties.latestRevisionName -o tsv --only-show-errors)"
             ready="$(az containerapp show -g "$RESOURCE_GROUP" -n "$API_APP_NAME" \
               --query properties.latestReadyRevisionName -o tsv --only-show-errors)"
-            if [[ -n "$latest" && "$latest" == "$ready" ]]; then
+            if [[ "$latest" == "$BULLETIN_ROLLBACK_REVISION" && "$latest" == "$ready" ]]; then
               image="$(az containerapp revision show -g "$RESOURCE_GROUP" -n "$API_APP_NAME" \
                 --revision "$ready" \
                 --query properties.template.containers[0].image -o tsv --only-show-errors)"
@@ -853,13 +890,33 @@ jobs:
           echo "HHC web API rollback did not become ready" >&2
           exit 1
       - name: Verify rolled back runtime
-        if: ${{ failure() && steps.recovery.outputs.required == 'true' && steps.deploy_runtime.outcome != 'skipped' }}
+        id: bulletin_verify_rollback
+        if: ${{ failure() && steps.bulletin_cutover_rollback.outcome == 'success' && (steps.bulletin_restore_extractor.outcome == 'success' || (steps.deploy_extractor.outcome == 'skipped' && env.BULLETIN_PREDECESSOR_RESTORED != '1')) && (steps.bulletin_restore_api.outcome == 'success' || (steps.deploy_runtime.outcome == 'skipped' && env.BULLETIN_PREDECESSOR_RESTORED != '1')) && (steps.bulletin_restore_watermark.outcome == 'success' || env.BULLETIN_WATERMARK_RECOVERY_NEEDED == '0') }}
         run: |
           SMOKE_MODE=rollback ./scripts/smoke-release.sh
           rollback_revision="$(az containerapp show -g "$RESOURCE_GROUP" -n "$API_APP_NAME" --query properties.latestReadyRevisionName -o tsv --only-show-errors)"
+          [[ "$rollback_revision" == "$BULLETIN_ROLLBACK_REVISION" ]]
           ./scripts/cms-locations-release.sh verify-rollback "$rollback_revision"
           APP_NAME="$API_APP_NAME" IMAGE_REF="$PREVIOUS_IMAGE_REF" CANDIDATE_REVISION="$rollback_revision" \
             SMOKE_MODE=rollback ROLLOUT_EVIDENCE_DIR="$RUNNER_TEMP/rollout-cms-rollback" ./scripts/verify-rollout.sh
+
+      - name: Verify retained runtime when bulletin rollback is refused
+        if: ${{ failure() && (steps.bulletin_cutover_rollback.outcome == 'failure' || steps.bulletin_recovery_preflight.outcome == 'failure') && env.BULLETIN_PREDECESSOR_RECEIPT != '' }}
+        run: |
+          python3 scripts/bulletin-cutover-release.py verify-serving
+          BULLETIN_RETAINED_REVISION="$(jq -er .ready.revision "$RUNNER_TEMP/bulletin-observed.json")"
+          BULLETIN_RETAINED_IMAGE_REF="$(jq -er .ready.image "$RUNNER_TEMP/bulletin-observed.json")"
+          BULLETIN_RETAINED_LATEST="$(jq -er .latest.revision "$RUNNER_TEMP/bulletin-observed.json")"
+          SMOKE_MODE=rollback ./scripts/smoke-release.sh
+          [[ "$BULLETIN_RETAINED_REVISION" == "$BULLETIN_RETAINED_LATEST" ]]
+          APP_NAME="$API_APP_NAME" IMAGE_REF="$BULLETIN_RETAINED_IMAGE_REF" CANDIDATE_REVISION="$BULLETIN_RETAINED_REVISION" \
+            SMOKE_MODE=rollback ROLLOUT_EVIDENCE_DIR="$RUNNER_TEMP/rollout-cms-retained" ./scripts/verify-rollout.sh
+
+      - name: Reopen only the verified prior bulletin pair
+        if: ${{ failure() && steps.bulletin_verify_rollback.outcome == 'success' }}
+        env:
+          BULLETIN_ROLLBACK_VERIFIED: 'true'
+        run: python3 scripts/bulletin-cutover-release.py rollback
 
       - name: Prepare public rollout receipt
         if: ${{ always() }}

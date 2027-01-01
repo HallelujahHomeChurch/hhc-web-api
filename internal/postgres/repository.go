@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/jackc/pgx/v5/pgconn"
+	"os"
 	"strings"
 	"time"
 
@@ -324,6 +325,11 @@ func (r *Repository) PutVersion(ctx context.Context, id string, expected int64, 
 		replayed, lookupErr := bulletinProductReceipt(ctx, tx, id, actor, "complete_upload", input.CompletionCommand.Key, input.CompletionCommand.InputHash[:], &prior)
 		if lookupErr != nil || replayed {
 			return prior, lookupErr
+		}
+	}
+	if input.Series == "general" && input.Locale == "zh-Hant" {
+		if err := requireBulletinCutoverOpen(ctx, tx); err != nil {
+			return bulletins.Issue{}, err
 		}
 	}
 	if current != expected {
@@ -1010,8 +1016,9 @@ func (r *Repository) Claim(ctx context.Context, now time.Time, lease time.Durati
 	err := r.db.QueryRowContext(ctx, `
 		WITH candidate AS (
 			SELECT id FROM hhc_web.outbox_event
-			WHERE (status='pending' AND next_attempt_at <= $1)
-			   OR (status='processing' AND claimed_until <= $1)
+			WHERE ((status='pending' AND next_attempt_at <= $1)
+			   OR (status='processing' AND claimed_until <= $1))
+			AND CASE WHEN `+bulletinCutoverEvent+` THEN (SELECT NOT paused AND recognition_protocol=$4 AND update_protocol=$5 AND (writer_release IS NULL OR writer_release=$6) FROM hhc_web.bulletin_cutover WHERE singleton FOR SHARE SKIP LOCKED) ELSE true END
 			ORDER BY next_attempt_at, created_at
 			FOR UPDATE SKIP LOCKED
 			LIMIT 1
@@ -1054,7 +1061,7 @@ func (r *Repository) Claim(ctx context.Context, now time.Time, lease time.Durati
  AND NOT EXISTS (SELECT 1 FROM hhc_web.news_item n WHERE n.public_grant_id=e.payload_json->>'grantId' OR n.home_public_grant_id=e.payload_json->>'grantId')
  AND NOT EXISTS (SELECT 1 FROM hhc_web.page_item pg WHERE pg.banner_public_grant_id=e.payload_json->>'grantId')
  AND NOT EXISTS (SELECT 1 FROM hhc_web.content_published_asset a WHERE a.grant_id=e.payload_json->>'grantId')
- ),'') WHEN e.event_type='bulletin.unpublish.revoke_asset' THEN COALESCE((SELECT created_by FROM hhc_web.publication_workflow WHERE id::text=e.payload_json->>'workflowId' AND resource_id=e.aggregate_id AND aggregate_version=e.aggregate_version AND workflow_type='bulletin_unpublish'),'') ELSE '' END)`, now, now.Add(lease), platform.NewID()).Scan(
+ ),'') WHEN e.event_type='bulletin.unpublish.revoke_asset' THEN COALESCE((SELECT created_by FROM hhc_web.publication_workflow WHERE id::text=e.payload_json->>'workflowId' AND resource_id=e.aggregate_id AND aggregate_version=e.aggregate_version AND workflow_type='bulletin_unpublish'),'') ELSE '' END)`, now, now.Add(lease), platform.NewID(), onlinebulletins.RecognitionProtocolSHA256(), onlinebulletins.UpdateProtocolSHA256(), os.Getenv("RELEASE")).Scan(
 		&event.ID, &event.EventType, &event.AggregateID, &event.AggregateVersion, &event.Payload, &event.Attempts, &event.CreatedAt, &event.ClaimedUntil, &event.SimplifiedClaimToken, &event.ActorID,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -1289,10 +1296,10 @@ func (r *Repository) CompletePublish(ctx context.Context, event publication.Even
 		}
 		return publication.ErrStalePublication
 	}
-	var independentRequest string
+	var independentActor, independentRequest string
 	if payload.SourceChecksum != "" {
-		if err = tx.QueryRowContext(ctx, `SELECT h.request_id FROM hhc_web.bulletin_independent_release b JOIN hhc_web.bulletin_version v ON v.online_intent_id=b.intent_id JOIN hhc_web.online_bulletin_publication_intent h ON h.id=b.intent_id
-      WHERE b.pdf_workflow_id=$1 AND v.issue_id=$2 AND v.series=$3 AND v.locale=$4 AND v.pdf_asset_id=$5 AND v.verified_pdf_asset_id=$5 AND v.pdf_sha256=$6 AND v.auto_publish AND h.request_id=v.auto_publish_request AND (SELECT status IN('authorized','running','failed') FROM hhc_web.online_bulletin_intent_transition WHERE intent_id=h.id ORDER BY sequence DESC LIMIT 1)`, payload.WorkflowID, payload.IssueID, payload.Series, payload.Locale, payload.AssetID, payload.SourceChecksum).Scan(&independentRequest); errors.Is(err, sql.ErrNoRows) {
+		if err = tx.QueryRowContext(ctx, `SELECT h.actor_id,h.request_id FROM hhc_web.bulletin_independent_release b JOIN hhc_web.bulletin_version v ON v.online_intent_id=b.intent_id JOIN hhc_web.online_bulletin_publication_intent h ON h.id=b.intent_id
+      WHERE b.pdf_workflow_id=$1 AND v.issue_id=$2 AND v.series=$3 AND v.locale=$4 AND v.pdf_asset_id=$5 AND v.verified_pdf_asset_id=$5 AND v.pdf_sha256=$6 AND v.auto_publish AND h.request_id=v.auto_publish_request AND (SELECT status IN('authorized','running','failed') FROM hhc_web.online_bulletin_intent_transition WHERE intent_id=h.id ORDER BY sequence DESC LIMIT 1)`, payload.WorkflowID, payload.IssueID, payload.Series, payload.Locale, payload.AssetID, payload.SourceChecksum).Scan(&independentActor, &independentRequest); errors.Is(err, sql.ErrNoRows) {
 			return publication.ErrStalePublication
 		} else if err != nil {
 			return err
@@ -1317,12 +1324,16 @@ func (r *Repository) CompletePublish(ctx context.Context, event publication.Even
 		return err
 	}
 	if independentRequest != "" {
-		if err = r.finishIndependentRelease(auditclient.WithProvenance(ctx, payload.ActorID, independentRequest), tx, payload.IssueID, payload.ActorID, now); err != nil {
+		if err = r.finishIndependentRelease(auditclient.WithProvenance(ctx, independentActor, independentRequest), tx, payload.IssueID, independentActor, now); err != nil {
 			return err
 		}
 	}
 	if payload.NotifySubscribers {
-		if err := enqueueBulletinPublicationNotification(ctx, tx, payload.IssueID, payload.Series, issueNumber, payload.ActorID, issueVersion, now); err != nil {
+		actor := payload.ActorID
+		if independentRequest != "" {
+			actor = independentActor
+		}
+		if err := enqueueBulletinPublicationNotification(ctx, tx, payload.IssueID, payload.Series, issueNumber, actor, issueVersion, now); err != nil {
 			return err
 		}
 	}

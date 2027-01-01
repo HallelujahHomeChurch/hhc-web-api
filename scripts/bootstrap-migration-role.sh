@@ -133,6 +133,28 @@ ALTER DEFAULT PRIVILEGES FOR ROLE hhc_web_migrate IN SCHEMA hhc_web
 ALTER DEFAULT PRIVILEGES FOR ROLE hhc_web_migrate IN SCHEMA hhc_web
   GRANT USAGE, SELECT, UPDATE ON SEQUENCES TO hhc_web;
 REVOKE ALL PRIVILEGES ON TABLE public.schema_migrations FROM hhc_web;
+-- Re-running bootstrap must not restore mutation or snapshot access on the
+-- bulletin-only migration controls.
+DO $$
+DECLARE role_name text;
+BEGIN
+  FOR role_name IN SELECT rolname FROM pg_roles WHERE rolname IN ('hhc_web','hhc_web_jobs') LOOP
+    IF to_regclass('hhc_web.bulletin_cutover') IS NOT NULL THEN
+      EXECUTE format('REVOKE ALL ON hhc_web.bulletin_cutover FROM %I',role_name);
+      EXECUTE format('GRANT SELECT (singleton,paused,recognition_protocol,update_protocol), UPDATE (singleton) ON hhc_web.bulletin_cutover TO %I',role_name);
+      IF EXISTS (SELECT FROM information_schema.columns WHERE table_schema='hhc_web' AND table_name='bulletin_cutover' AND column_name='writer_release') THEN
+        EXECUTE format('GRANT SELECT (writer_release) ON hhc_web.bulletin_cutover TO %I',role_name);
+      END IF;
+    END IF;
+    IF to_regclass('hhc_web.bulletin_cutover_generation') IS NOT NULL THEN
+      EXECUTE format('REVOKE ALL ON hhc_web.bulletin_cutover_generation FROM %I',role_name);
+    END IF;
+    IF to_regclass('hhc_web.bulletin_cutover_recovery') IS NOT NULL THEN
+      EXECUTE format('REVOKE ALL ON hhc_web.bulletin_cutover_recovery FROM %I',role_name);
+    END IF;
+  END LOOP;
+END $$;
+
 COMMIT;
 SQL
 unset PGPASSWORD HHC_WEB_MIGRATE_DB_PASSWORD admin_password migration_password

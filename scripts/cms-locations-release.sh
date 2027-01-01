@@ -2,16 +2,18 @@
 set -euo pipefail
 python3 scripts/deployment_config.py targets >/dev/null
 
-operation="${1:?expected capture, stage-retirement, verify, or verify-rollback}"
+operation="${1:?expected capture, stage-retirement, verify, verify-serving, or verify-rollback}"
 revision="${2:?expected ready revision}"
-[[ "$operation" == capture || "$operation" == stage-retirement || "$operation" == verify || "$operation" == verify-rollback ]] || exit 1
+latest_revision="$revision"
+if [[ "$operation" == verify-serving ]]; then latest_revision="${3:?expected latest revision}"; fi
+[[ "$operation" == capture || "$operation" == stage-retirement || "$operation" == verify || "$operation" == verify-rollback || "$operation" == verify-serving ]] || exit 1
 [[ "${API_APP_NAME:?}" == hhc-web-api ]] || exit 1
 
 app="$(az containerapp show -g "${RESOURCE_GROUP:?}" -n "$API_APP_NAME" \
   --query "{latest:properties.latestRevisionName,ready:properties.latestReadyRevisionName,mode:properties.configuration.activeRevisionsMode,ingress:properties.configuration.ingress,dapr:properties.configuration.dapr,identities:identity.userAssignedIdentities,credential:properties.configuration.secrets[?name=='cms-gateway-locations-token'].{url:keyVaultUrl,identity:identity},privateCredentials:properties.configuration.secrets[?ends_with(name,'-private-token')].{name:name,url:keyVaultUrl,identity:identity},privateBindings:properties.template.containers[0].env[?ends_with(name,'_PRIVATE_TOKEN')].{name:name,ref:secretRef,inline:type(value) != 'null' && value != ''},runtimeFlags:properties.template.containers[0].env[?name=='AUDIT_PRIVATE_HTTPS' || name=='ASSET_PRIVATE_HTTPS' || name=='CMS_DAPR_ENABLED'].{name:name,value:value}}" \
   -o json --only-show-errors)"
-jq -e --arg revision "$revision" '
-  .latest == $revision and .ready == $revision and .mode == "Single"
+jq -e --arg revision "$revision" --arg latest "$latest_revision" '
+  .latest == $latest and .ready == $revision and .mode == "Single"
   and .ingress.external == false and .ingress.allowInsecure == false and .ingress.targetPort == 8082
   and (.ingress.transport | strings | ascii_downcase) == "auto"
   and (.ingress.fqdn | strings | startswith("hhc-web-api.internal.") and endswith(".azurecontainerapps.io"))
@@ -23,6 +25,24 @@ jq -e --arg revision "$revision" '
   and (.credential | type == "array" and length <= 1)
 ' <<<"$app" >/dev/null || { echo 'Unexpected CMS app state for locations alias' >&2; exit 1; }
 
+if [[ "$operation" == verify-serving ]]; then
+  # A pending revision does not replace a verified ready revision's bindings.
+  # Permit mixed readiness only if both exact revision templates agree on the
+  # shared CMS pins and transport state, which are checked below.
+  relevant_env() {
+    az containerapp revision show -g "$RESOURCE_GROUP" -n "$API_APP_NAME" --revision "$1" \
+      --query "properties.template.containers[?name=='hhc-web-api'] | [0].env[?ends_with(name,'_PRIVATE_TOKEN') || name=='CMS_GATEWAY_LOCATIONS_TOKEN' || name=='AUDIT_PRIVATE_HTTPS' || name=='ASSET_PRIVATE_HTTPS' || name=='CMS_DAPR_ENABLED'].{name:name,ref:secretRef,value:value}" \
+      -o json --only-show-errors | jq -cSe 'select(type=="array") | sort_by(.name)'
+  }
+  serving_env="$(relevant_env "$revision")"
+  latest_env="$(relevant_env "$latest_revision")"
+  [[ "$serving_env" == "$latest_env" ]] || { echo 'Mixed CMS revisions have different shared pins or transports' >&2; exit 1; }
+  jq -e --argjson env "$serving_env" '
+    ([.privateBindings[]?] | sort_by(.name)) == ([$env[] | select(.name|endswith("_PRIVATE_TOKEN"))|{name,ref,inline:(.value!=null and .value!="")}]|sort_by(.name))
+    and ([.runtimeFlags[]?] | sort_by(.name)) == ([$env[] | select(.name=="AUDIT_PRIVATE_HTTPS" or .name=="ASSET_PRIVATE_HTTPS" or .name=="CMS_DAPR_ENABLED")|{name,value}]|sort_by(.name))
+  ' <<<"$app" >/dev/null || { echo 'Mixed CMS app and revision bindings differ' >&2; exit 1; }
+fi
+
 live_dapr="$(jq -r '.dapr.enabled' <<< "$app")"
 jq -e --arg enabled "$live_dapr" --arg operation "$operation" '
   [(.runtimeFlags // [])[] | select(.name == "CMS_DAPR_ENABLED") | .value] as $values |
@@ -30,7 +50,7 @@ jq -e --arg enabled "$live_dapr" --arg operation "$operation" '
   ($operation == "stage-retirement" and $enabled == "true" and $values == ["false"])
 ' <<< "$app" >/dev/null || { echo 'CMS app and runtime Dapr settings differ' >&2; exit 1; }
 dapr_desired="$live_dapr"
-if [[ "$operation" == verify || "$operation" == verify-rollback ]]; then
+if [[ "$operation" == verify || "$operation" == verify-serving || "$operation" == verify-rollback ]]; then
   expected_dapr="${CMS_DAPR_ENABLED:-true}"
   if [[ "$operation" == verify-rollback ]]; then
     expected_dapr="${CMS_DAPR_PREVIOUS_ENABLED:-true}"
@@ -128,18 +148,20 @@ accountOutbound account-cms-private-token ACCOUNT_CMS_PRIVATE_TOKEN ACCOUNT_CMS_
 engagementOutbound engagement-cms-private-token ENGAGEMENT_CMS_PRIVATE_TOKEN ENGAGEMENT_CMS_PRIVATE_TOKEN_VERSION ${ENGAGEMENT_KEY_VAULT_NAME:?} engagement-api 8082
 operationsOutbound operations-cms-private-token OPERATIONS_CMS_PRIVATE_TOKEN OPERATIONS_CMS_PRIVATE_TOKEN_VERSION ${LEGACY_KEY_VAULT_NAME:?} operations-api 8081
 SCOPES
-if [[ "$operation" == verify ]]; then
+if [[ "$operation" == verify || "$operation" == verify-serving || "$operation" == verify-rollback ]]; then
   expected_private="${CMS_PRIVATE_SERVICE_VERSIONS:-}"
+  if [[ "$operation" == verify-rollback ]]; then expected_private="${CMS_PRIVATE_SERVICE_PREVIOUS_VERSIONS:?}"; fi
   [[ -n "$expected_private" ]] || expected_private='{}'
-  [[ "$private_previous" == "$expected_private" ]] ||
+  [[ "$(jq -cS . <<<"$private_previous")" == "$(jq -cS . <<<"$expected_private")" ]] ||
     { echo 'CMS private service bindings differ from the expected release state' >&2; exit 10; }
 fi
 
-if [[ "$operation" == verify || "$operation" == verify-rollback ]]; then
+if [[ "$operation" == verify || "$operation" == verify-serving || "$operation" == verify-rollback ]]; then
   expected_enabled="${CMS_LOCATIONS_ENABLED:?}"
   expected_version="${CMS_LOCATIONS_VERSION-}"
   if [[ "$operation" == verify-rollback ]]; then
     expected_enabled="${CMS_LOCATIONS_PREVIOUS_ENABLED:?}"
+    if [[ -n "${CMS_LOCATIONS_PREVIOUS_VERSION:-}" ]]; then expected_version="$CMS_LOCATIONS_PREVIOUS_VERSION"; fi
     # A failed first enable can leave the intended reference staged, or make no app write.
     if [[ "$expected_enabled" == false && "$CMS_LOCATIONS_ENABLED" == true &&
           -z "${CMS_LOCATIONS_PREVIOUS_VERSION-}" && -z "$live_version" ]]; then

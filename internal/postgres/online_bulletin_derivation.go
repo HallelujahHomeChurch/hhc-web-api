@@ -27,6 +27,9 @@ func (r *Repository) QueueOnlineBulletinConversion(ctx context.Context, issueID 
 		return result, err
 	}
 	defer tx.Rollback()
+	if err := requireBulletinCutoverOpen(ctx, tx); err != nil {
+		return result, err
+	}
 	if recovered, e := r.retrySimplifiedReleaseTx(ctx, tx, issueID, input, actor, now); e != nil {
 		return result, e
 	} else if recovered != nil {
@@ -40,10 +43,10 @@ func (r *Repository) QueueOnlineBulletinConversion(ctx context.Context, issueID 
 }
 
 // Clean conversions still require an immutable, current-metadata worker proof.
-const simplifiedSourceReadySQL = `(
- EXISTS(SELECT 1 FROM hhc_web.online_bulletin_confirmation c WHERE c.document_id=d.id AND c.revision=d.local_revision
- AND c.layout_validation_hash=r.layout_validation_hash AND c.canonical_metadata=jsonb_build_object('title',v.title,'subtitle',v.subtitle,'issueNumber',i.issue_number,'date',i.issue_date::text))
- OR (r.review_issues='[]'::jsonb AND r.layout_validation_hash<>'' AND EXISTS(
+var simplifiedSourceReadySQL = `(
+ EXISTS(SELECT 1 FROM hhc_web.online_bulletin_effective_confirmation c WHERE c.document_id=d.id AND c.revision=d.local_revision
+ AND c.layout_validation_hash=r.layout_validation_hash AND c.canonical_metadata=jsonb_build_object('title',v.title,'subtitle',v.subtitle,'issueNumber',i.issue_number,'date',i.issue_date::text) AND ` + effectiveBulletinReviewAccepted("r", "c") + `)
+ OR (` + effectiveBulletinReview("r") + `='[]'::jsonb AND r.layout_validation_hash<>'' AND EXISTS(
  SELECT 1 FROM hhc_web.online_bulletin_layout_job l WHERE l.document_id=d.id AND l.result_revision=d.local_revision
  AND l.status='ready' AND l.measurement_json->>'layoutValidationHash'=r.layout_validation_hash
  AND l.renderer_artifact_sha256=r.renderer_artifact_sha256
@@ -222,7 +225,7 @@ func (r *Repository) queueConversionFromSourceTx(ctx context.Context, tx *sql.Tx
 	return result, nil
 }
 
-const simplifiedConversionSourceSQL = `SELECT i.version,d.id::text,d.version,r.revision,r.content_hash,
+var simplifiedConversionSourceSQL = `SELECT i.version,d.id::text,d.version,r.revision,r.content_hash,
  CASE WHEN $2 THEN p.canonical_metadata->>'title' ELSE v.title END,
  CASE WHEN $2 THEN p.canonical_metadata->>'subtitle' ELSE v.subtitle END,
  CASE WHEN $2 THEN (p.canonical_metadata->>'issueNumber')::int ELSE i.issue_number END,

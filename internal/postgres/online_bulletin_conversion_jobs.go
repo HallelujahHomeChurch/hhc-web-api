@@ -21,6 +21,9 @@ func (r *Repository) ClaimOnlineBulletinConversion(ctx context.Context, now time
 		return nil, err
 	}
 	defer tx.Rollback()
+	if open, err := bulletinCutoverOpen(ctx, tx); err != nil || !open {
+		return nil, err
+	}
 	if _, err = tx.ExecContext(ctx, `UPDATE hhc_web.online_bulletin_conversion_job SET status='failed',last_error_code='attempt_limit',lease_token=NULL,lease_until=NULL,updated_at=$1 WHERE (attempts >= CASE WHEN publication_event_id IS NULL THEN $2 ELSE LEAST($2,3) END OR publication_event_id IS NOT NULL AND jsonb_array_length(assessment_json)>=6) AND (status='queued' OR (status='converting' AND lease_until<=$1))`, now, maxAttempts); err != nil {
 		return nil, err
 	}

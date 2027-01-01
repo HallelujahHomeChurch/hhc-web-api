@@ -17,11 +17,11 @@ import (
 	"time"
 )
 
-func prepareRecoverableBulletin(t *testing.T) (*Repository, onlinebulletins.ExtractionJob, onlinebulletins.AdminState, time.Time) {
+func prepareRecoverableBulletin(t *testing.T, findings ...onlinebulletins.ReviewIssue) (*Repository, onlinebulletins.ExtractionJob, onlinebulletins.AdminState, time.Time) {
 	t.Helper()
 	db := accessDB(t)
 	ctx, now := context.Background(), time.Now().UTC()
-	repo, source := seedAutomaticUpdate(t, db, now)
+	repo, source := seedAutomaticUpdate(t, db, now, findings...)
 	repo.WithExplicitOnlinePublication(true)
 	job, err := repo.ClaimOnlineBulletinUpdate(ctx, now, time.Minute, 3)
 	if err != nil || job == nil {

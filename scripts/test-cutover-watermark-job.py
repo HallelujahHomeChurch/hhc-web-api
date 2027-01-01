@@ -242,7 +242,11 @@ class CutoverWatermarkJob(unittest.TestCase):
         self.assertIn('WATERMARK_RECOVERY_REQUIRED=true', state['github_env'])
         workflow = Path('.github/workflows/release.yml').read_text()
         step = workflow.split('      - name: Roll back watermark Job to the previous worker App\n')[1].split('      - name: ')[0]
-        self.assertIn("steps.recovery.outputs.required == 'true' || env.WATERMARK_RECOVERY_REQUIRED == 'true'", step)
+        self.assertIn("steps.bulletin_watermark_authorize.outcome == 'success'",step)
+        authority = workflow.split('      - name: Authorize durable watermark recovery attempt\n')[1].split('      - name: ')[0]
+        self.assertIn("steps.bulletin_recovery_preflight.outcome == 'success'",authority)
+        self.assertIn("env.BULLETIN_WATERMARK_RECOVERY_NEEDED == '1'",authority)
+        self.assertLess(workflow.index('name: Record bulletin watermark deployment exposure'), workflow.index('name: Deploy event-driven bulletin worker'))
 
     def test_invalid_inputs_make_no_calls(self):
         for key, value in (('RESOURCE_GROUP', ''), ('WATERMARK_IMAGE_REF', 'example.azurecr.io/example/hhc-web-api:main'), ('GITHUB_SHA', 'main')):

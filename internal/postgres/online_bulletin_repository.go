@@ -27,6 +27,9 @@ func (r *Repository) ClaimOnlineBulletinExtraction(ctx context.Context, now time
 		return nil, err
 	}
 	defer tx.Rollback()
+	if open, err := bulletinCutoverOpen(ctx, tx); err != nil || !open {
+		return nil, err
+	}
 	if _, err = tx.ExecContext(ctx, `UPDATE hhc_web.online_bulletin_extraction_job SET status='failed',last_error_code='attempt_limit',lease_token=NULL,lease_until=NULL,updated_at=$1 WHERE NOT superseded AND attempts >= CASE WHEN auto_publish THEN LEAST($2,3) ELSE $2 END AND (status='queued' OR (status='parsing' AND lease_until <= $1))`, now, maxAttempts); err != nil {
 		return nil, err
 	}

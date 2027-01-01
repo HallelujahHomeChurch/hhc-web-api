@@ -124,6 +124,8 @@ def main():
         if os.environ.get('GITHUB_OUTPUT'):
             with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
                 output.write('required=' + ('true' if result == 10 else 'false') + '\n')
+                if os.environ.get('BULLETIN_RECOVERY_RESULT') == '1':
+                    output.write('result=' + str(result) + '\n')
         print(json.dumps({'event': 'release_recovery_decision', 'result': result,
                           'rollback': result == 10}))
         return 0

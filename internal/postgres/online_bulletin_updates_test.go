@@ -15,12 +15,12 @@ import (
 	"github.com/HallelujahHomeChurch/hhc-web-api/internal/platform"
 )
 
-func seedAutomaticUpdate(t *testing.T, db *sql.DB, now time.Time) (*Repository, onlinebulletins.ExtractionJob) {
+func seedAutomaticUpdate(t *testing.T, db *sql.DB, now time.Time, findings ...onlinebulletins.ReviewIssue) (*Repository, onlinebulletins.ExtractionJob) {
 	t.Helper()
-	return seedAutomaticUpdateWithRenderer(t, db, now, "v11", onlinebulletins.RendererV11SHA256)
+	return seedAutomaticUpdateWithRenderer(t, db, now, "v11", onlinebulletins.RendererV11SHA256, findings...)
 }
 
-func seedAutomaticUpdateWithRenderer(t *testing.T, db *sql.DB, now time.Time, version, digest string) (*Repository, onlinebulletins.ExtractionJob) {
+func seedAutomaticUpdateWithRenderer(t *testing.T, db *sql.DB, now time.Time, version, digest string, findings ...onlinebulletins.ReviewIssue) (*Repository, onlinebulletins.ExtractionJob) {
 	t.Helper()
 	id := seedOnlineExtraction(t, db, now)
 	if _, err := db.Exec(`UPDATE hhc_web.bulletin_version SET auto_publish=true,auto_publish_request='autopilot-test' WHERE issue_id=(SELECT issue_id FROM hhc_web.online_bulletin_extraction_job WHERE id=$1)`, id); err != nil {
@@ -42,7 +42,7 @@ func seedAutomaticUpdateWithRenderer(t *testing.T, db *sql.DB, now time.Time, ve
 	for p := 1; p <= 4; p++ {
 		candidate.Recognition.Pages = append(candidate.Recognition.Pages, onlinebulletins.RecognitionPageEvidence{Page: p, InputSHA256: strings.Repeat("b", 64), SemanticSHA256: strings.Repeat("c", 64), Usage: onlinebulletins.RecognitionUsage{Model: onlinebulletins.RecognitionModelName, Requests: 2}})
 	}
-	if err = repo.CompleteOnlineBulletinExtraction(context.Background(), *job, candidate, []onlinebulletins.ReviewIssue{{Code: "layout_validation_required", Blocking: true}}, now); err != nil {
+	if err = repo.CompleteOnlineBulletinExtraction(context.Background(), *job, candidate, append([]onlinebulletins.ReviewIssue{{Code: "layout_validation_required", Blocking: true}}, findings...), now); err != nil {
 		t.Fatal("complete extraction", err)
 	}
 	return repo, *job

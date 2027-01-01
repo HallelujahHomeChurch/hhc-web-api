@@ -13,6 +13,27 @@ import (
 	"github.com/HallelujahHomeChurch/hhc-web-api/internal/onlinebulletins"
 )
 
+// Layout measurement can discharge its own findings, not semantic or font review.
+const sourceReviewPredicate = `(finding->>'code' IS DISTINCT FROM 'unknown_body_kind' OR finding->>'blocking' IS DISTINCT FROM 'false') AND finding->>'code' NOT IN ('layout_validation_required','layout_validation_failed')`
+const sourceRequiresHumanReview = `EXISTS(SELECT 1 FROM jsonb_array_elements(COALESCE(NULLIF(e.snapshot_json->'issues','null'::jsonb),'[]'::jsonb)) AS finding WHERE ` + sourceReviewPredicate + `)`
+
+// Recover source findings on pre-transition automatic update revisions, including their measured result.
+func effectiveBulletinReview(alias string) string {
+	return alias + `.review_issues || COALESCE((SELECT jsonb_agg(DISTINCT finding)
+ FROM hhc_web.online_bulletin_update_job u JOIN hhc_web.online_bulletin_extraction_job e ON e.id=u.extraction_job_id
+ CROSS JOIN LATERAL jsonb_array_elements(COALESCE(NULLIF(e.snapshot_json->'issues','null'::jsonb),'[]'::jsonb)) AS finding
+ WHERE u.document_id=` + alias + `.document_id AND (u.result_revision=` + alias + `.revision OR EXISTS(SELECT FROM hhc_web.online_bulletin_layout_job l
+ WHERE l.document_id=u.document_id AND l.source_revision=u.result_revision AND l.result_revision=` + alias + `.revision))
+ AND ` + sourceReviewPredicate + ` AND NOT (` + alias + `.review_issues @> jsonb_build_array(finding))), '[]'::jsonb)`
+}
+
+// A confirmation from an older release may not have accepted findings now
+// recovered from the immutable source. Informational findings remain optional.
+func effectiveBulletinReviewAccepted(revision, confirmation string) string {
+	return `NOT EXISTS(SELECT FROM jsonb_array_elements(` + effectiveBulletinReview(revision) + `) AS finding
+ WHERE (finding->>'code' IS DISTINCT FROM 'unknown_body_kind' OR finding->>'blocking' IS DISTINCT FROM 'false') AND NOT (` + confirmation + `.accepted_issues @> jsonb_build_array(finding)))`
+}
+
 // Only an authorized, independently accepted update and its exact measured Local
 // may continue. Draft/unpublish cancels the request; raw extraction is insufficient.
 const recognitionReleaseFrom = ` FROM hhc_web.online_bulletin_update_job u
@@ -31,6 +52,7 @@ const recognitionReleaseFrom = ` FROM hhc_web.online_bulletin_update_job u
  AND d.published_revision IS DISTINCT FROM d.local_revision
  AND v.pdf_asset_id=e.source_asset_id AND v.pdf_sha256=e.source_asset_checksum
  AND r.source_asset_checksum=e.source_asset_checksum AND r.review_issues='[]'::jsonb
+ AND NOT ` + sourceRequiresHumanReview + `
  AND u.input_json->'canonical'->'metadata'=l.canonical_metadata
  AND l.canonical_metadata=jsonb_build_object('title',v.title,'subtitle',v.subtitle,'issueNumber',i.issue_number,'date',i.issue_date::text)
  AND ((b.intent_id IS NOT NULL AND NOT b.online_completed AND v.verified_pdf_asset_id=v.pdf_asset_id AND v.status IN ('draft','publishing','published') AND i.version>=u.canonical_version)
@@ -50,7 +72,10 @@ func (r *Repository) AutoPublishNextRecognition(ctx context.Context, now time.Ti
 		return false, err
 	}
 	defer tx.Rollback()
-	if changed, err := r.scheduleIndependentPDF(ctx, tx, "", now); err != nil {
+	if open, err := bulletinCutoverOpen(ctx, tx); err != nil || !open {
+		return false, err
+	}
+	if changed, err := r.scheduleIndependentPDF(ctx, tx, "", now, ""); err != nil {
 		return false, err
 	} else if changed {
 		return true, tx.Commit()

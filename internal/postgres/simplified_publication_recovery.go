@@ -38,6 +38,9 @@ func (r *Repository) RecoverSimplifiedOnlineBulletinPublication(ctx context.Cont
 		return result, err
 	}
 	defer tx.Rollback()
+	if err := requireBulletinCutoverOpen(ctx, tx); err != nil {
+		return result, err
+	}
 	fingerprint := mustJSON(struct {
 		Kind, IssueID, Series, Locale, TargetDocumentID string
 		CanonicalVersion, OnlineVersion                 int64

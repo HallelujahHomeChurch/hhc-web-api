@@ -111,6 +111,7 @@ jobs:
           ./scripts/test-cms-locations-release.sh
           ./scripts/test-release-policy.sh
           python3 scripts/test-wait-bulletin-extractor-rollout.py
+          python3 scripts/test-bulletin-cutover-release.py
           python3 scripts/test-verify-rollout.py
           ./scripts/test-rollback-bulletin-extractor.sh
 

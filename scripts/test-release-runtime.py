@@ -3,6 +3,7 @@ import test_no_cloud
 import importlib.util
 import json
 import os
+import re
 from pathlib import Path
 import tempfile
 import unittest
@@ -22,11 +23,89 @@ class RuntimeVerification(unittest.TestCase):
             return runtime.observe('hhc-web', expected, IMAGE)[0]
 
     def test_rollback_steps_require_explicit_negative_evidence(self):
-        workflow = Path('.github/workflows/release.yml').read_text()
+        workflow = Path(os.environ.get("HHC_TEST_RELEASE_WORKFLOW", ".github/workflows/release.yml")).read_text()
         self.assertNotIn('containerapp exec', workflow)
+        self.assertLess(workflow.index('name: Capture CMS locations alias release state'),workflow.index('name: Reject destructive infrastructure changes'))
+        self.assertLess(workflow.index('name: Verify persisted bulletin serving state'),workflow.index('name: Reject destructive infrastructure changes'))
+        self.assertLess(workflow.index('name: Update release jobs'),workflow.index('name: Run migrations with bulletin cutover paused'))
+        self.assertIn('BULLETIN_ROLLBACK_PENDING:-',workflow)
+        self.assertLess(workflow.index('name: Read pending bulletin recovery before forward checks'),workflow.index('name: Reject destructive infrastructure changes'))
+        self.assertLess(workflow.index('name: Resume persisted bulletin rollback'),workflow.index('name: Capture rollback revision'))
+        self.assertIn("steps.bulletin_resume_recovery.outcome == 'failure'",workflow)
+        self.assertIn("env.BULLETIN_WATERMARK_RECOVERY_NEEDED == '1'",workflow)
+        self.assertIn("env.BULLETIN_WATERMARK_RECOVERY_NEEDED == '0'",workflow)
+        self.assertIn('runtimeRevisionSuffix="bulletin-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"',workflow)
         for block in workflow.split('      - name: '):
-            if block.startswith(('Roll back failed', 'Restore previous watermark', 'Disable and restore failed extractor', 'Verify rolled back runtime', 'Verify recovered runtime')):
+            if block.startswith(('Restore previous watermark', 'Disable and restore failed extractor', 'Verify recovered runtime')):
                 self.assertIn("steps.recovery.outputs.required == 'true'", block)
+            if block.startswith('Verify paused bulletin recovery'):
+                self.assertIn("steps.bulletin_cutover_open.outcome != 'success'", block)
+            if block.startswith('Verify compatible bulletin rollback pair'):
+                self.assertIn("steps.bulletin_recovery_preflight.outcome == 'success'", block)
+                self.assertNotIn("steps.recovery.outputs.required", block)
+            if block.startswith("Roll back failed runtime"):
+                self.assertIn("steps.bulletin_cutover_rollback.outcome == 'success'",block)
+                self.assertNotIn("steps.recovery.outputs.required",block)
+            if block.startswith('Verify rolled back runtime'):
+                for step in ('bulletin_cutover_rollback', 'bulletin_restore_extractor', 'bulletin_restore_api'):
+                    self.assertIn(f"steps.{step}.outcome == 'success'", block)
+            if block.startswith('Reopen only the verified prior bulletin pair'):
+                self.assertIn("steps.bulletin_verify_rollback.outcome == 'success'", block)
+
+    def test_pending_rollback_rerun_uses_original_state_and_does_not_skip_watermark(self):
+        workflow=Path(os.environ.get("HHC_TEST_RELEASE_WORKFLOW", ".github/workflows/release.yml")).read_text()
+        steps={block.splitlines()[0]:block for block in workflow.split("      - name: ")[1:]}
+        env={"BULLETIN_PREDECESSOR_RESTORED":"1","BULLETIN_RECOVERY_REQUIRED":"1","BULLETIN_WATERMARK_MAY_HAVE_CHANGED":"1","BULLETIN_WATERMARK_RECOVERY_NEEDED":"1"}
+        outcomes={"bulletin_cutover_prepare":"skipped","bulletin_cutover_open":"skipped","bulletin_resume_recovery":"failure",
+                  "deploy_runtime":"skipped","deploy_extractor":"skipped","deploy_watermark":"skipped"}
+        def enabled(name):
+            condition=re.search(r"^        if: \$\{\{ (.+) \}\}$",steps[name],re.M).group(1)
+            condition=re.sub(r"steps\.([a-z_]+)\.outcome",lambda m:repr(outcomes.get(m[1],"skipped")),condition)
+            condition=re.sub(r"steps\.recovery\.outputs\.required",repr("false"),condition)
+            condition=re.sub(r"env\.([A-Z_]+)",lambda m:repr(env.get(m[1],"")),condition)
+            condition=condition.replace("failure()","True").replace("&&"," and ").replace("||"," or ")
+            return eval(condition,{"__builtins__":{}},{})
+        self.assertFalse(enabled("Capture rollback revision"))
+        self.assertFalse(enabled("Capture CMS locations alias release state"))
+        self.assertTrue(enabled("Resume persisted bulletin rollback"))
+        # A refused/unknown preflight must never select either writer restore,
+        # even when the original persisted watermark exposure flag is set.
+        for recovery_state in ("failure", "skipped"):
+            outcomes["bulletin_recovery_preflight"]=recovery_state
+            self.assertFalse(enabled("Verify compatible bulletin rollback pair"))
+            self.assertFalse(enabled("Roll back watermark Job to the previous worker App"))
+            self.assertFalse(enabled("Roll back failed runtime"))
+        outcomes["bulletin_recovery_preflight"]="success"
+        self.assertTrue(enabled("Verify compatible bulletin rollback pair"))
+        outcomes["bulletin_cutover_rollback"]="failure"
+        self.assertTrue(enabled("Authorize durable watermark recovery attempt"))
+        self.assertFalse(enabled("Roll back watermark Job to the previous worker App"))
+        outcomes["bulletin_watermark_authorize"]="success"
+        self.assertTrue(enabled("Roll back watermark Job to the previous worker App"))
+        self.assertFalse(enabled("Roll back failed runtime"))
+        self.assertFalse(enabled("Restore previous extractor trigger and image"))
+        outcomes["bulletin_cutover_rollback"]="success"
+        self.assertTrue(enabled("Restore previous extractor trigger and image"))
+        self.assertTrue(enabled("Roll back failed runtime"))
+        self.assertTrue(enabled("Roll back watermark Job to the previous worker App"))
+        outcomes.update(bulletin_restore_api="success",bulletin_restore_extractor="success")
+        self.assertFalse(enabled("Verify rolled back runtime"))
+        outcomes["bulletin_restore_watermark"]="success"
+        self.assertTrue(enabled("Verify rolled back runtime"))
+        self.assertFalse(enabled("Reopen only the verified prior bulletin pair"))
+        outcomes["bulletin_verify_rollback"]="success"
+        self.assertTrue(enabled("Reopen only the verified prior bulletin pair"))
+        # A lost successful open receipt or a later output failure may leave
+        # the runner's exposure flag set. Neither permits recovery writes.
+        for open_state, preflight_state in (("failure", "failure"), ("success", "skipped")):
+            outcomes.update(bulletin_cutover_prepare="success", bulletin_cutover_open=open_state,
+                            bulletin_resume_recovery="skipped", bulletin_recovery_preflight=preflight_state,
+                            bulletin_cutover_rollback="skipped", bulletin_watermark_authorize="skipped",
+                            bulletin_verify_rollback="skipped")
+            self.assertFalse(enabled("Authorize durable watermark recovery attempt"))
+            self.assertFalse(enabled("Roll back watermark Job to the previous worker App"))
+            self.assertFalse(enabled("Roll back failed runtime"))
+            self.assertFalse(enabled("Reopen only the verified prior bulletin pair"))
 
     def test_exact_healthy_revision_with_or_without_ingress(self):
         self.assertEqual(self.observe(), 0)
@@ -75,6 +154,12 @@ class RuntimeVerification(unittest.TestCase):
                 self.assertEqual(runtime.main(), 0)
                 self.assertEqual(Path(folder, 'output').read_text(), 'required=' + required + '\n')
 
+    def test_bulletin_recovery_distinguishes_unknown_from_healthy(self):
+        for result in (0, 10, 20):
+            with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {'GITHUB_OUTPUT': folder+'/output', 'BULLETIN_RECOVERY_RESULT': '1'}), patch.object(runtime.sys, 'argv', ['runtime', 'recovery']), patch.object(runtime, 'recovery', return_value=result):
+                self.assertEqual(runtime.main(), 0)
+                self.assertIn('result='+str(result)+'\n', Path(folder, 'output').read_text())
+
     def test_confirmed_negative_stops_without_sleep_or_publishing_candidate(self):
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {'RESOURCE_GROUP': 'fixture', 'GITHUB_ENV': folder + '/env', 'CANDIDATE_REVISION': APP['latest'], 'APP_NAME': 'hhc-web', 'IMAGE_REF': IMAGE}), patch.object(runtime.sys, 'argv', ['runtime']), patch.object(runtime, 'observe', wraps=runtime.observe) as probe, patch.object(runtime, 'azure', side_effect=[APP, {**REVISION, 'running': 'Failed'}]) as azure, patch.object(runtime.time, 'sleep') as sleep:
             self.assertEqual(runtime.main(), 10)
@@ -110,7 +195,7 @@ class ConfigurationRecovery(unittest.TestCase):
             self.assertEqual(runtime.observe('hhc-web-api', bound['latest'], IMAGE)[0], 20)
 
     def test_actual_workflow_gate_failure_selects_recovery_only_for_readable_mismatch(self):
-        workflow = Path('.github/workflows/release.yml').read_text()
+        workflow = Path(os.environ.get("HHC_TEST_RELEASE_WORKFLOW", ".github/workflows/release.yml")).read_text()
         def step(name):
             block = workflow.split('      - name: ' + name + '\n', 1)[1].split('      - name: ', 1)[0]
             return '\n'.join(line[10:] for line in block.split('        run: |\n', 1)[1].splitlines())

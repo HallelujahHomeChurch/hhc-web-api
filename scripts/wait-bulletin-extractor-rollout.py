@@ -6,6 +6,7 @@ import re
 import subprocess
 import time
 from deployment_config import valid_image
+from bulletin_cutover_inventory import arm_rows, resource_path, template_images
 
 TERMINAL = {'Succeeded', 'Failed', 'Stopped', 'Canceled', 'Cancelled'}
 
@@ -26,15 +27,15 @@ def main():
     if not valid_image(image, 'extractor'):
         raise ValueError('Pinned extractor image required')
     for attempt in range(60):
-        result = subprocess.run([
-            'az', 'containerapp', 'job', 'execution', 'list', '-g', os.environ['RESOURCE_GROUP'],
-            '-n', 'hhc-web-bulletin-extractor', '--query',
-            '[].{status:properties.status,images:properties.template.containers[].image}',
-            '-o', 'json', '--only-show-errors',
-        ], capture_output=True, text=True, timeout=30)
-        if result.returncode:
-            raise ValueError('Execution inventory unavailable')
-        if drained(json.loads(result.stdout), image):
+        def query(*args):
+            result = subprocess.run(["az", *args, "--only-show-errors", "-o", "json"], capture_output=True, text=True, timeout=30)
+            if result.returncode:
+                raise ValueError("Execution inventory unavailable")
+            return json.loads(result.stdout)
+        path = resource_path(os.environ["RESOURCE_GROUP"], "jobs", "hhc-web-bulletin-extractor")
+        executions = [{"status": row["properties"].get("status"), "images": template_images(row["properties"])}
+                      for row in arm_rows(path + "/executions", query)]
+        if drained(executions, image):
             print('Compatible extractor deployed; old executions drained')
             return
         if attempt < 59:

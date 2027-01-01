@@ -27,6 +27,11 @@ func (r *Repository) PublishOnlineBulletin(ctx context.Context, issueID, series,
 		return onlinebulletins.ConfirmedRevision{}, err
 	}
 	defer tx.Rollback()
+	if series == "general" && (locale == "zh-Hant" || locale == "zh-Hans") {
+		if err := requireBulletinCutoverOpen(ctx, tx); err != nil {
+			return onlinebulletins.ConfirmedRevision{}, err
+		}
+	}
 	result, err := r.publishOnlineBulletinTx(ctx, tx, issueID, series, locale, input, actor, now, nil, true)
 	if err != nil {
 		return result, err
@@ -64,7 +69,7 @@ func (r *Repository) publishScopedOnlineTx(ctx context.Context, tx *sql.Tx, issu
 	var documentJSON, issuesJSON []byte
 	var proof, contentHash, renderer string
 	var publishableSource, automaticRelease bool
-	err := tx.QueryRowContext(ctx, `SELECT d.id::text,d.version,d.local_revision,d.published_revision,i.version,v.title,v.subtitle,i.issue_number,i.issue_date::text,r.document_json,r.review_issues,COALESCE(r.layout_validation_hash,''),r.content_hash,r.renderer_artifact_sha256,
+	err := tx.QueryRowContext(ctx, `SELECT d.id::text,d.version,d.local_revision,d.published_revision,i.version,v.title,v.subtitle,i.issue_number,i.issue_date::text,r.document_json,`+effectiveBulletinReview("r")+`,COALESCE(r.layout_validation_hash,''),r.content_hash,r.renderer_artifact_sha256,
 	 (v.verified_pdf_asset_id=v.pdf_asset_id AND length(v.pdf_sha256)=64 AND v.pdf_sha256=r.source_asset_checksum AND v.status IN ('draft','publishing','published')) IS TRUE OR v.status='published' AND (length(v.pdf_sha256)=64 AND v.pdf_sha256=r.source_asset_checksum) AND EXISTS(SELECT 1 FROM hhc_web.bulletin_published_version p WHERE p.issue_id=v.issue_id AND p.series=v.series AND p.locale=v.locale AND p.asset_id=v.pdf_asset_id AND p.title=v.title AND p.subtitle=v.subtitle), v.auto_publish OR v.auto_notify
 	 FROM hhc_web.online_bulletin_document d JOIN hhc_web.bulletin_issue i ON i.id=d.issue_id
 	 JOIN hhc_web.bulletin_version v ON v.issue_id=i.id AND v.series=d.series AND v.locale=d.content_locale
@@ -100,7 +105,7 @@ func (r *Repository) publishScopedOnlineTx(ctx context.Context, tx *sql.Tx, issu
 		return result, err
 	}
 	var acceptedJSON, measurement []byte
-	err = tx.QueryRowContext(ctx, `SELECT c.accepted_issues,j.measurement_json FROM hhc_web.online_bulletin_confirmation c
+	err = tx.QueryRowContext(ctx, `SELECT c.accepted_issues,j.measurement_json FROM hhc_web.online_bulletin_effective_confirmation c
 	 JOIN hhc_web.online_bulletin_layout_job j ON j.document_id=c.document_id AND j.result_revision=c.revision AND j.status='ready' AND j.canonical_metadata=c.canonical_metadata AND j.measurement_json->>'layoutValidationHash'=c.layout_validation_hash
 	 WHERE c.document_id=$1 AND c.revision=$2 AND c.canonical_metadata=$3::jsonb AND c.layout_validation_hash=$4 AND c.page_count=$5 AND j.renderer_artifact_sha256=$6`, result.DocumentID, result.Revision, canonicalJSON, proof, len(document.Pages), renderer).Scan(&acceptedJSON, &measurement)
 	if historical && errors.Is(err, sql.ErrNoRows) {
