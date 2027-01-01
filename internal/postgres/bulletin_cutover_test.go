@@ -168,7 +168,7 @@ func TestBulletinCutoverClaimsOutboxAndDurableWake(t *testing.T) {
 	if attempts != job.Attempts {
 		t.Fatal("paused claim consumed attempts")
 	}
-	page, result := progressPage(t, job, 1, nil)
+	page, result := progressPage(t, job, 1, 4, nil)
 	persistProgressCheckpoint(t, repo, job, page, result)
 	check(repo.FailOnlineBulletinExtraction(ctx, job, onlinebulletins.RecognitionYield, now, 3))
 	if finishFixture(ctx, db, p, false) == nil {
@@ -418,7 +418,7 @@ func TestCutoverExpiredPaidWorkRecoversWithoutReplay(t *testing.T) {
 	check(prepareFixture(ctx, db, bridge, old))
 	check(finishFixture(ctx, db, fixtureCutoverProof(bridge), false))
 	repo, job, _, _ := progressFixture(t)
-	page, result := progressPage(t, job, 1, nil)
+	page, result := progressPage(t, job, 1, 4, nil)
 	persistProgressCheckpoint(t, repo, job, page, result)
 	check(prepareFixture(ctx, db, next, bridge))
 	var generation string

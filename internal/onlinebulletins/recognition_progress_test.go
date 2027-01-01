@@ -60,6 +60,31 @@ func TestRecognitionRunnerReportsOnlyRevalidatedCachedPages(t *testing.T) {
 	if !reflect.DeepEqual(store.events, want) {
 		t.Fatalf("revalidated progress=%v want=%v", store.events, want)
 	}
+	for _, requests := range []int{0, 3, 5} {
+		original := store.pages[2]
+		bad := original
+		bad.TotalUsage.Requests = requests
+		store.pages[2] = bad
+		store.events = nil
+		if _, _, err := runner.Run(t.Context(), job, source, pages, nil); err == nil {
+			t.Errorf("unreliable %d-request cache accepted", requests)
+		}
+		store.pages[2] = original
+	}
+	original := store.pages[2]
+	badProtocol := original
+	badProtocol.ProtocolSHA256 = obsoleteRecognitionProtocol
+	store.pages[2] = badProtocol
+	if _, _, err := runner.Run(t.Context(), job, source, pages, nil); err == nil {
+		t.Fatal("obsolete protocol cached page accepted")
+	}
+	four := original
+	four.TotalUsage.Requests = 4
+	store.pages[2] = four
+	if _, _, err := runner.Run(t.Context(), job, source, pages, nil); err != nil {
+		t.Fatal("valid four-read continuation rejected", err)
+	}
+	store.pages[2] = original
 	store.events = nil
 	bad := store.pages[2]
 	bad.Result.SemanticSHA256 = string(make([]byte, 64))

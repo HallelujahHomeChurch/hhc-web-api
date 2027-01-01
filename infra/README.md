@@ -430,3 +430,42 @@ to a direct provider on missing configuration or a failed inference. A single
 successful PDF first read can resume at its independent verification. After
 an interrupted disagreement or repair without a verified checkpoint, stop
 for review of evidence and charges before creating another job.
+
+### Verified page replay and bounded source repair
+
+This release changes both recognition and review protocols. Deploy the
+same-protocol bridge first and verify activation before adopting this release.
+Do not clear outstanding publication authority, claims or unknown receipts
+with SQL. Resolve them through the compatible CMS workflow.
+
+The private page replay table retains verified, structured blocks for up to
+seven days of reuse. It contains bulletin text and source coordinates. Keep
+it under CMS database controls. There are no page images, prompts, provider
+envelopes or user annotations in that table. Expired entries are rejected
+immediately and physically pruned on the next extraction claim. Job deletion
+cascades. Reusing a page cannot extend its lifetime. Jobs predating this
+migration have no replay rows and may require fresh inference.
+
+A fresh source rebuilds the current private source catalog and validates all
+page bindings before consulting the cache. File identity and continuation
+digests are rebound only after reproducing the old page proof using current
+geometry, pixels, native text, metadata and ownership. Changed page count,
+article state or verification protocol requires fresh reads. The current
+document is always assembled and checked anew on this path. The existing
+whole-snapshot optimization remains for compatible identical files.
+
+Two independent incomplete assessments may request source pages. The server
+validates locators and takes their union plus adjacent pages. One scoped
+repair is followed by at most one full pass, only if the first actually
+reused pages, changed the candidate and both subsequent assessments still
+find it incomplete. No usable location goes directly to a single full pass.
+Identical content, concurrent edits, stale authority and unknown provider
+outcomes never authorize another automated decision or publication.
+
+For an authorized read-only connection, run
+`psql -X -v ON_ERROR_STOP=1 -v issue=1754 -f scripts/bulletin-usage.sql`.
+The report groups persisted extraction and review receipts per job, marks
+reused work, and estimates undiscounted token costs. Provider settlement,
+cache rates, partial failures, other services and derivative editions can
+differ. Do not add this diagnostic to the provider ledger or treat a missing
+receipt as permission to resend.

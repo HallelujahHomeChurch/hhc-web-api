@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -295,6 +296,7 @@ func (r *Repository) QueueOnlineBulletinExtraction(ctx context.Context, issueID 
 		}
 		return result, tx.Commit()
 	}
+	requestedRetry := input.Retry
 	var failedUpload bool
 	if input.Retry {
 		err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM hhc_web.outbox_event WHERE aggregate_id=$1 AND event_type='bulletin.online.ensure_extraction' AND status='failed' AND payload_json->>'assetId'=$2) AND NOT EXISTS(SELECT 1 FROM hhc_web.online_bulletin_extraction_job WHERE issue_id=$1 AND source_asset_id=$2 AND source_asset_checksum=$3 AND extractor_version=$4 AND status='failed' AND snapshot_json IS NULL AND NOT superseded)`, issueID, input.SourceAssetID, input.SourceChecksum, r.bulletinExtractorVersion()).Scan(&failedUpload)
@@ -305,7 +307,7 @@ func (r *Repository) QueueOnlineBulletinExtraction(ctx context.Context, issueID 
 			input.Retry = false
 		}
 	}
-	result, err = r.queueOnlineBulletinExtractionTx(ctx, tx, issueID, input, actor, now, false)
+	result, err = r.queueOnlineBulletinExtractionTx(ctx, tx, issueID, input, actor, now, false, requestedRetry)
 	if err != nil {
 		return result, err
 	}
@@ -320,7 +322,7 @@ func (r *Repository) QueueOnlineBulletinExtraction(ctx context.Context, issueID 
 // Upload delivery and whole-issue recovery already recorded the intent.
 // Only the editor command needs to create it here. Retry is explicit in
 // both staff flows and is never set by an upload delivery.
-func (r *Repository) queueOnlineBulletinExtractionTx(ctx context.Context, tx *sql.Tx, issueID string, input onlinebulletins.QueueExtractionInput, actor string, now time.Time, intentRecorded bool) (onlinebulletins.QueuedExtraction, error) {
+func (r *Repository) queueOnlineBulletinExtractionTx(ctx context.Context, tx *sql.Tx, issueID string, input onlinebulletins.QueueExtractionInput, actor string, now time.Time, intentRecorded, requestedRetry bool) (onlinebulletins.QueuedExtraction, error) {
 	var result onlinebulletins.QueuedExtraction
 	var err error
 	var canonicalVersion int64
@@ -390,10 +392,7 @@ func (r *Repository) queueOnlineBulletinExtractionTx(ctx context.Context, tx *sq
 			// response. A fresh job ID also gives that page fresh AI request IDs.
 			var blocked, changed bool
 			if err = tx.QueryRowContext(ctx, `SELECT
-				EXISTS(SELECT 1 FROM hhc_web.online_bulletin_recognition_checkpoint c
-				 WHERE c.job_id=$1 AND (c.phase='verification' OR COALESCE(c.checkpoint_json->>'errorCode','')<>'')
-				 AND NOT EXISTS(SELECT 1 FROM hhc_web.online_bulletin_recognition_checkpoint v
-				 WHERE v.job_id=c.job_id AND v.source_page=c.source_page AND v.phase='verified')),
+				`+unresolvedRecognitionAttempt+`,
 				EXISTS(SELECT 1 FROM hhc_web.online_bulletin_recognition_checkpoint
 				 WHERE job_id=$1 AND phase='verified' AND checkpoint_json->'canonical' IS DISTINCT FROM $2::jsonb)`,
 				result.Job.ID, mustJSON(canonical)).Scan(&blocked, &changed); err != nil {
@@ -457,6 +456,11 @@ func (r *Repository) queueOnlineBulletinExtractionTx(ctx context.Context, tx *sq
 			input.Retry = false
 		}
 	}
+	if r.llmBulletinExtraction && !requestedRetry && !created && result.Job.ID == "" {
+		if err := guardUnrequestedSourceRepeat(ctx, tx, result.DocumentID, input.SourceChecksum); err != nil {
+			return result, err
+		}
+	}
 	// A parser upgrade must not cancel a worker still processing this source.
 	var active bool
 	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM hhc_web.online_bulletin_extraction_job WHERE document_id=$1 AND source_asset_id=$2 AND source_asset_checksum=$3 AND NOT superseded AND status IN ('queued','parsing'))`, result.DocumentID, input.SourceAssetID, input.SourceChecksum).Scan(&active); err != nil {
@@ -499,17 +503,7 @@ func (r *Repository) queueOnlineBulletinExtractionTx(ctx context.Context, tx *sq
 		return result, err
 	}
 	if retrySource != "" {
-		// Copy only a contiguous verified prefix. The runner still checks each
-		// input hash, continuation and semantic receipt before skipping inference.
-		if _, err = tx.ExecContext(ctx, `INSERT INTO hhc_web.online_bulletin_recognition_checkpoint
-			(id,job_id,source_page,phase,input_sha256,protocol_sha256,deployment,model_version,checkpoint_json,created_at)
-			SELECT gen_random_uuid(),$2,source_page,phase,input_sha256,protocol_sha256,deployment,model_version,checkpoint_json,created_at
-			FROM (SELECT c.*,row_number() OVER (ORDER BY source_page) AS ordinal
-			      FROM hhc_web.online_bulletin_recognition_checkpoint c
-			      WHERE job_id=$1 AND phase='verified' AND protocol_sha256=$3 AND deployment=$4 AND model_version=$5
-			      AND checkpoint_json ? 'result' AND COALESCE(checkpoint_json->>'errorCode','')='') prefix
-			WHERE source_page=ordinal`, retrySource, result.Job.ID, onlinebulletins.RecognitionProtocolSHA256(),
-			onlinebulletins.RecognitionDeployment, onlinebulletins.RecognitionModelVersion); err != nil {
+		if err = copyVerifiedRecognitionPrefix(ctx, tx, retrySource, result.Job.ID); err != nil {
 			return result, err
 		}
 	}
@@ -532,6 +526,44 @@ func (r *Repository) queueOnlineBulletinExtractionTx(ctx context.Context, tx *sq
 	return result, nil
 }
 
+var errUnrequestedSourceRepeat = fmt.Errorf("%w: explicit recognition retry required", bulletins.ErrConflict)
+
+const unresolvedRecognitionAttempt = `EXISTS(SELECT 1 FROM hhc_web.online_bulletin_recognition_checkpoint c
+ WHERE c.job_id=$1 AND (c.phase='verification' OR COALESCE(c.checkpoint_json->>'errorCode','')<>'')
+ AND NOT EXISTS(SELECT 1 FROM hhc_web.online_bulletin_recognition_checkpoint v
+ WHERE v.job_id=c.job_id AND v.source_page=c.source_page AND v.phase='verified'))`
+
+// The latest attempt for identical source bytes remains authoritative until a staff retry.
+// Lock the job and its semantic attempt so a concurrent reservation cannot race a new job.
+func guardUnrequestedSourceRepeat(ctx context.Context, tx *sql.Tx, document, checksum string) error {
+	var previous string
+	err := tx.QueryRowContext(ctx, `SELECT id::text FROM hhc_web.online_bulletin_extraction_job WHERE document_id=$1 AND source_asset_checksum=$2 ORDER BY created_at DESC,id DESC LIMIT 1 FOR UPDATE`, document, checksum).Scan(&previous)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var blocked bool
+	if err := tx.QueryRowContext(ctx, `SELECT `+unresolvedRecognitionAttempt, previous).Scan(&blocked); err != nil {
+		return err
+	}
+	if blocked {
+		return errUnrequestedSourceRepeat
+	}
+	err = tx.QueryRowContext(ctx, `SELECT `+unknownUpdateAttempt+` FROM hhc_web.online_bulletin_update_job WHERE extraction_job_id=$1 ORDER BY created_at DESC,id DESC LIMIT 1 FOR UPDATE`, previous).Scan(&blocked)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if blocked {
+		return errUnrequestedSourceRepeat
+	}
+	return nil
+}
+
 func (r *Repository) OnlineBulletinState(ctx context.Context, issueID, series, locale string) (onlinebulletins.AdminState, error) {
 	state := onlinebulletins.AdminState{IssueID: issueID, Series: series, ContentLocale: locale}
 	var local, publication, extraction, layout, conversion, derivation, automation, production, derivedPublication, notification []byte
@@ -547,7 +579,7 @@ func (r *Repository) OnlineBulletinState(ctx context.Context, issueID, series, l
 	   FROM (SELECT * FROM hhc_web.outbox_event WHERE aggregate_id=i.id AND event_type='bulletin.online.ensure_extraction' AND payload_json->>'assetId'=v.pdf_asset_id ORDER BY aggregate_version DESC LIMIT 1) e
 	   WHERE e.status IN ('pending','processing','failed') AND v.series='general' AND v.locale='zh-Hant' AND i.issue_number>=1739),
 	  (SELECT jsonb_build_object('id',j.id,'status',j.status,'attempts',j.attempts,'errorCode',j.last_error_code,'resultRevision',j.result_revision,'reviewIssues',COALESCE(j.snapshot_json->'issues','[]'::jsonb),
-      'historyRetryEligible',CASE WHEN $4 AND j.history_issue_version IS NOT NULL AND j.extractor_version=$5 THEN
+      'historyRetryEligible',CASE WHEN $4 AND j.history_issue_version IS NOT NULL THEN
       `+historyRetryCandidateSQL+` AND NOT j.superseded
       AND NOT EXISTS (SELECT FROM hhc_web.online_bulletin_extraction_job x WHERE x.document_id=d.id AND x.id<>j.id)
       ELSE false END)

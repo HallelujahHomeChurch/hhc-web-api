@@ -341,7 +341,7 @@ func TestInternalTitleTildeRequiresIndependentNativeAttribution(t *testing.T) {
 		name, title string
 		accept      bool
 	}{
-		{"separate", "恩典～盼望", true}, {"leading", "～盼望", false}, {"trailing", "恩典～", false},
+		{"separate", "恩典～盼望", true}, {"wide", "恩典～盼望", false}, {"leading", "～盼望", false}, {"trailing", "恩典～", false},
 		{"multiple", "恩典～盼～望", false}, {"visual", "恩典～盼望", false}, {"other_group", "恩典～盼望", false}, {"missing", "恩典～盼望", false}, {"gap", "恩典～盼望", false}, {"speaker_tilde", "恩典～盼望", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -357,7 +357,11 @@ func TestInternalTitleTildeRequiresIndependentNativeAttribution(t *testing.T) {
 				if tc.name == "gap" && i == 1 {
 					input.Native = append(input.Native, RecognitionText{ID: "gap", Text: "另一段"})
 				}
-				part := RecognitionText{ID: fmt.Sprintf("p2-t%d", i+1), Text: value, Box: Box{X: .1 + .25*float64(i), Y: .2, Width: .2, Height: .03}}
+				box := Box{X: []float64{.10, .20, .22}[i], Y: .2, Width: []float64{.10, .02, .04}[i], Height: .03}
+				if tc.name == "wide" {
+					box.X, box.Width = .1+.25*float64(i), .2
+				}
+				part := RecognitionText{ID: fmt.Sprintf("p2-t%d", i+1), Text: value, Box: box}
 				input.Native = append(input.Native, part)
 				b := RecognitionBlock{Mode: "native", Role: role, Group: "article", Text: value, Box: part.Box, SourceIDs: []string{part.ID}}
 				if i == 0 {

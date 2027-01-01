@@ -116,7 +116,7 @@ func TestAssembleRecognitionDoesNotUseLegacyCoverParser(t *testing.T) {
 }
 
 func TestAssembleRecognitionRejectsMissingOrTamperedSource(t *testing.T) {
-	for _, name := range []string{"missing_page", "duplicate_id", "rewritten_native", "wrong_checksum", "unassigned"} {
+	for _, name := range []string{"missing_page", "duplicate_id", "rewritten_native", "wrong_checksum", "unassigned", "missing_native_line", "changed_native_line"} {
 		t.Run(name, func(t *testing.T) {
 			source, pages, results := recognitionDocumentFixture(t)
 			switch name {
@@ -128,6 +128,10 @@ func TestAssembleRecognitionRejectsMissingOrTamperedSource(t *testing.T) {
 				results[0].Blocks[0].Text = "改字"
 			case "wrong_checksum":
 				pages[0].SourceSHA256 = strings.Repeat("b", 64)
+			case "missing_native_line":
+				pages[1].Native[0].SourceLine = 0
+			case "changed_native_line":
+				pages[1].Native[0].SourceLine++
 			case "unassigned":
 				results[0].UnassignedIDs = []string{results[0].Blocks[0].SourceIDs[0]}
 				results[0].Blocks = results[0].Blocks[1:]
@@ -166,9 +170,12 @@ func TestRecognitionKeepsLateSubheadingsInReadingOrder(t *testing.T) {
 	for i, text := range []string{"後段小標一", "後段小標二"} {
 		box := Box{X: .155, Y: .4 + float64(i)*.04, Width: .5, Height: .015}
 		source.Pages[1].Texts = append(source.Pages[1].Texts, GeometryText{Text: text, Box: box, FontFamily: "MingLiU", FontSize: 12})
-		id := fmt.Sprintf("p2-t%d", len(pages[1].Native)+1)
-		pages[1].Native = append(pages[1].Native, RecognitionText{ID: id, Text: text, Box: box})
+		id := fmt.Sprintf("p2-t%d", len(pages[1].Native)+i+1)
 		results[1].Blocks = append(results[1].Blocks, RecognitionBlock{Mode: "native", Role: "body_subtitle", Group: "article", Text: text, SourceIDs: []string{id}, Box: box})
+	}
+	pages, err := PrepareRecognitionPages(source, recognitionRasters(t, len(source.Pages)))
+	if err != nil {
+		t.Fatal(err)
 	}
 	candidate, _, err := AssembleRecognition(source, pages, results, candidateIssue(), ConversionTemplateSettings(), validDocument(4).LayoutManifest.Assets)
 	if err != nil {
@@ -253,11 +260,13 @@ func TestRecognitionFramedTopicWithinArticle(t *testing.T) {
 		box := Box{X: .155, Y: .4 + float64(i)*.04, Width: .2, Height: .015}
 		source.Pages[1].Texts = append(source.Pages[1].Texts, GeometryText{Text: text, Box: box, FontFamily: "MingLiU", FontSize: 12})
 		source.Pages[1].Frames = append(source.Pages[1].Frames, GeometryFrame{Element: "bodyHeadingFrame", Box: box})
-		id := fmt.Sprintf("p2-t%d", len(pages[1].Native)+1)
-		pages[1].Native = append(pages[1].Native, RecognitionText{ID: id, Text: text, Box: box})
+		id := fmt.Sprintf("p2-t%d", len(pages[1].Native)+i+1)
 		results[1].Blocks = append(results[1].Blocks, RecognitionBlock{Mode: "native", Role: role, Group: "article", Text: text, SourceIDs: []string{id}, Box: box})
 	}
-	pages[1].Frames = recognitionFrames(source.Pages[1])
+	pages, err := PrepareRecognitionPages(source, recognitionRasters(t, len(source.Pages)))
+	if err != nil {
+		t.Fatal(err)
+	}
 	candidate, _, err := AssembleRecognition(source, pages, results, candidateIssue(), ConversionTemplateSettings(), validDocument(4).LayoutManifest.Assets)
 	if err != nil {
 		t.Fatal(err)

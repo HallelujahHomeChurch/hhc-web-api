@@ -498,6 +498,28 @@ esac
 	}
 }
 
+func TestLongEditionComposeBudget(t *testing.T) {
+	doc := Document{Series: "general", SourcePageCount: 20, LayoutManifest: LayoutManifest{RendererVersion: "v13"}}
+	meta := CanonicalMetadata{IssueNumber: 1739}
+	if layoutProcessTimeout(doc, meta, true) != 90*time.Second || layoutProcessTimeout(doc, meta, false) != 60*time.Second {
+		t.Fatal("only the composition may use extra time")
+	}
+	doc.SourcePageCount = 19
+	if layoutProcessTimeout(doc, meta, true) != 60*time.Second {
+		t.Fatal("short edition changed")
+	}
+	doc.SourcePageCount = 20
+	doc.Series = "children"
+	if layoutProcessTimeout(doc, meta, true) != 60*time.Second {
+		t.Fatal("other edition changed")
+	}
+	doc.Series = "general"
+	doc.LayoutManifest.RendererVersion = "v12"
+	if layoutProcessTimeout(doc, meta, true) != 60*time.Second {
+		t.Fatal("older renderer changed")
+	}
+}
+
 func TestHistoricalLayoutBudget(t *testing.T) {
 	for _, tc := range []struct {
 		series, renderer string

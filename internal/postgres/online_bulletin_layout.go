@@ -107,8 +107,8 @@ func (r *Repository) ClaimOnlineBulletinLayout(ctx context.Context, now time.Tim
 	 ORDER BY available_at,created_at,id FOR UPDATE SKIP LOCKED LIMIT 1
 	), claimed AS (
 	 UPDATE hhc_web.online_bulletin_layout_job j SET status='validating',attempts=j.attempts+1,lease_until=$2,lease_token=$3,updated_at=$1 FROM next WHERE j.id=next.id RETURNING j.*
-	) SELECT j.id::text,j.document_id::text,j.source_revision,j.lease_token::text,j.lease_until,j.attempts,j.content_hash,j.renderer_artifact_sha256,j.canonical_metadata,r.document_json,j.repair_json,j.repair_json->'retrySteps',CASE WHEN j.last_error_code='layout_repair_rejected' THEN j.review_issues END,EXISTS(SELECT 1`+automaticLayoutSource+`)
-	 FROM claimed j JOIN hhc_web.online_bulletin_revision r ON r.document_id=j.document_id AND r.revision=j.source_revision`, now, now.Add(lease), platform.NewID(), maxAttempts).Scan(&job.ID, &job.DocumentID, &job.Revision, &job.LeaseToken, &job.LeaseUntil, &job.Attempts, &job.ContentHash, &job.RendererArtifactSHA256, &canonical, &document, &repair, &steps, &rejected, &job.Automatic)
+	) SELECT j.id::text,j.document_id::text,j.source_revision,j.lease_token::text,j.lease_until,j.attempts,j.content_hash,j.renderer_artifact_sha256,j.canonical_metadata,r.document_json,j.repair_json,j.repair_json->'retrySteps',CASE WHEN j.last_error_code='layout_repair_rejected' THEN j.review_issues END,EXISTS(SELECT 1`+automaticLayoutSource+` AND e.extractor_version=$5)
+	 FROM claimed j JOIN hhc_web.online_bulletin_revision r ON r.document_id=j.document_id AND r.revision=j.source_revision`, now, now.Add(lease), platform.NewID(), maxAttempts, onlinebulletins.RecognitionExtractorVersion()).Scan(&job.ID, &job.DocumentID, &job.Revision, &job.LeaseToken, &job.LeaseUntil, &job.Attempts, &job.ContentHash, &job.RendererArtifactSHA256, &canonical, &document, &repair, &steps, &rejected, &job.Automatic)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, tx.Commit()
 	}
@@ -206,9 +206,9 @@ func (r *Repository) CompleteOnlineBulletinLayout(ctx context.Context, job onlin
 	var until sql.NullTime
 	var completed sql.NullInt64
 	var metadataJSON, documentJSON, issuesJSON []byte
-	err = tx.QueryRowContext(ctx, `SELECT j.status,j.lease_token::text,j.lease_until,j.result_revision,j.content_hash,j.renderer_artifact_sha256,j.canonical_metadata,r.document_json,r.review_issues,r.extractor_version,j.repair_json IS NOT NULL,EXISTS(SELECT 1`+automaticLayoutSource+`)
+	err = tx.QueryRowContext(ctx, `SELECT j.status,j.lease_token::text,j.lease_until,j.result_revision,j.content_hash,j.renderer_artifact_sha256,j.canonical_metadata,r.document_json,r.review_issues,r.extractor_version,j.repair_json IS NOT NULL,EXISTS(SELECT 1`+automaticLayoutSource+` AND e.extractor_version=$4)
 	 FROM hhc_web.online_bulletin_layout_job j JOIN hhc_web.online_bulletin_revision r ON r.document_id=j.document_id AND r.revision=j.source_revision
-	 WHERE j.id=$1 AND j.document_id=$2 AND j.source_revision=$3 FOR UPDATE OF j`, job.ID, job.DocumentID, job.Revision).Scan(&status, &token, &until, &completed, &hash, &renderer, &metadataJSON, &documentJSON, &issuesJSON, &extractor, &requiresAuthority, &currentAuthority)
+	 WHERE j.id=$1 AND j.document_id=$2 AND j.source_revision=$3 FOR UPDATE OF j`, job.ID, job.DocumentID, job.Revision, onlinebulletins.RecognitionExtractorVersion()).Scan(&status, &token, &until, &completed, &hash, &renderer, &metadataJSON, &documentJSON, &issuesJSON, &extractor, &requiresAuthority, &currentAuthority)
 	if errors.Is(err, sql.ErrNoRows) {
 		return onlinebulletins.ErrLayoutLease
 	}

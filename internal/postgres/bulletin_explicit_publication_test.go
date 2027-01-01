@@ -21,7 +21,7 @@ func prepareRecoverableBulletin(t *testing.T, findings ...onlinebulletins.Review
 	t.Helper()
 	db := accessDB(t)
 	ctx, now := context.Background(), time.Now().UTC()
-	repo, source := seedAutomaticUpdate(t, db, now, findings...)
+	repo, source := seedAutomaticUpdateWithRenderer(t, db, now, "v11", onlinebulletins.RendererV11SHA256, findings...)
 	repo.WithExplicitOnlinePublication(true)
 	job, err := repo.ClaimOnlineBulletinUpdate(ctx, now, time.Minute, 3)
 	if err != nil || job == nil {

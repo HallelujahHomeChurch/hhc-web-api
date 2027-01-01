@@ -2,6 +2,9 @@ package postgres
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -9,7 +12,7 @@ import (
 )
 
 func TestAutomaticReprocessReusesVerifiedSourceUnderFreshAuthority(t *testing.T) {
-	for _, scenario := range []string{"same-asset", "same-bytes-new-asset", "metadata-change", "template-change", "renderer-change", "v12-to-v13", "same-v13"} {
+	for _, scenario := range []string{"same-asset", "same-bytes-new-asset", "metadata-change", "template-change", "renderer-change", "v12-to-v13", "same-v13", "old-protocol", "three-read-proof"} {
 		t.Run(scenario, func(t *testing.T) {
 			db := accessDB(t)
 			ctx, now := context.Background(), time.Now().UTC()
@@ -25,6 +28,33 @@ func TestAutomaticReprocessReusesVerifiedSourceUnderFreshAuthority(t *testing.T)
 			var originalHash string
 			if err := db.QueryRow(`SELECT snapshot_sha256 FROM hhc_web.online_bulletin_extraction_job WHERE id=$1`, source.ID).Scan(&originalHash); err != nil {
 				t.Fatal(err)
+			}
+			if scenario == "old-protocol" || scenario == "three-read-proof" {
+				var raw []byte
+				if err := db.QueryRow(`SELECT snapshot_json FROM hhc_web.online_bulletin_extraction_job WHERE id=$1`, source.ID).Scan(&raw); err != nil {
+					t.Fatal(err)
+				}
+				var snapshot onlineExtractionSnapshot
+				if err := json.Unmarshal(raw, &snapshot); err != nil {
+					t.Fatal(err)
+				}
+				version := source.ExtractorVersion
+				if scenario == "old-protocol" {
+					snapshot.Candidate.Recognition.ProtocolSHA256 = "e660843c5b343f9ffdea65f369f14f59c39785a687448644af9e897eedc60787"
+					version = "azure-bulletin-v1-e660843c5b343f9f"
+				} else {
+					snapshot.Candidate.Recognition.Pages[0].Usage.Requests = 3
+				}
+				encoded := mustJSON(snapshot)
+				digest := sha256.Sum256(encoded)
+				// Insert a separate historical fixture, preserving the immutable snapshot trigger.
+				if _, err := db.Exec(`UPDATE hhc_web.online_bulletin_extraction_job SET extractor_version='fixture-hidden' WHERE id=$1`, source.ID); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := db.Exec(`INSERT INTO hhc_web.online_bulletin_extraction_job(id,document_id,issue_id,series,content_locale,source_asset_id,source_asset_checksum,template_version,extractor_version,status,superseded,template_snapshot_json,snapshot_json,snapshot_sha256,result_revision,created_at,updated_at)
+				SELECT gen_random_uuid(),document_id,issue_id,series,content_locale,source_asset_id,source_asset_checksum,template_version,$4,'review_ready',true,template_snapshot_json,$2,$3,result_revision,created_at,updated_at FROM hhc_web.online_bulletin_extraction_job WHERE id=$1`, source.ID, encoded, hex.EncodeToString(digest[:]), version); err != nil {
+					t.Fatal(err)
+				}
 			}
 			asset := "test-asset"
 			if scenario == "same-bytes-new-asset" {
@@ -67,7 +97,7 @@ func TestAutomaticReprocessReusesVerifiedSourceUnderFreshAuthority(t *testing.T)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if scenario == "metadata-change" || scenario == "template-change" || scenario == "renderer-change" || scenario == "v12-to-v13" {
+			if scenario == "metadata-change" || scenario == "template-change" || scenario == "renderer-change" || scenario == "v12-to-v13" || scenario == "old-protocol" || scenario == "three-read-proof" {
 				if candidate != nil {
 					t.Fatal("reused incompatible/unverified evidence")
 				}
@@ -105,7 +135,7 @@ func TestAutomaticUpdateProviderRetryKeepsSuccessfulPassAndUsesDelayedWake(t *te
 	}
 	failed := evidence.Attempts[1]
 	failed.ErrorCode = "update_plan_failed"
-	failed.Usage.Model = ""
+	// A returned provider receipt is known; an unknown response requires explicit recovery.
 	if err = repo.SaveOnlineBulletinUpdateAttempt(ctx, *job, failed, now); err != nil {
 		t.Fatal(err)
 	}

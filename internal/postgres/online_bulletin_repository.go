@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/HallelujahHomeChurch/hhc-web-api/internal/onlinebulletins"
@@ -33,6 +34,9 @@ func (r *Repository) ClaimOnlineBulletinExtraction(ctx context.Context, now time
 	if _, err = tx.ExecContext(ctx, `UPDATE hhc_web.online_bulletin_extraction_job SET status='failed',last_error_code='attempt_limit',lease_token=NULL,lease_until=NULL,updated_at=$1 WHERE NOT superseded AND attempts >= CASE WHEN auto_publish THEN LEAST($2,3) ELSE $2 END AND (status='queued' OR (status='parsing' AND lease_until <= $1))`, now, maxAttempts); err != nil {
 		return nil, err
 	}
+	if _, err = tx.ExecContext(ctx, `DELETE FROM hhc_web.online_bulletin_page_replay WHERE expires_at<=$1`, now); err != nil {
+		return nil, err
+	}
 	var job onlinebulletins.ExtractionJob
 	var history bool
 	var templateSnapshot, learningRules []byte
@@ -48,10 +52,10 @@ func (r *Repository) ClaimOnlineBulletinExtraction(ctx context.Context, now time
 		)
 		SELECT j.id::text,j.document_id::text,j.lease_token::text,j.lease_until,j.source_asset_id,j.source_asset_checksum,
 		j.template_version,j.extractor_version,j.attempts,j.issue_id::text,j.series,j.content_locale,
-		v.title,v.subtitle,i.issue_number,i.issue_date::text,j.template_snapshot_json,j.learning_rules_json,j.history_issue_version IS NOT NULL
+		v.title,v.subtitle,i.issue_number,i.issue_date::text,j.template_snapshot_json,j.learning_rules_json,j.history_issue_version IS NOT NULL,COALESCE(j.recheck_of::text,''),j.recheck_mask
 		FROM claimed j JOIN hhc_web.bulletin_issue i ON i.id=j.issue_id
 		JOIN hhc_web.bulletin_version v ON v.issue_id=j.issue_id AND v.series=j.series AND v.locale=j.content_locale`,
-		now, now.Add(lease), platform.NewID(), maxAttempts, onlinebulletins.RecognitionExtractorVersion()).Scan(&job.ID, &job.DocumentID, &job.LeaseToken, &job.LeaseUntil, &job.SourceAssetID, &job.SourceAssetChecksum, &job.TemplateVersion, &job.ExtractorVersion, &job.Attempts, &job.Canonical.IssueID, &job.Canonical.Series, &job.Canonical.ContentLocale, &job.Canonical.Metadata.Title, &job.Canonical.Metadata.Subtitle, &job.Canonical.Metadata.IssueNumber, &job.Canonical.Metadata.Date, &templateSnapshot, &learningRules, &history)
+		now, now.Add(lease), platform.NewID(), maxAttempts, onlinebulletins.RecognitionExtractorVersion()).Scan(&job.ID, &job.DocumentID, &job.LeaseToken, &job.LeaseUntil, &job.SourceAssetID, &job.SourceAssetChecksum, &job.TemplateVersion, &job.ExtractorVersion, &job.Attempts, &job.Canonical.IssueID, &job.Canonical.Series, &job.Canonical.ContentLocale, &job.Canonical.Metadata.Title, &job.Canonical.Metadata.Subtitle, &job.Canonical.Metadata.IssueNumber, &job.Canonical.Metadata.Date, &templateSnapshot, &learningRules, &history, &job.RecheckOf, &job.RecheckMask)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, tx.Commit()
 	}
@@ -59,12 +63,18 @@ func (r *Repository) ClaimOnlineBulletinExtraction(ctx context.Context, now time
 		return nil, err
 	}
 	if history {
-		valid, err := currentHistoricalRecognition(ctx, tx, job)
+		valid, err := historicalRecognitionSourceMatches(ctx, tx, job)
 		if err != nil {
 			return nil, err
 		}
+		code := ""
 		if !valid {
-			if _, err = tx.ExecContext(ctx, `UPDATE hhc_web.online_bulletin_extraction_job SET status='failed',last_error_code='history_source_changed',lease_token=NULL,lease_until=NULL,updated_at=$2 WHERE id=$1`, job.ID, now); err != nil {
+			code = "history_source_changed"
+		} else if job.ExtractorVersion != onlinebulletins.RecognitionExtractorVersion() {
+			code = "extractor_update_required"
+		}
+		if code != "" {
+			if _, err = tx.ExecContext(ctx, `UPDATE hhc_web.online_bulletin_extraction_job SET status='failed',last_error_code=$3,lease_token=NULL,lease_until=NULL,updated_at=$2 WHERE id=$1`, job.ID, now, code); err != nil {
 				return nil, err
 			}
 			return nil, tx.Commit()
@@ -153,7 +163,7 @@ func (r *Repository) FailOnlineBulletinExtraction(ctx context.Context, job onlin
 // an Admin request body. Unsupported sources retain evidence without inventing
 // a publishable document or overwriting an existing Local revision.
 func (r *Repository) CompleteOnlineBulletinExtraction(ctx context.Context, job onlinebulletins.ExtractionJob, candidate onlinebulletins.DocumentCandidate, issues []onlinebulletins.ReviewIssue, now time.Time) error {
-	if now.IsZero() || candidate.Evidence.SourceSHA256 != job.SourceAssetChecksum {
+	if now.IsZero() || candidate.Evidence.SourceSHA256 != job.SourceAssetChecksum || strings.HasPrefix(job.ExtractorVersion, "azure-bulletin-v1-") && job.ExtractorVersion != onlinebulletins.RecognitionExtractorVersion() {
 		return onlinebulletins.ErrExtractionJob
 	}
 	if job.ExtractorVersion == onlinebulletins.RecognitionExtractorVersion() && (candidate.Document == nil || !onlinebulletins.ValidRecognitionEvidence(candidate.Recognition, *candidate.Document)) {
@@ -227,7 +237,7 @@ func (r *Repository) CompleteOnlineBulletinExtraction(ctx context.Context, job o
 	var until sql.NullTime
 	var history bool
 	var templateSnapshot, learningRules []byte
-	err = tx.QueryRowContext(ctx, `SELECT status,lease_token::text,lease_until,snapshot_sha256,template_snapshot_json,learning_rules_json,history_issue_version IS NOT NULL FROM hhc_web.online_bulletin_extraction_job WHERE id=$1 AND document_id=$2 AND source_asset_id=$3 AND source_asset_checksum=$4 AND NOT superseded FOR UPDATE`, job.ID, job.DocumentID, job.SourceAssetID, job.SourceAssetChecksum).Scan(&status, &token, &until, &savedHash, &templateSnapshot, &learningRules, &history)
+	err = tx.QueryRowContext(ctx, `SELECT status,lease_token::text,lease_until,snapshot_sha256,template_snapshot_json,learning_rules_json,history_issue_version IS NOT NULL FROM hhc_web.online_bulletin_extraction_job WHERE id=$1 AND document_id=$2 AND source_asset_id=$3 AND source_asset_checksum=$4 AND NOT superseded AND COALESCE(recheck_of::text,'')=$5 AND recheck_mask=$6 FOR UPDATE`, job.ID, job.DocumentID, job.SourceAssetID, job.SourceAssetChecksum, job.RecheckOf, job.RecheckMask).Scan(&status, &token, &until, &savedHash, &templateSnapshot, &learningRules, &history)
 	if errors.Is(err, sql.ErrNoRows) {
 		return onlinebulletins.ErrExtractionLease
 	}
@@ -255,11 +265,11 @@ func (r *Repository) CompleteOnlineBulletinExtraction(ctx context.Context, job o
 		return err
 	}
 	if history {
-		valid, err := currentHistoricalRecognition(ctx, tx, job)
+		valid, err := historicalRecognitionSourceMatches(ctx, tx, job)
 		if err != nil {
 			return err
 		}
-		if !valid {
+		if !valid || job.ExtractorVersion != onlinebulletins.RecognitionExtractorVersion() {
 			return onlinebulletins.ErrExtractionLease
 		}
 	}
@@ -341,6 +351,9 @@ func (r *Repository) CompleteOnlineBulletinExtraction(ctx context.Context, job o
 	}
 	_, err = tx.ExecContext(ctx, `UPDATE hhc_web.online_bulletin_extraction_job SET status='review_ready',snapshot_json=$2,snapshot_sha256=$3,result_revision=$4,lease_token=NULL,lease_until=NULL,updated_at=$5 WHERE id=$1`, job.ID, snapshot, snapshotHash, revision, now)
 	if err != nil {
+		return err
+	}
+	if err = retainVerifiedPages(ctx, tx, job, now); err != nil {
 		return err
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE hhc_web.online_bulletin_recognition_checkpoint SET checkpoint_json=checkpoint_json-'result' WHERE job_id=$1`, job.ID); err != nil {

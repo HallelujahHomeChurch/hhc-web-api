@@ -7,6 +7,7 @@ import (
 
 // A checkpoint is private job-owned evidence, never an API-supplied draft/proof.
 type RecognitionCheckpoint struct {
+	ReusedFrom     string            `json:"reusedFrom,omitempty"`
 	Canonical      CanonicalMetadata `json:"canonical"`
 	Page           int               `json:"page"`
 	Phase          string            `json:"phase"`
@@ -19,6 +20,9 @@ type RecognitionCheckpoint struct {
 	TotalUsage     RecognitionUsage  `json:"totalUsage"`
 	ErrorCode      string            `json:"errorCode,omitempty"`
 }
+
+// RecognitionAttemptPending is private evidence that a provider request may have been sent.
+const RecognitionAttemptPending = "recognition_attempt_pending"
 
 const RecognitionJobTimeout = 10 * time.Minute
 
@@ -55,12 +59,17 @@ func (manifest LayoutManifest) ValidRecognitionRenderer() bool {
 		(manifest.RendererVersion == "v13" && manifest.RendererArtifactSha256 == RendererV13SHA256)
 }
 
+// A verified page has either two matching blind reads or a repair followed by a blind read.
+func (u RecognitionUsage) ValidVerified() bool {
+	return (u.Requests == 2 || u.Requests == 4) && u.Model != "" && u.InputTokens >= 0 && u.OutputTokens >= 0 && u.ReasoningTokens >= 0 && u.ReasoningTokens <= u.OutputTokens
+}
+
 func ValidRecognitionEvidence(evidence *RecognitionEvidence, document Document) bool {
 	if evidence == nil || evidence.ProtocolSHA256 != RecognitionProtocolSHA256() || evidence.Deployment != RecognitionDeployment || evidence.ModelVersion != RecognitionModelVersion || evidence.SourceSHA256 != document.SourceAssetChecksum || !document.LayoutManifest.ValidRecognitionRenderer() || len(evidence.Pages) != document.SourcePageCount {
 		return false
 	}
 	for i, page := range evidence.Pages {
-		if page.Page != i+1 || !hashPattern.MatchString(page.InputSHA256) || !hashPattern.MatchString(page.SemanticSHA256) || page.Usage.Requests < 2 || page.Usage.Model == "" || page.Usage.InputTokens < 0 || page.Usage.OutputTokens < 0 || page.Usage.ReasoningTokens < 0 || page.Usage.ReasoningTokens > page.Usage.OutputTokens {
+		if page.Page != i+1 || !hashPattern.MatchString(page.InputSHA256) || !hashPattern.MatchString(page.SemanticSHA256) || !page.Usage.ValidVerified() {
 			return false
 		}
 	}

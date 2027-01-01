@@ -71,11 +71,13 @@ func TestRecognitionKeepsAnnotatedTopicAndSymbol(t *testing.T) {
 			part.FontFamily = "ABCDEF+SymbolMT"
 		}
 		p.Texts = append(p.Texts, part)
-		id := fmt.Sprintf("p2-t%d", len(pages[1].Native)+1)
-		pages[1].Native = append(pages[1].Native, RecognitionText{ID: id, Text: text, Box: box, Characters: recognitionCharacterBoxes(part, p.Glyphs)})
+		id := fmt.Sprintf("p2-t%d", len(pages[1].Native)+i+1)
 		results[1].Blocks = append(results[1].Blocks, RecognitionBlock{Mode: "native", Role: role, Group: "article", Text: text, SourceIDs: []string{id}, Box: box})
 	}
-	pages[1].Frames = recognitionFrames(*p)
+	pages, err := PrepareRecognitionPages(source, recognitionRasters(t, len(source.Pages)))
+	if err != nil {
+		t.Fatal(err)
+	}
 	candidate, issues, err := assembleRecognition(source, pages, results, candidateIssue(), ConversionTemplateSettings(), validDocument(4).LayoutManifest.Assets, "v13")
 	if err != nil {
 		t.Fatal(err)
@@ -88,5 +90,41 @@ func TestRecognitionKeepsAnnotatedTopicAndSymbol(t *testing.T) {
 	blocks := candidate.Document.Components[1].BodySection.Blocks
 	if len(blocks) != 3 || !blocks[1].Sentences[0].Source.FramedTopic || privateBlockText(blocks[1]) != "主題(附註)" || privateBlockText(blocks[2]) != "!" {
 		t.Fatal("source content or topic lost")
+	}
+}
+
+func TestMeasuredTopicAcrossFontRuns(t *testing.T) {
+	for _, tc := range []struct {
+		parts []string
+		edge  float64
+		want  string
+	}{
+		{[]string{"標題", "(", "附註", ") "}, .14, "framed"},
+		{[]string{"標題", "（", "附註", "）"}, .14, "framed"},
+		{[]string{"標題", "～", "副題"}, .197, "framed"},
+		{[]string{"標題", "～", "副題"}, .195, "review"},
+		{[]string{"標題", "～", "作者"}, .14, "review"},
+		{[]string{"標題", "(", "附註", ")另文"}, .14, "review"},
+	} {
+		var glyphs []GeometryGlyph
+		line := geometryLine{width: 600, height: 800}
+		x := .1
+		for _, part := range tc.parts {
+			span := GeometryText{Text: part, Box: Box{X: x, Y: .3, Height: .02, Width: .02 * float64(len([]rune(part)))}, FontSize: 12}
+			line.parts = append(line.parts, span)
+			for _, r := range part {
+				if r != ' ' {
+					glyphs = append(glyphs, GeometryGlyph{Text: string(r), Box: Box{X: x, Y: .3, Width: .02, Height: .02}})
+				}
+				x += .02
+			}
+		}
+		frames := []GeometryFrame{{Element: "bodyHeadingFrame", Box: Box{X: .1, Y: .3, Height: .02, Width: tc.edge - .1}}}
+		check := func(g []GeometryGlyph) string {
+			return recognitionTopicFrameStatus("body_topic", []geometryLine{line}, frames, g, true)
+		}
+		if got := check(glyphs); got != tc.want || check(glyphs[1:]) != "review" {
+			t.Errorf("edge %v got %s", tc.edge, got)
+		}
 	}
 }

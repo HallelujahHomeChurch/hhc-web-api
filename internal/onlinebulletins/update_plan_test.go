@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -286,5 +287,48 @@ func TestVerifiedUpdateProjectionOmitsTypographyAndReferencesIdenticalSnapshots(
 	})
 	if _, err := client.PlanVerifiedUpdate(context.Background(), input, nil); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestReservedUpdateBeforeEachPassAndUnknownStops(t *testing.T) {
+	input := updateFixture(t)
+	for _, fail := range []int{-1, 0, 1} {
+		t.Run(fmt.Sprint(fail), func(t *testing.T) {
+			plans := []any{readyUpdatePlan(), readyUpdatePlan()}
+			if fail >= 0 {
+				plans[fail] = nil
+			}
+			client, calls := updateServer(t, plans, nil)
+			var saved []UpdateAttempt
+			_, err := client.ResumeReservedUpdate(t.Context(), input, nil, func(pass int, at UpdateAttempt) error {
+				if at.ErrorCode == UpdateAttemptPending {
+					if *calls != pass {
+						t.Fatal("request before reservation", pass, *calls)
+					}
+				} else {
+					if *calls != pass+1 {
+						t.Fatal("receipt preceding call", pass, *calls)
+					}
+					saved = append(saved, at)
+				}
+				return nil
+			})
+			if fail < 0 {
+				if err != nil || *calls != 2 {
+					t.Fatal(err, *calls)
+				}
+				return
+			}
+			if !errors.Is(err, ErrRecognition) || *calls != fail+1 || saved[fail].ErrorCode != UpdateAttemptUnknown {
+				t.Fatal(err, *calls, saved)
+			}
+			if _, err = client.ResumeReservedUpdate(t.Context(), input, saved, func(int, UpdateAttempt) error { return nil }); !errors.Is(err, ErrRecognition) || *calls != fail+1 {
+				t.Fatal("unknown replay", err, *calls)
+			}
+		})
+	}
+	client, calls := updateServer(t, nil, nil)
+	if _, err := client.ResumeReservedUpdate(t.Context(), input, nil, func(int, UpdateAttempt) error { return ErrExtractionLease }); !errors.Is(err, ErrExtractionLease) || *calls != 0 {
+		t.Fatal("unreserved call", err, *calls)
 	}
 }

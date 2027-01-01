@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 )
 
@@ -61,9 +62,9 @@ func PrepareRecognitionPages(source GeometryDocument, rasters map[int][]byte) ([
 		input := RecognitionPage{SourceSHA256: source.SourceSHA256, Page: page.Number, TotalPages: len(allowed.Pages), Width: page.Width, Height: page.Height, PNG: encoded.Bytes(), Native: []RecognitionText{}}
 		input.Frames = recognitionFrames(page)
 		lines := recognitionSourceLines(page, index == len(allowed.Pages)-2)
-		for _, line := range lines {
+		for lineIndex, line := range lines {
 			for _, part := range line.parts {
-				input.Native = append(input.Native, RecognitionText{ID: fmt.Sprintf("p%d-t%d", page.Number, len(input.Native)+1), Text: part.Text, Box: part.Box, Characters: recognitionCharacterBoxes(part, page.Glyphs)})
+				input.Native = append(input.Native, RecognitionText{ID: fmt.Sprintf("p%d-t%d", page.Number, len(input.Native)+1), Text: part.Text, Box: part.Box, Characters: recognitionCharacterBoxes(part, page.Glyphs), SourceLine: lineIndex + 1})
 			}
 		}
 		for _, part := range parts {
@@ -81,6 +82,41 @@ func PrepareRecognitionPages(source GeometryDocument, rasters map[int][]byte) ([
 		pages = append(pages, input)
 	}
 	return pages, nil
+}
+
+// Both preflight and assembly bind the prepared catalog to the trusted source.
+func recognitionPageBindings(source GeometryDocument, index int, input RecognitionPage, sourceParts []SourcePart) (map[string]GeometryText, error) {
+	page := source.Pages[index]
+	if !validRecognitionPage(input) || input.Page != page.Number || input.TotalPages != len(source.Pages) || input.SourceSHA256 != source.SourceSHA256 || input.Width != page.Width || input.Height != page.Height {
+		return nil, fmt.Errorf("%w: page_%d_page_identity", ErrRecognition, page.Number)
+	}
+	native := make(map[string]GeometryText, len(input.Native))
+	n := 0
+	for lineIndex, line := range recognitionSourceLines(page, index == len(source.Pages)-2) {
+		for _, part := range line.parts {
+			if n >= len(input.Native) || input.Native[n].ID != fmt.Sprintf("p%d-t%d", page.Number, n+1) || input.Native[n].Text != part.Text || input.Native[n].Box != part.Box || input.Native[n].SourceLine != lineIndex+1 || !slices.Equal(input.Native[n].Characters, recognitionCharacterBoxes(part, page.Glyphs)) {
+				return nil, fmt.Errorf("%w: page_%d_native_binding", ErrRecognition, page.Number)
+			}
+			native[input.Native[n].ID] = part
+			n++
+		}
+	}
+	if n != len(input.Native) {
+		return nil, fmt.Errorf("%w: page_%d_native_count", ErrRecognition, page.Number)
+	}
+	if !slices.Equal(input.Frames, recognitionFrames(page)) {
+		return nil, ErrRecognition
+	}
+	var expectedImages []RecognitionImage
+	for _, part := range sourceParts {
+		if part.Kind == "image" && part.Page == input.Page {
+			expectedImages = append(expectedImages, RecognitionImage{ID: part.ID, Box: part.Box})
+		}
+	}
+	if !slices.Equal(input.Images, expectedImages) {
+		return nil, ErrRecognition
+	}
+	return native, nil
 }
 
 func recognitionFrames(page GeometryPage) []RecognitionFrame {

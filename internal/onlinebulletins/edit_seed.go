@@ -13,6 +13,7 @@ func seedAddedContent(current Document, draft *Document, lengths map[string]int)
 		slot Slot
 	}
 	positions := map[string]placement{}
+	spansPages := map[string]bool{}
 	componentPositions := map[string]placement{}
 	bodyBoxes := map[string]Box{}
 	oldSentences := map[string][]string{}
@@ -32,7 +33,9 @@ func seedAddedContent(current Document, draft *Document, lengths map[string]int)
 			position, found := positions[slot.BlockID]
 			if !found {
 				positions[slot.BlockID] = placement{i, slot}
-			} else if slot.SourceLine && position.slot.SourceLine && position.page == i {
+			} else if position.page != i {
+				spansPages[slot.BlockID] = true
+			} else if slot.SourceLine && position.slot.SourceLine {
 				box := position.slot.Box
 				left, top := min(box.X, slot.Box.X), min(box.Y, slot.Box.Y)
 				right := max(box.X+box.Width, slot.Box.X+slot.Box.Width)
@@ -127,7 +130,7 @@ func seedAddedContent(current Document, draft *Document, lengths map[string]int)
 				exists = false
 			}
 			if exists && !moved[block.ID] && slices.Equal(ids, oldSentences[block.ID]) &&
-				(!position.slot.SourceLine || reflect.DeepEqual(oldBlocks[block.ID], block)) {
+				(!position.slot.SourceLine || spansPages[block.ID] || reflect.DeepEqual(oldBlocks[block.ID], block)) {
 				continue
 			}
 			if !exists {

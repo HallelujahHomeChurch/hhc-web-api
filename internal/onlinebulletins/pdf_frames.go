@@ -247,12 +247,13 @@ func svgRectangleBounds(path string) (Box, bool) {
 }
 
 func bodyFramesFromEdges(edges []Box, width, height float64) []GeometryFrame {
+	const minHeadingWidth = 10 // A measured single-character border can be narrower than 15pt.
 	var vertical, horizontal []Box
 	for _, edge := range edges {
 		if edge.Width <= 2 && edge.Height > 8 && edge.Height < 45 {
 			vertical = append(vertical, edge)
 		}
-		if edge.Height <= 2 && edge.Width > 15 {
+		if edge.Height <= 2 && edge.Width > minHeadingWidth {
 			horizontal = append(horizontal, edge)
 		}
 	}
@@ -260,7 +261,7 @@ func bodyFramesFromEdges(edges []Box, width, height float64) []GeometryFrame {
 	seen := map[Box]bool{}
 	for _, left := range vertical {
 		for _, right := range vertical {
-			if right.X-left.X < 15 || math.Abs(left.Y-right.Y) > .5 || math.Abs(left.Height-right.Height) > .5 {
+			if right.X-left.X < minHeadingWidth || math.Abs(left.Y-right.Y) > .5 || math.Abs(left.Height-right.Height) > .5 {
 				continue
 			}
 			top, bottom := false, false

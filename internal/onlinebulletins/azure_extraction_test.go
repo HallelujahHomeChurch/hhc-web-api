@@ -359,7 +359,7 @@ func TestVerifiedRecognitionIsBoundedAndStopsAtLostLease(t *testing.T) {
 			})
 			switch scenario {
 			case "repair":
-				if err != nil || calls != 3 || usage.InputTokens != 3600 || usage.Requests != 3 || result.Blocks[0].Text != "經文原文。(羅八/33-35、/37)" || phases[2] != "verified" {
+				if err != nil || calls != 4 || usage.InputTokens != 4800 || usage.Requests != 4 || result.Blocks[0].Text != "經文原文。(羅八/33-35、/37)" || phases[2] != "verification" || phases[3] != "verified" {
 					t.Fatal("bounded repair failed", calls, usage, phases, err)
 				}
 			case "verification_limit":
@@ -557,12 +557,12 @@ func TestResumeFirstReadStillNeedsOneIndependentPass(t *testing.T) {
 		t.Fatal(err)
 	}
 	saved := RecognitionCheckpoint{Phase: "recognition", Page: input.Page, Result: first, Usage: usage, TotalUsage: usage}
-	got, total, err := client.resumeVerifiedPage(t.Context(), input, &saved, nil)
+	got, total, err := client.resumeVerifiedPage(t.Context(), input, &saved, nil, nil)
 	if err != nil || calls != 2 || got.SemanticSHA256 == "" || total.Requests != 2 {
 		t.Fatal("expected one new blind pass", calls, total.Requests, err)
 	}
 	saved.ErrorCode = "failed"
-	if _, _, err = client.resumeVerifiedPage(t.Context(), input, &saved, nil); err == nil || calls != 2 {
+	if _, _, err = client.resumeVerifiedPage(t.Context(), input, &saved, nil, nil); err == nil || calls != 2 {
 		t.Fatal("unsafe resume")
 	}
 }

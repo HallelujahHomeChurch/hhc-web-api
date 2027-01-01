@@ -27,16 +27,17 @@ var recognitionModelName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}
 
 // Source capture removes excluded content before constructing these inputs.
 type RecognitionPage struct {
-	Continuation  *RecognitionContinuation
-	Canonical     *CanonicalMetadata
-	SourceSHA256  string
-	Page          int
-	TotalPages    int
-	Width, Height float64
-	Images        []RecognitionImage
-	Frames        []RecognitionFrame
-	Native        []RecognitionText
-	PNG           []byte
+	CompletenessRecheck bool `json:",omitempty"`
+	Continuation        *RecognitionContinuation
+	Canonical           *CanonicalMetadata
+	SourceSHA256        string
+	Page                int
+	TotalPages          int
+	Width, Height       float64
+	Images              []RecognitionImage
+	Frames              []RecognitionFrame
+	Native              []RecognitionText
+	PNG                 []byte
 }
 
 type RecognitionImage struct {
@@ -55,6 +56,7 @@ type RecognitionText struct {
 	Text            string `json:"text"`
 	Box             Box    `json:"box"`
 	Characters      []Box  `json:"characters,omitempty"`
+	SourceLine      int    `json:"sourceLine,omitempty"` // One-based row in the native source catalog.
 }
 
 type RecognitionBlock struct {
@@ -142,13 +144,15 @@ func RecognitionProtocolSHA256() string {
 	return recognitionProtocol(RecognitionModelVersion)
 }
 
-// FixedRecognitionProtocolSHA256 preserves the original offline evaluation contract.
+// FixedRecognitionProtocolSHA256 identifies the same verification policy with the pinned evaluation model.
 func FixedRecognitionProtocolSHA256() string {
 	return recognitionProtocol(AzureRecognitionModelVersion)
 }
 
+const completenessInstructions = "Independently recheck completeness. Account for every permitted source range, especially single glyphs near page edges, headings, bylines, continuation boundaries and outlined text. Verify any excluded label against its position and role. Never infer missing wording."
+
 func recognitionProtocol(version string) string {
-	data, _ := json.Marshal([]any{13, RecognitionDeployment, RecognitionModelName, version, recognitionInstructions, recognitionVerificationInstructions, recognitionSchema(), 16384, "low", "high"})
+	data, _ := json.Marshal([]any{49, completenessInstructions, RecognitionDeployment, RecognitionModelName, version, recognitionInstructions, recognitionVerificationInstructions, recognitionSchema(), 16384, "low", "high"})
 	digest := sha256.Sum256(data)
 	return hex.EncodeToString(digest[:])
 }
@@ -200,11 +204,14 @@ func (c *AzureExtractor) recognizePage(parent context.Context, input Recognition
 		Native       []sourceText             `json:"native"`
 		Images       []RecognitionImage       `json:"images"`
 		Frames       []RecognitionFrame       `json:"frames"`
-	}{previous, input.Continuation, input.Canonical, input.Page, input.TotalPages, input.Width, input.Height, native, input.Images, input.Frames})
+	}{previous, semanticContinuation(input.Continuation), input.Canonical, input.Page, input.TotalPages, input.Width, input.Height, native, input.Images, input.Frames})
 	if err != nil || len(source) > 4<<20 {
 		return result, usage, ErrRecognition
 	}
 	instructions := recognitionInstructions
+	if input.CompletenessRecheck {
+		instructions += "\n" + completenessInstructions
+	}
 	if previous != nil {
 		instructions += "\n" + recognitionVerificationInstructions
 	}
@@ -291,7 +298,7 @@ func validRecognitionPage(input RecognitionPage) bool {
 	}
 	seen, size := map[string]bool{}, 0
 	for _, part := range input.Native {
-		if !idPattern.MatchString(part.ID) || seen[part.ID] || !boundedText(part.Text, true) || !validBox(part.Box) {
+		if !idPattern.MatchString(part.ID) || seen[part.ID] || !boundedText(part.Text, true) || !validBox(part.Box) || part.SourceLine < 0 || part.SourceLine > len(input.Native) {
 			return false
 		}
 		seen[part.ID] = true

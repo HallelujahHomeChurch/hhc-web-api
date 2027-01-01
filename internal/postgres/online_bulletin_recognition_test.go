@@ -22,7 +22,10 @@ func TestRecognitionCheckpointIsImmutableAndLeaseFenced(t *testing.T) {
 	if err != nil || job == nil || job.ID != id {
 		t.Fatal(err)
 	}
-	checkpoint := onlinebulletins.RecognitionCheckpoint{Canonical: job.Canonical.Metadata, Page: 1, Phase: "verified", InputSHA256: strings.Repeat("b", 64), ProtocolSHA256: strings.Repeat("c", 64), Deployment: "hhc-bulletin-ai", ModelVersion: "2026-10-26", Result: onlinebulletins.RecognitionResult{SemanticSHA256: strings.Repeat("d", 64), Page: 1, Blocks: []onlinebulletins.RecognitionBlock{}, UnassignedIDs: []string{}}, Usage: onlinebulletins.RecognitionUsage{Model: "hhc-bulletin-ai", InputTokens: 100, OutputTokens: 20}}
+	checkpoint := onlinebulletins.RecognitionCheckpoint{Canonical: job.Canonical.Metadata, Page: 1, Phase: "verified", InputSHA256: strings.Repeat("b", 64), ProtocolSHA256: onlinebulletins.RecognitionProtocolSHA256(), Deployment: onlinebulletins.RecognitionDeployment, ModelVersion: onlinebulletins.RecognitionModelVersion, Result: onlinebulletins.RecognitionResult{SemanticSHA256: strings.Repeat("d", 64), Page: 1, Blocks: []onlinebulletins.RecognitionBlock{}, UnassignedIDs: []string{}}, Usage: onlinebulletins.RecognitionUsage{Model: "hhc-bulletin-ai", InputTokens: 100, OutputTokens: 20}}
+	checkpoint.Usage.Requests = 1
+	checkpoint.TotalUsage = checkpoint.Usage
+	checkpoint.TotalUsage.Requests = 2
 	first := checkpoint
 	first.Phase = "recognition"
 	first.Result.SemanticSHA256 = ""
@@ -39,6 +42,27 @@ func TestRecognitionCheckpointIsImmutableAndLeaseFenced(t *testing.T) {
 	request.ErrorCode = ""
 	if _, err := repo.LoadRecognitionCheckpoint(t.Context(), *job, request, now); !errors.Is(err, onlinebulletins.ErrRecognition) {
 		t.Fatal("ambiguous first read may be replayed", err)
+	}
+	timedOut := failed
+	timedOut.Page, timedOut.Result.Page, timedOut.Phase, timedOut.ErrorCode = 3, 3, "verification", "extraction_timeout"
+	if err := repo.SaveRecognitionCheckpoint(t.Context(), *job, timedOut, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.LoadRecognitionCheckpoint(t.Context(), *job, timedOut, now); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal("timeout checkpoint changed failure class", err)
+	}
+	badProof := checkpoint
+	badProof.Page, badProof.Result.Page, badProof.TotalUsage.Requests = 4, 4, 3
+	if err := repo.SaveRecognitionCheckpoint(t.Context(), *job, badProof, now); !errors.Is(err, onlinebulletins.ErrExtractionJob) {
+		t.Fatal("three-read verified receipt persisted", err)
+	}
+	old := checkpoint
+	old.ProtocolSHA256 = "e660843c5b343f9ffdea65f369f14f59c39785a687448644af9e897eedc60787"
+	if err := repo.SaveRecognitionCheckpoint(t.Context(), *job, old, now); !errors.Is(err, onlinebulletins.ErrExtractionJob) {
+		t.Fatal("obsolete protocol persisted", err)
+	}
+	if _, err := repo.LoadRecognitionCheckpoint(t.Context(), *job, old, now); !errors.Is(err, onlinebulletins.ErrExtractionJob) {
+		t.Fatal("obsolete protocol loaded", err)
 	}
 	if err := repo.SaveRecognitionCheckpoint(t.Context(), *job, first, now); err != nil {
 		t.Fatal(err)
@@ -181,8 +205,7 @@ func TestRecognitionRetryPreservesVerifiedPrefix(t *testing.T) {
 				t.Fatal(err)
 			}
 			for i := 1; i <= 15; i++ {
-				input, result := progressPage(t, job, i, nil)
-				input.TotalPages = 20
+				input, result := progressPage(t, job, i, 20, nil)
 				persistProgressCheckpoint(t, repo, job, input, result)
 			}
 			failure := onlinebulletins.RecognitionCheckpoint{Page: 16, Phase: "recognition", ErrorCode: "recognition_failed", Canonical: job.Canonical.Metadata, InputSHA256: strings.Repeat("b", 64), ProtocolSHA256: onlinebulletins.RecognitionProtocolSHA256(), Deployment: onlinebulletins.RecognitionDeployment, ModelVersion: onlinebulletins.RecognitionModelVersion, Usage: onlinebulletins.RecognitionUsage{Requests: 1}}
@@ -236,8 +259,7 @@ func TestRecognitionRetryPreservesVerifiedPrefix(t *testing.T) {
 				t.Fatal("claim retry", err)
 			}
 			if mode != "changed" {
-				first, _ := progressPage(t, job, 1, nil)
-				first.TotalPages = 20
+				first, _ := progressPage(t, job, 1, 20, nil)
 				key := failure
 				key.Page = 1
 				key.InputSHA256 = fmt.Sprintf("%x", sha256.Sum256(mustJSON(first)))
@@ -253,43 +275,230 @@ func TestRecognitionRetryPreservesVerifiedPrefix(t *testing.T) {
 }
 
 func TestRecognitionPublicationResumeKeepsPrefixAndOriginalReceipt(t *testing.T) {
-	repo, job, _, _ := progressFixture(t)
-	repo.WithAudit(NewAuditOutbox(repo.db)).WithLLMBulletinExtraction(true).WithAutomaticBulletinExtraction(true).WithExplicitOnlinePublication(true)
-	ctx := bulletinAuditContext()
-	now := time.Now().UTC()
-	issue := job.Canonical.IssueID
-	input, result := progressPage(t, job, 1, nil)
-	persistProgressCheckpoint(t, repo, job, input, result)
-	failure := onlinebulletins.RecognitionCheckpoint{Page: 2, Phase: "recognition", ErrorCode: "recognition_failed", Canonical: job.Canonical.Metadata, InputSHA256: strings.Repeat("b", 64), ProtocolSHA256: onlinebulletins.RecognitionProtocolSHA256(), Deployment: onlinebulletins.RecognitionDeployment, ModelVersion: onlinebulletins.RecognitionModelVersion, Usage: onlinebulletins.RecognitionUsage{Requests: 1}}
-	if err := repo.SaveRecognitionCheckpoint(ctx, job, failure, now); err != nil {
-		t.Fatal(err)
-	}
-	if err := repo.FailOnlineBulletinExtraction(ctx, job, "recognition_failed", now, 1); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := repo.db.Exec(`UPDATE hhc_web.bulletin_version SET auto_publish=true,auto_publish_request='original',verified_pdf_asset_id=pdf_asset_id WHERE issue_id=$1`, issue); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := repo.db.Exec(`UPDATE hhc_web.online_bulletin_extraction_job SET requested_metadata=$2,auto_publish=true,authorizer_id=$3,authorizer_request_id='original' WHERE id=$1`, job.ID, mustJSON(job.Canonical.Metadata), postgresBulletinAuditActor); err != nil {
-		t.Fatal(err)
-	}
-	for range 2 {
-		receipt, err := repo.UpdateBulletinPublication(ctx, issue, 1, bulletins.PublicationUpdateInput{}, "resume-page", postgresBulletinAuditActor, now)
-		if err != nil || receipt.Outcome.Status != "preparing" {
-			t.Fatal(receipt.Outcome, err)
-		}
-	}
-	resumed, err := repo.ClaimOnlineBulletinExtraction(ctx, now, onlinebulletins.RecognitionJobTimeout, 3)
-	if err != nil || resumed == nil || resumed.ID == job.ID {
-		t.Fatal("expected a fresh recovery job", err)
-	}
-	var ok bool
-	if err := repo.db.QueryRow(`SELECT old.superseded AND old.authorizer_request_id='original' AND j.auto_publish
+	for _, code := range []string{"recognition_failed", "extraction_timeout", "attempt_limit", onlinebulletins.RecognitionAttemptPending} {
+		t.Run(code, func(t *testing.T) {
+			repo, job, _, _ := progressFixture(t)
+			repo.WithAudit(NewAuditOutbox(repo.db)).WithLLMBulletinExtraction(true).WithAutomaticBulletinExtraction(true).WithExplicitOnlinePublication(true)
+			ctx := bulletinAuditContext()
+			now := time.Now().UTC()
+			issue := job.Canonical.IssueID
+			input, result := progressPage(t, job, 1, 4, nil)
+			persistProgressCheckpoint(t, repo, job, input, result)
+			failure := onlinebulletins.RecognitionCheckpoint{Page: 2, Phase: "verification", ErrorCode: "extraction_timeout", Canonical: job.Canonical.Metadata, InputSHA256: strings.Repeat("b", 64), ProtocolSHA256: onlinebulletins.RecognitionProtocolSHA256(), Deployment: onlinebulletins.RecognitionDeployment, ModelVersion: onlinebulletins.RecognitionModelVersion, Usage: onlinebulletins.RecognitionUsage{Requests: 1}}
+			if code == "recognition_failed" {
+				failure.ErrorCode = code
+			}
+			if code == onlinebulletins.RecognitionAttemptPending {
+				failure.Phase, failure.ErrorCode, failure.Usage = "recognition", code, onlinebulletins.RecognitionUsage{}
+			}
+			if err := repo.SaveRecognitionCheckpoint(ctx, job, failure, now); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := repo.db.Exec(`UPDATE hhc_web.bulletin_version SET auto_publish=true,auto_publish_request='original',verified_pdf_asset_id=pdf_asset_id WHERE issue_id=$1`, issue); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := repo.db.Exec(`UPDATE hhc_web.online_bulletin_extraction_job SET requested_metadata=$2,auto_publish=true,authorizer_id=$3,authorizer_request_id='original' WHERE id=$1`, job.ID, mustJSON(job.Canonical.Metadata), postgresBulletinAuditActor); err != nil {
+				t.Fatal(err)
+			}
+			oldID := job.ID
+			limit := 1
+			if code == "extraction_timeout" {
+				limit = 3
+			}
+			failureCode := code
+			if code == onlinebulletins.RecognitionAttemptPending {
+				failureCode = "recognition_failed"
+			}
+			for attempt := 1; attempt <= limit; attempt++ {
+				if err := repo.FailOnlineBulletinExtraction(ctx, job, failureCode, now, limit); err != nil {
+					t.Fatal(err)
+				}
+				if attempt < limit {
+					now = now.Add(time.Minute + time.Second)
+					next, err := repo.ClaimOnlineBulletinExtraction(ctx, now, onlinebulletins.RecognitionJobTimeout, limit)
+					if err != nil || next == nil || next.ID != oldID || next.Attempts != attempt+1 {
+						t.Fatal("lost original bounded retry", next, err)
+					}
+					job = *next
+					if _, err := repo.LoadRecognitionCheckpoint(ctx, job, failure, now); !errors.Is(err, context.DeadlineExceeded) {
+						t.Fatal("ambiguous attempt replayed", err)
+					}
+				}
+			}
+			if next, err := repo.ClaimOnlineBulletinExtraction(ctx, now.Add(2*time.Minute), onlinebulletins.RecognitionJobTimeout, limit); err != nil || next != nil {
+				t.Fatal("automatically restarted exhausted attempt", next, err)
+			}
+			for range 2 {
+				receipt, err := repo.UpdateBulletinPublication(ctx, issue, 1, bulletins.PublicationUpdateInput{}, "resume-page", postgresBulletinAuditActor, now)
+				if err != nil || receipt.Outcome.Status != "preparing" {
+					t.Fatal(receipt.Outcome, err)
+				}
+			}
+			resumed, err := repo.ClaimOnlineBulletinExtraction(ctx, now, onlinebulletins.RecognitionJobTimeout, 3)
+			if err != nil || resumed == nil || resumed.ID == job.ID {
+				t.Fatal("expected a fresh recovery job", err)
+			}
+			var ok bool
+			if err := repo.db.QueryRow(`SELECT old.superseded AND old.authorizer_request_id='original' AND old.attempts=$3 AND j.auto_publish
 	 AND j.publication_intent_id=v.online_intent_id AND j.authorizer_request_id=v.auto_publish_request
 	 AND (SELECT count(*) FROM hhc_web.online_bulletin_recognition_checkpoint WHERE job_id=j.id)=1
 	 AND EXISTS(SELECT 1 FROM hhc_web.online_bulletin_recognition_checkpoint WHERE job_id=j.id AND source_page=1 AND phase='verified')
 	 FROM hhc_web.online_bulletin_extraction_job old,hhc_web.online_bulletin_extraction_job j,hhc_web.bulletin_version v
-	 WHERE old.id=$1 AND j.id=$2 AND v.issue_id=j.issue_id AND v.locale=j.content_locale AND v.series=j.series`, job.ID, resumed.ID).Scan(&ok); err != nil || !ok {
-		t.Fatal("publication authority or checkpoint lost", err)
+	 WHERE old.id=$1 AND j.id=$2 AND v.issue_id=j.issue_id AND v.locale=j.content_locale AND v.series=j.series`, job.ID, resumed.ID, limit).Scan(&ok); err != nil || !ok {
+				t.Fatal("publication authority or checkpoint lost", err)
+			}
+
+			if saved, err := repo.LoadRecognitionCheckpoint(ctx, *resumed, failure, now); err != nil || saved != nil {
+				t.Fatal("timed-out checkpoint replayed", saved, err)
+			}
+		})
+	}
+}
+
+func TestRecognitionAttemptReservation(t *testing.T) {
+	repo, job, _, _ := progressFixture(t)
+	ctx := t.Context()
+	now := time.Now().UTC()
+	key := onlinebulletins.RecognitionCheckpoint{Page: 1, Phase: "recognition", Canonical: job.Canonical.Metadata, InputSHA256: strings.Repeat("b", 64), ProtocolSHA256: onlinebulletins.RecognitionProtocolSHA256(), Deployment: onlinebulletins.RecognitionDeployment, ModelVersion: onlinebulletins.RecognitionModelVersion}
+	if saved, err := repo.LoadRecognitionCheckpoint(ctx, job, key, now); err != nil || saved != nil {
+		t.Fatal("unsent page must be available", saved, err)
+	}
+	pending := key
+	pending.ErrorCode = onlinebulletins.RecognitionAttemptPending
+	outcomes := make(chan error, 2)
+	for range 2 {
+		go func() { outcomes <- repo.SaveRecognitionCheckpoint(ctx, job, pending, now) }()
+	}
+	var claims int
+	for range 2 {
+		if err := <-outcomes; err == nil {
+			claims++
+		} else if !errors.Is(err, onlinebulletins.ErrRecognition) {
+			t.Fatal(err)
+		}
+	}
+	if claims != 1 {
+		t.Fatalf("same-lease concurrent paid claims=%d", claims)
+	}
+	if _, err := repo.LoadRecognitionCheckpoint(ctx, job, key, now); !errors.Is(err, onlinebulletins.ErrRecognition) {
+		t.Fatalf("unknown attempt resumed: %v", err)
+	}
+	first := key
+	first.Result.Page = 1
+	first.Usage = onlinebulletins.RecognitionUsage{Requests: 1, Model: onlinebulletins.RecognitionDeployment}
+	first.TotalUsage = first.Usage
+	if err := repo.SaveRecognitionCheckpoint(ctx, job, first, now); err != nil {
+		t.Fatal(err)
+	}
+	if saved, err := repo.LoadRecognitionCheckpoint(ctx, job, key, now); err != nil || saved == nil || saved.TotalUsage.Requests != 1 {
+		t.Fatal("confirmed first attempt not resumable", saved, err)
+	}
+	pending.Phase, pending.TotalUsage = "verification", first.TotalUsage
+	if err := repo.SaveRecognitionCheckpoint(ctx, job, pending, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.SaveRecognitionCheckpoint(ctx, job, pending, now); !errors.Is(err, onlinebulletins.ErrRecognition) {
+		t.Fatal("duplicate verification reservation", err)
+	}
+	if _, err := repo.LoadRecognitionCheckpoint(ctx, job, key, now); !errors.Is(err, onlinebulletins.ErrRecognition) {
+		t.Fatal("unknown verification resumed", err)
+	}
+	verified := first
+	verified.Phase, verified.TotalUsage.Requests = "verified", 2
+	verified.Result.SemanticSHA256 = strings.Repeat("d", 64)
+	if err := repo.SaveRecognitionCheckpoint(ctx, job, verified, now); err != nil {
+		t.Fatal(err)
+	}
+	if saved, err := repo.LoadRecognitionCheckpoint(ctx, job, key, now); err != nil || saved == nil || saved.Phase != "verified" || saved.TotalUsage.Requests != 2 {
+		t.Fatal("confirmed verification not reusable", saved, err)
+	}
+	if err := repo.SaveRecognitionCheckpoint(ctx, job, pending, now); !errors.Is(err, onlinebulletins.ErrRecognition) {
+		t.Fatal("verified page reserved again", err)
+	}
+	var rows int
+	if err := repo.db.QueryRow(`SELECT count(*) FROM hhc_web.online_bulletin_recognition_checkpoint WHERE job_id=$1 AND source_page=1`, job.ID).Scan(&rows); err != nil || rows != 2 {
+		t.Fatal("attempt accounting", rows, err)
+	}
+}
+
+func TestUnconfirmedSourceRequiresExplicitRetry(t *testing.T) {
+	for _, stage := range []string{"recognition-active", "recognition-failed", "semantic-active", "semantic-failed"} {
+		t.Run(stage, func(t *testing.T) {
+			ctx, now := bulletinAuditContext(), time.Now().UTC()
+			var repo *Repository
+			var job onlinebulletins.ExtractionJob
+			if strings.HasPrefix(stage, "recognition") {
+				repo, job, _, _ = progressFixture(t)
+				repo.WithAudit(NewAuditOutbox(repo.db))
+				if _, err := repo.db.Exec(`UPDATE hhc_web.online_bulletin_extraction_job SET requested_metadata=$2,auto_publish=true,authorizer_id=$3,authorizer_request_id='original' WHERE id=$1`, job.ID, mustJSON(job.Canonical.Metadata), postgresBulletinAuditActor); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := repo.db.Exec(`UPDATE hhc_web.bulletin_version SET auto_publish=true,auto_publish_request='original' WHERE issue_id=$1`, job.Canonical.IssueID); err != nil {
+					t.Fatal(err)
+				}
+				first, result := progressPage(t, job, 1, 4, nil)
+				persistProgressCheckpoint(t, repo, job, first, result)
+				marker := onlinebulletins.RecognitionCheckpoint{Page: 2, Phase: "recognition", ErrorCode: onlinebulletins.RecognitionAttemptPending, Canonical: job.Canonical.Metadata, InputSHA256: strings.Repeat("b", 64), ProtocolSHA256: onlinebulletins.RecognitionProtocolSHA256(), Deployment: onlinebulletins.RecognitionDeployment, ModelVersion: onlinebulletins.RecognitionModelVersion}
+				if err := repo.SaveRecognitionCheckpoint(ctx, job, marker, now); err != nil {
+					t.Fatal(err)
+				}
+				if stage == "recognition-failed" {
+					if err := repo.FailOnlineBulletinExtraction(ctx, job, "recognition_failed", now, 1); err != nil {
+						t.Fatal(err)
+					}
+				}
+			} else {
+				repo, job = seedAutomaticUpdate(t, accessDB(t), now)
+				u, err := repo.ClaimOnlineBulletinUpdate(ctx, now, time.Minute, 3)
+				if err != nil || u == nil {
+					t.Fatal(u, err)
+				}
+				hash, err := onlinebulletins.UpdateInputSHA256(u.Input)
+				if err != nil {
+					t.Fatal(err)
+				}
+				marker := onlinebulletins.UpdateAttempt{InputSHA256: hash, ProtocolSHA256: onlinebulletins.UpdateProtocolSHA256(), ErrorCode: onlinebulletins.UpdateAttemptPending}
+				if err = repo.SaveReservedOnlineBulletinUpdateAttempt(ctx, *u, 0, marker, now); err != nil {
+					t.Fatal(err)
+				}
+				if stage == "semantic-failed" {
+					if err = repo.FailOnlineBulletinUpdate(ctx, *u, "provider_unavailable", now, 3); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			repo.WithLLMBulletinExtraction(true).WithAutomaticBulletinExtraction(true).WithExplicitOnlinePublication(true)
+			var input onlinebulletins.QueueExtractionInput
+			input.SourceAssetID, input.SourceChecksum, input.AutoPublish = job.SourceAssetID, job.SourceAssetChecksum, true
+			if err := repo.db.QueryRow(`SELECT i.version,d.version FROM hhc_web.bulletin_issue i JOIN hhc_web.online_bulletin_document d ON d.issue_id=i.id WHERE d.id=$1`, job.DocumentID).Scan(&input.CanonicalVersion, &input.OnlineVersion); err != nil {
+				t.Fatal(err)
+			}
+			var original string
+			if err := repo.db.QueryRow(`SELECT authorizer_request_id FROM hhc_web.online_bulletin_extraction_job WHERE id=$1`, job.ID).Scan(&original); err != nil {
+				t.Fatal(err)
+			}
+			if result, err := repo.QueueOnlineBulletinExtraction(ctx, job.Canonical.IssueID, input, postgresBulletinAuditActor, now); !errors.Is(err, bulletins.ErrConflict) {
+				t.Fatalf("default new authorization repurchases unknown page: %+v %v", result, err)
+			}
+			var count int
+			var retained bool
+			if err := repo.db.QueryRow(`SELECT count(*),bool_and(NOT superseded AND authorizer_request_id=$2) FROM hhc_web.online_bulletin_extraction_job WHERE document_id=$1`, job.DocumentID, original).Scan(&count, &retained); err != nil || count != 1 || !retained {
+				t.Fatal("original authorization changed", count, retained, err)
+			}
+			if stage == "recognition-failed" {
+				input.AutoPublish = false
+				if result, err := repo.QueueOnlineBulletinExtraction(ctx, job.Canonical.IssueID, input, postgresBulletinAuditActor, now); err != nil || result.Job.ID != job.ID {
+					t.Fatal("draft request restarted paid work", result, err)
+				}
+				input.Retry = true
+				if result, err := repo.QueueOnlineBulletinExtraction(ctx, job.Canonical.IssueID, input, postgresBulletinAuditActor, now); err != nil || result.Job.ID == job.ID {
+					t.Fatal("explicit retry unavailable", result, err)
+				} else {
+					if err = repo.db.QueryRow(`SELECT count(*) FROM hhc_web.online_bulletin_recognition_checkpoint WHERE job_id=$1 AND phase='verified'`, result.Job.ID).Scan(&count); err != nil || count != 1 {
+						t.Fatal("verified prefix lost", count, err)
+					}
+				}
+			}
+		})
 	}
 }
