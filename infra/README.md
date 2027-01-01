@@ -172,9 +172,15 @@ protocols on first adoption. The migration Job closes the durable bulletin
 gate before changing either image (on first installation, immediately after
 creating the gate). The initial unprotected predecessor does not acquire the
 gate lock, and can still admit old work or publish while paused. Initial
-adoption requires a separately proven isolation mechanism for those writers,
-including the shared outbox claim path; the bridge alone cannot protect that
-window. Bridge writers and claims stop at the gate;
+deployment atomically installs a database write fence while pausing, and
+refuses the transaction if any bulletin claim remains in flight. A three-second
+DDL lock timeout fails closed. During this first window, defer all bulletin
+edits and PDF publication. Legacy outbox claims for online bulletins and PDF
+asset publication fail until the old API retires. Other outbox rows stay
+writable, although a legacy poller can stall behind the first blocked event.
+Only activation after inventory proof removes the triggers, in the same
+transaction as reopening. An interrupted first release requires the compatible
+repair workflow. Never manually remove the fence. Bridge writers and claims stop at the gate;
 the shared dispatcher skips only online-bulletin events and its linked
 automatic PDF workflow. Existing claims may persist results under their
 original lease. Delayed work and already authorized notifications retain their

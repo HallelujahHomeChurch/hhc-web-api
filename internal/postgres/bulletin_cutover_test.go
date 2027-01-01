@@ -52,7 +52,7 @@ func prepareFixture(ctx context.Context, db *sql.DB, target, observed BulletinCu
 	if !paused {
 		generation = platform.NewID()
 	}
-	if err := PrepareBulletinCutover(ctx, db, target, observed, generation, fixtureCapture(observed)); err != nil {
+	if err := prepareLegacyTransition(ctx, db, target, observed, generation, fixtureCapture(observed)); err != nil {
 		return err
 	}
 	return RecordBulletinCandidateVerified(ctx, db, target, generation, fixtureCapture(observed).CandidateRevision)
@@ -461,7 +461,7 @@ func TestCutoverOriginalCaptureSurvivesRerun(t *testing.T) {
 		t.Fatal(err)
 	}
 	run := platform.NewID()
-	if err := PrepareBulletinCutover(ctx, db, next, old, run+"-1", fixtureCapture(old)); err != nil {
+	if err := prepareLegacyTransition(ctx, db, next, old, run+"-1", fixtureCapture(old)); err != nil {
 		t.Fatal(err)
 	}
 	if err := RecordBulletinWatermarkStart(ctx, db, next, run+"-1", "current"); err != nil {
@@ -469,7 +469,7 @@ func TestCutoverOriginalCaptureSurvivesRerun(t *testing.T) {
 	}
 	different := fixtureCapture(next)
 	different.Inventory.Revisions = append(different.Inventory.Revisions, "candidate")
-	if err := PrepareBulletinCutover(ctx, db, next, next, run+"-1", different); err != nil {
+	if err := prepareLegacyTransition(ctx, db, next, next, run+"-1", different); err != nil {
 		t.Fatal(err)
 	}
 	saved, err := ReadBulletinCutoverPredecessor(ctx, db, run, next)
@@ -508,7 +508,7 @@ func TestCutoverRejectsHistoricalGenerationAndWrongDirection(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	check(PrepareBulletinCutover(ctx, db, bridge, old, first, fixtureCapture(old)))
+	check(prepareLegacyTransition(ctx, db, bridge, old, first, fixtureCapture(old)))
 	check(RecordBulletinCandidateVerified(ctx, db, bridge, first, "current"))
 	proof, err := bindFixtureProof(ctx, db, fixtureCutoverProof(bridge), false)
 	check(err)
@@ -516,10 +516,10 @@ func TestCutoverRejectsHistoricalGenerationAndWrongDirection(t *testing.T) {
 	if err := finishFixture(ctx, db, proof, true); err == nil {
 		t.Error("activation receipt accepted as rollback")
 	}
-	check(PrepareBulletinCutover(ctx, db, next, bridge, second, fixtureCapture(bridge)))
+	check(prepareLegacyTransition(ctx, db, next, bridge, second, fixtureCapture(bridge)))
 	check(RecordBulletinCandidateVerified(ctx, db, next, second, "current"))
 	check(finishFixture(ctx, db, fixtureCutoverProof(next), false))
-	if err := PrepareBulletinCutover(ctx, db, bridge, next, first, fixtureCapture(next)); err == nil {
+	if err := prepareLegacyTransition(ctx, db, bridge, next, first, fixtureCapture(next)); err == nil {
 		t.Error("historical generation reopened the gate")
 	}
 }
@@ -534,12 +534,12 @@ func TestCutoverRejectsInventoryOverflowWithoutPoisoningCapture(t *testing.T) {
 		capture.Inventory.Revisions = append(capture.Inventory.Revisions, fmt.Sprintf("revision-%d", i))
 	}
 	generation := platform.NewID()
-	if err := PrepareBulletinCutover(ctx, db, next, old, generation, capture); err != nil {
+	if err := prepareLegacyTransition(ctx, db, next, old, generation, capture); err != nil {
 		t.Fatal(err)
 	}
 	extra := fixtureCapture(old)
 	extra.Inventory.Revisions = append(extra.Inventory.Revisions, "overflow")
-	if err := PrepareBulletinCutover(ctx, db, next, old, generation, extra); err == nil {
+	if err := prepareLegacyTransition(ctx, db, next, old, generation, extra); err == nil {
 		t.Error("oversized merged inventory accepted")
 	}
 	var count int
@@ -581,7 +581,7 @@ func TestCutoverSnapshotReturnsExactGenerationAndCanResumeRollback(t *testing.T)
 	}
 	run := platform.NewID()
 	generation := run + "-1"
-	if err := PrepareBulletinCutover(ctx, db, next, old, generation, fixtureCapture(old)); err != nil {
+	if err := prepareLegacyTransition(ctx, db, next, old, generation, fixtureCapture(old)); err != nil {
 		t.Fatal(err)
 	}
 	if err := rollbackFixture(ctx, db, old); err != nil {
@@ -636,7 +636,7 @@ func TestCutoverUnprotectedScheduleRollbackRefusedEvenWithExactCapture(t *testin
 	old, next := fixtureCutoverRelease("a"), fixtureCutoverRelease("b")
 	capture := fixtureCapture(old)
 	capture.Snapshot = json.RawMessage(strings.Replace(string(capture.Snapshot), `"secrets":[]`, `"secrets":[],"triggerType":"Schedule","scheduleTriggerConfig":{"cronExpression":"*/1 * * * *","parallelism":1}`, 1))
-	if err := PrepareBulletinCutover(ctx, db, next, old, platform.NewID(), capture); err != nil {
+	if err := prepareLegacyTransition(ctx, db, next, old, platform.NewID(), capture); err != nil {
 		t.Fatal(err)
 	}
 	if err := rollbackFixture(ctx, db, old); err == nil {
@@ -677,7 +677,7 @@ func TestCutoverTerminalHistoryMayAgeOutButUnknownExecutionCannot(t *testing.T) 
 	capture.Inventory.TerminalExecutions = []string{"old-execution"}
 	capture.Inventory.Executions = append(capture.Inventory.Executions, "never-proved")
 	gen := platform.NewID()
-	if err := PrepareBulletinCutover(ctx, db, next, old, gen, capture); err != nil {
+	if err := prepareLegacyTransition(ctx, db, next, old, gen, capture); err != nil {
 		t.Fatal(err)
 	}
 	if err := RecordBulletinCandidateVerified(ctx, db, next, gen, capture.CandidateRevision); err != nil {
@@ -690,7 +690,7 @@ func TestCutoverTerminalHistoryMayAgeOutButUnknownExecutionCannot(t *testing.T) 
 	}
 	// An independently observed terminal identity can age out of the listing.
 	capture.Inventory.TerminalExecutions = append(capture.Inventory.TerminalExecutions, "never-proved")
-	if err := PrepareBulletinCutover(ctx, db, next, old, gen, capture); err != nil {
+	if err := prepareLegacyTransition(ctx, db, next, old, gen, capture); err != nil {
 		t.Fatal(err)
 	}
 	if err := finishFixture(ctx, db, proof, false); err != nil {
@@ -733,7 +733,7 @@ func TestPendingBridgeCanBeReadBySameProtocolRepair(t *testing.T) {
 			b2.RuntimeRelease = strings.Repeat("d", 40)
 			run, repair := platform.NewID(), platform.NewID()
 			first := fixtureCapture(old)
-			if err := PrepareBulletinCutover(ctx, db, b1, old, run+"-1", first); err != nil {
+			if err := prepareLegacyTransition(ctx, db, b1, old, run+"-1", first); err != nil {
 				t.Fatal(err)
 			}
 			if readyCandidate {
@@ -772,20 +772,20 @@ func TestPendingBridgeCanBeReadBySameProtocolRepair(t *testing.T) {
 			}
 			bad := next
 			bad.Observed = &BulletinCutoverObserved{Ready: next.Observed.Ready, Latest: BulletinCutoverObservedRevision{Revision: "unknown", Image: b1.API, RuntimeRelease: b1.RuntimeRelease}}
-			if err := PrepareBulletinCutover(ctx, db, b2, old, repair+"-1", bad); err == nil {
+			if err := prepareLegacyTransition(ctx, db, b2, old, repair+"-1", bad); err == nil {
 				t.Fatal("unknown latest revision accepted")
 			}
 			bad = next
 			bad.TakeoverFrom = "stale"
-			if err := PrepareBulletinCutover(ctx, db, b2, old, repair+"-1", bad); err == nil {
+			if err := prepareLegacyTransition(ctx, db, b2, old, repair+"-1", bad); err == nil {
 				t.Fatal("stale generation accepted")
 			}
 			incompatible := b2
 			incompatible.Update = strings.Repeat("a", 64)
-			if err := PrepareBulletinCutover(ctx, db, incompatible, old, repair+"-1", next); err == nil {
+			if err := prepareLegacyTransition(ctx, db, incompatible, old, repair+"-1", next); err == nil {
 				t.Fatal("incompatible protocol accepted")
 			}
-			if err := PrepareBulletinCutover(ctx, db, b2, old, repair+"-1", next); err != nil {
+			if err := prepareLegacyTransition(ctx, db, b2, old, repair+"-1", next); err != nil {
 				t.Fatal(err)
 			}
 			saved, err = ReadBulletinCutoverPredecessor(ctx, db, repair, b2)
@@ -863,7 +863,7 @@ func TestSameGenerationPrepareRetainsEarlierCandidate(t *testing.T) {
 	run := platform.NewID()
 	first := fixtureCapture(old)
 	first.CandidateRevision = "api--bulletin-123-1"
-	if err := PrepareBulletinCutover(ctx, db, target, old, run+"-1", first); err != nil {
+	if err := prepareLegacyTransition(ctx, db, target, old, run+"-1", first); err != nil {
 		t.Fatal(err)
 	}
 	if err := RecordBulletinCandidateVerified(ctx, db, target, run+"-1", first.CandidateRevision); err != nil {
@@ -876,7 +876,7 @@ func TestSameGenerationPrepareRetainsEarlierCandidate(t *testing.T) {
 		Latest: BulletinCutoverObservedRevision{Revision: first.CandidateRevision, Image: target.API, RuntimeRelease: target.RuntimeRelease},
 	}
 	second.Inventory.Revisions = append(second.Inventory.Revisions, first.CandidateRevision)
-	if err := PrepareBulletinCutover(ctx, db, target, old, run+"-1", second); err != nil {
+	if err := prepareLegacyTransition(ctx, db, target, old, run+"-1", second); err != nil {
 		t.Fatal(err)
 	}
 	saved, err := ReadBulletinCutoverPredecessor(ctx, db, run, target)
@@ -887,7 +887,7 @@ func TestSameGenerationPrepareRetainsEarlierCandidate(t *testing.T) {
 	// prepared but never deployed second candidate remains in the audit trail.
 	third := second
 	third.CandidateRevision = "api--bulletin-123-3"
-	if err := PrepareBulletinCutover(ctx, db, target, old, run+"-1", third); err != nil {
+	if err := prepareLegacyTransition(ctx, db, target, old, run+"-1", third); err != nil {
 		t.Fatal(err)
 	}
 	saved, err = ReadBulletinCutoverPredecessor(ctx, db, run, target)
@@ -921,7 +921,7 @@ func TestCutoverCompletedLegacyCaptureDoesNotBlockNextGeneration(t *testing.T) {
 				if err == nil {
 					t.Fatal("pending old capture accepted", saved)
 				}
-				if err = PrepareBulletinCutover(ctx, db, following, next, generation, fixtureCapture(next)); err == nil {
+				if err = prepareLegacyTransition(ctx, db, following, next, generation, fixtureCapture(next)); err == nil {
 					t.Fatal("pending missing identity overwritten")
 				}
 				return
@@ -929,7 +929,7 @@ func TestCutoverCompletedLegacyCaptureDoesNotBlockNextGeneration(t *testing.T) {
 			if err != nil || saved.Generation != "" {
 				t.Fatal("completed legacy capture blocked snapshot", saved, err)
 			}
-			if err = PrepareBulletinCutover(ctx, db, following, next, generation, fixtureCapture(next)); err != nil {
+			if err = prepareLegacyTransition(ctx, db, following, next, generation, fixtureCapture(next)); err != nil {
 				t.Fatal("completed old capture blocked next prepare", err)
 			}
 		})
@@ -953,7 +953,7 @@ func TestCutoverRecoveryInvalidatesOnlyCurrentCandidate(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			check(PrepareBulletinCutover(ctx, db, b, old, genB, first))
+			check(prepareLegacyTransition(ctx, db, b, old, genB, first))
 			check(RecordBulletinCandidateVerified(ctx, db, b, genB, first.CandidateRevision))
 			check(RecordBulletinWatermarkStart(ctx, db, b, genB, first.CandidateRevision))
 			check(RecordBulletinRecoveryStarted(ctx, db, b, genB, first.CandidateRevision))
@@ -978,7 +978,7 @@ func TestCutoverRecoveryInvalidatesOnlyCurrentCandidate(t *testing.T) {
 				next.TakeoverFrom = genB
 				next.Inventory.Revisions = append(next.Inventory.Revisions, first.CandidateRevision)
 				next.Observed = &BulletinCutoverObserved{Ready: BulletinCutoverObservedRevision{Revision: "old", Image: old.API, RuntimeRelease: old.RuntimeRelease}, Latest: BulletinCutoverObservedRevision{Revision: first.CandidateRevision, Image: b.API, RuntimeRelease: b.RuntimeRelease}}
-				check(PrepareBulletinCutover(ctx, db, c, old, genC, next))
+				check(prepareLegacyTransition(ctx, db, c, old, genC, next))
 				check(RecordBulletinCandidateVerified(ctx, db, c, genC, next.CandidateRevision))
 				check(RecordBulletinWatermarkStart(ctx, db, c, genC, next.CandidateRevision))
 				p := fixtureCutoverProof(c)
@@ -1014,4 +1014,56 @@ func TestCutoverRecoveryInvalidatesOnlyCurrentCandidate(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Model transitions from the predecessor without the deployment fence so
+// recovery tests can exercise already-live leases and stranded work.
+func prepareLegacyTransition(ctx context.Context, db *sql.DB, target, observed BulletinCutoverRelease, generation string, capture BulletinCutoverCapture) error {
+	return prepareBulletinCutover(ctx, db, target, observed, generation, capture, nil)
+}
+
+func TestInitialDeploymentExcludesLegacyWriters(t *testing.T) {
+	db := accessDB(t)
+	cleanCutoverFixture(t, db)
+	ctx := t.Context()
+	now := time.Now().UTC()
+	id := seedOnlineExtraction(t, db, now)
+	old, bridge := fixtureCutoverRelease("a"), fixtureCutoverRelease("b")
+	generation := platform.NewID()
+	prepare := func() error { return PrepareBulletinDeployment(ctx, db, bridge, old, generation, fixtureCapture(old)) }
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if j, err := New(db).ClaimOnlineBulletinExtraction(ctx, now, time.Minute, 3); err != nil || j == nil {
+		t.Fatal(err)
+	}
+	if err := prepare(); err == nil || !strings.Contains(err.Error(), "drained writers") {
+		t.Fatal("live legacy claim", err)
+	}
+	_, err := db.Exec(`UPDATE hhc_web.online_bulletin_extraction_job SET status='failed',lease_token=NULL,lease_until=NULL WHERE id=$1`, id)
+	check(err)
+	tx, err := db.BeginTx(ctx, nil)
+	check(err)
+	check(enqueueOnlineBulletinWake(ctx, tx, platform.NewID(), now))
+	check(tx.Commit())
+	check(prepare())
+	check(prepare())
+	write := func() error {
+		_, err := db.Exec(`UPDATE hhc_web.online_bulletin_extraction_job SET updated_at=now() WHERE id=$1`, id)
+		return err
+	}
+	if err := write(); err == nil || !strings.Contains(err.Error(), "initial writer fence") {
+		t.Fatal("old writer admitted", err)
+	}
+	if _, err := db.Exec(`UPDATE hhc_web.outbox_event SET attempts=attempts+1 WHERE event_type='bulletin.online.wake'`); err == nil || !strings.Contains(err.Error(), "initial writer fence") {
+		t.Fatal("old dispatcher admitted", err)
+	}
+	_, err = db.Exec(`INSERT INTO hhc_web.outbox_event(id,destination,event_type,aggregate_type,aggregate_id,aggregate_version,payload_json,idempotency_key,status,next_attempt_at,created_at,updated_at) VALUES($1::uuid,'synthetic','synthetic.other','bulletin',$1::uuid,1,'{}',$1::text,'pending',$2,$2,$2)`, platform.NewID(), now)
+	check(err)
+	check(RecordBulletinCandidateVerified(ctx, db, bridge, generation, "current"))
+	check(finishFixture(ctx, db, fixtureCutoverProof(bridge), false))
+	check(write())
 }

@@ -130,7 +130,11 @@ func loadBulletinCutover(ctx context.Context, tx *sql.Tx) (bulletinCutoverState,
 // Prepare is replayable for the same candidate and retains the prior compatible
 // pair. Initial introduction is same-protocol only; old binaries are retired
 // by the deployment inventory before the first protected pair can open.
-func PrepareBulletinCutover(ctx context.Context, db *sql.DB, target, observed BulletinCutoverRelease, generation string, capture BulletinCutoverCapture) error {
+func PrepareBulletinDeployment(ctx context.Context, db *sql.DB, target, observed BulletinCutoverRelease, generation string, capture BulletinCutoverCapture) error {
+	return prepareBulletinCutover(ctx, db, target, observed, generation, capture, initialWriterFence)
+}
+
+func prepareBulletinCutover(ctx context.Context, db *sql.DB, target, observed BulletinCutoverRelease, generation string, capture BulletinCutoverCapture, fence func(context.Context, *sql.Tx, bool) error) error {
 	if !target.valid() || !observed.valid() || !cutoverGeneration.MatchString(generation) || !capture.valid() || !capture.Recovery.valid() || !cutoverRevision.MatchString(capture.CandidateRevision) || !cutoverRuntimeRelease.MatchString(target.RuntimeRelease) {
 		return errors.New("invalid bulletin cutover images")
 	}
@@ -153,6 +157,11 @@ func PrepareBulletinCutover(ctx context.Context, db *sql.DB, target, observed Bu
 			capture.Revision == s.capture.Revision && capture.Observed.matches(s)
 		if !same && !takeover || same && capture.Observed != nil && !capture.Observed.matches(s) || same && (observed.API != s.fallback.API && observed.API != target.API || observed.Extractor != s.fallback.Extractor && observed.Extractor != target.Extractor) {
 			return errors.New("different bulletin cutover is pending")
+		}
+		if s.active == nil && fence != nil {
+			if err = fence(ctx, tx, true); err != nil {
+				return err
+			}
 		}
 		s.capture.Attempts = priorBulletinAttempts(s)
 		if takeover {
@@ -212,6 +221,11 @@ func PrepareBulletinCutover(ctx context.Context, db *sql.DB, target, observed Bu
 		fallback = *s.active
 	} else if target.Recognition != s.recognition || target.Update != s.update {
 		return errors.New("install the same-protocol bulletin bridge first")
+	}
+	if s.active == nil && fence != nil {
+		if err = fence(ctx, tx, true); err != nil {
+			return err
+		}
 	}
 	capture.Attempts = []BulletinCutoverAttempt{{Generation: generation, Revision: capture.CandidateRevision, Release: target}}
 	capture.TakeoverFrom = ""
@@ -461,6 +475,11 @@ func FinishBulletinCutover(ctx context.Context, db *sql.DB, proof BulletinCutove
 	target, err := validateBulletinFinish(s, proof, rollback, now)
 	if err != nil {
 		return err
+	}
+	if s.active == nil {
+		if err = initialWriterFence(ctx, tx, false); err != nil {
+			return err
+		}
 	}
 	sameProtocol := target.Recognition == s.recognition && target.Update == s.update
 	if sameProtocol {
