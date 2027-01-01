@@ -46,6 +46,11 @@ type UpdatePlan struct {
 	Mappings       []SemanticMappingDecision `json:"mappings"`
 }
 
+const (
+	UpdateAttemptPending = "update_attempt_pending"
+	UpdateAttemptUnknown = "update_attempt_unknown"
+)
+
 type UpdateAttempt struct {
 	InputSHA256    string           `json:"inputSha256"`
 	ProtocolSHA256 string           `json:"protocolSha256"`

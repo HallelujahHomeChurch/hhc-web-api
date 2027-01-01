@@ -83,6 +83,7 @@ func (r *Repository) CompleteOnlineExtractionRequest(ctx context.Context, event 
 	// Legacy uploads have no captured intent; an explicit cancellation is non-null.
 	legacyDraft := !request.Valid && !automatic && !p.AutoPublish && canonicalVersion == event.AggregateVersion
 	currentIntent := request.Valid && automatic == p.AutoPublish && request.String == p.RequestID && canonicalVersion >= event.AggregateVersion
+	deliveryStatus, deliveryError := "delivered", ""
 	if err == nil && number >= 1739 && currentAsset == p.AssetID && (legacyDraft || currentIntent) {
 		var onlineVersion int64
 		err = tx.QueryRowContext(ctx, `SELECT version FROM hhc_web.online_bulletin_document WHERE issue_id=$1 AND series='general' AND content_locale='zh-Hant' FOR UPDATE`, p.IssueID).Scan(&onlineVersion)
@@ -93,8 +94,18 @@ func (r *Repository) CompleteOnlineExtractionRequest(ctx context.Context, event 
 		if err = r.validateBulletinAudit(ctx, p.ActorID); err != nil {
 			return err
 		}
-		_, err = r.queueOnlineBulletinExtractionTx(ctx, tx, p.IssueID, onlinebulletins.QueueExtractionInput{CanonicalVersion: canonicalVersion, OnlineVersion: onlineVersion, SourceAssetID: p.AssetID, SourceChecksum: checksum, AutoPublish: p.AutoPublish, NotifySubscribers: p.NotifySubscribers}, p.ActorID, now, true)
-		if err != nil {
+		var requestedRetry bool
+		if currentIntent && p.AutoPublish {
+			// Only a persisted publisher recovery authorization can spend again via an upload wake.
+			if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM hhc_web.bulletin_version v JOIN hhc_web.online_bulletin_publication_intent h ON h.id=v.online_intent_id JOIN hhc_web.online_bulletin_intent_transition t ON t.intent_id=h.id AND t.sequence=1 WHERE v.issue_id=$1 AND v.series='general' AND v.locale='zh-Hant' AND h.actor_id=$2 AND h.request_id=$3 AND h.source_asset_id=$4 AND t.status='authorized' AND t.reason_code='recovery_authorized')`, p.IssueID, p.ActorID, p.RequestID, p.AssetID).Scan(&requestedRetry); err != nil {
+				return err
+			}
+		}
+		_, err = r.queueOnlineBulletinExtractionTx(ctx, tx, p.IssueID, onlinebulletins.QueueExtractionInput{CanonicalVersion: canonicalVersion, OnlineVersion: onlineVersion, SourceAssetID: p.AssetID, SourceChecksum: checksum, AutoPublish: p.AutoPublish, NotifySubscribers: p.NotifySubscribers}, p.ActorID, now, true, requestedRetry)
+		if errors.Is(err, errUnrequestedSourceRepeat) {
+			// The scanned PDF remains independently publishable. Only recognition needs a staff retry.
+			deliveryStatus, deliveryError = "failed", "upload_request_failed"
+		} else if err != nil {
 			return err
 		}
 		if p.AutoPublish {
@@ -103,7 +114,7 @@ func (r *Repository) CompleteOnlineExtractionRequest(ctx context.Context, event 
 			}
 		}
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE hhc_web.outbox_event SET status='delivered',claimed_until=NULL,last_error='',updated_at=$2 WHERE id=$1`, event.ID, now)
+	_, err = tx.ExecContext(ctx, `UPDATE hhc_web.outbox_event SET status=$3,claimed_until=NULL,last_error=$4,updated_at=$2 WHERE id=$1`, event.ID, now, deliveryStatus, deliveryError)
 	if err != nil {
 		return err
 	}

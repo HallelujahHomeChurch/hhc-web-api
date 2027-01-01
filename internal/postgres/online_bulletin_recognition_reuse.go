@@ -27,6 +27,9 @@ func (r *Repository) LoadReusableRecognition(ctx context.Context, job onlinebull
 	if err = lockRecognitionCheckpointLease(ctx, tx, job, now); err != nil {
 		return nil, nil, err
 	}
+	if job.RecheckOf != "" {
+		return nil, nil, tx.Commit()
+	}
 	var id, hash string
 	var raw []byte
 	err = tx.QueryRowContext(ctx, `SELECT id::text,snapshot_json,snapshot_sha256 FROM hhc_web.online_bulletin_extraction_job WHERE id<>$1 AND issue_id=$2 AND series=$3 AND content_locale=$4 AND source_asset_checksum=$5 AND extractor_version=$6 AND template_snapshot_json=$7::jsonb AND status='review_ready' AND snapshot_json->'canonicalMetadata'=$8::jsonb AND snapshot_json#>>'{candidate,document,layoutManifest,rendererVersion}'=$9 ORDER BY created_at DESC,id DESC LIMIT 1`, job.ID, job.Canonical.IssueID, job.Canonical.Series, job.Canonical.ContentLocale, job.SourceAssetChecksum, job.ExtractorVersion, mustJSON(job.TemplateSnapshot), mustJSON(job.Canonical.Metadata), rendererVersion).Scan(&id, &raw, &hash)

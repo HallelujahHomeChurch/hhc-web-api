@@ -32,9 +32,17 @@ func (r RecognitionRunner) Run(ctx context.Context, job ExtractionJob, source Ge
 	inputs = append([]RecognitionPage(nil), inputs...)
 	progress, reportsProgress := r.Store.(RecognitionProgressStore)
 	// Persist totals only after every prepared input matches the validated source.
+	allowed, privacy, err := filterTemplateV1Geometry(source)
+	if err != nil || len(privacy) != 0 || len(allowed.Pages) != len(inputs) {
+		return DocumentCandidate{}, nil, ErrRecognition
+	}
+	sourceParts, err := CatalogParts(allowed)
+	if err != nil {
+		return DocumentCandidate{}, nil, err
+	}
 	for index, input := range inputs {
-		if input.Page != index+1 || input.TotalPages != len(source.Pages) || input.SourceSHA256 != source.SourceSHA256 || !validRecognitionPage(input) {
-			return DocumentCandidate{}, nil, ErrRecognition
+		if _, err := recognitionPageBindings(allowed, index, input, sourceParts); err != nil {
+			return DocumentCandidate{}, nil, err
 		}
 	}
 	if reportsProgress {
@@ -46,6 +54,7 @@ func (r RecognitionRunner) Run(ctx context.Context, job ExtractionJob, source Ge
 	var continuation *RecognitionContinuation
 	advanced := false
 	for index, input := range inputs {
+		input.CompletenessRecheck = job.RecheckOf != ""
 		input.Continuation = continuation
 		if err := ctx.Err(); err != nil {
 			return DocumentCandidate{}, nil, err
@@ -69,12 +78,21 @@ func (r RecognitionRunner) Run(ctx context.Context, job ExtractionJob, source Ge
 		if err != nil {
 			return DocumentCandidate{}, nil, err
 		}
+		if saved != nil && (saved.Canonical != key.Canonical || saved.Page != key.Page || saved.InputSHA256 != key.InputSHA256 || saved.ProtocolSHA256 != key.ProtocolSHA256 || saved.Deployment != key.Deployment || saved.ModelVersion != key.ModelVersion) {
+			return DocumentCandidate{}, nil, ErrRecognition
+		}
+		if saved != nil && saved.ErrorCode != "" {
+			if saved.ErrorCode == "extraction_timeout" {
+				return DocumentCandidate{}, nil, context.DeadlineExceeded
+			}
+			return DocumentCandidate{}, nil, ErrRecognition
+		}
 		var result RecognitionResult
 		var total RecognitionUsage
 		if saved != nil && saved.Phase == "verified" {
 			result, total = saved.Result, saved.TotalUsage
 			signature, ok := recognitionSemanticSHA256(input, result)
-			if !ok || result.SemanticSHA256 != signature || !validMaterializedRecognition(input, result) {
+			if !total.ValidVerified() || !ok || result.SemanticSHA256 != signature || !validMaterializedRecognition(input, result) {
 				return DocumentCandidate{}, nil, ErrRecognition
 			}
 		} else {
@@ -86,7 +104,7 @@ func (r RecognitionRunner) Run(ctx context.Context, job ExtractionJob, source Ge
 				}
 				return DocumentCandidate{}, nil, context.DeadlineExceeded
 			}
-			result, total, err = r.Client.resumeVerifiedPage(airesponses.WithReviewJob(ctx, "recognition/"+job.ID+"/"+strconv.Itoa(input.Page)), input, saved, func(phase string, result RecognitionResult, usage, aggregate RecognitionUsage, code string) error {
+			record := func(phase string, result RecognitionResult, usage, aggregate RecognitionUsage, code string) error {
 				checkpoint := key
 				checkpoint.Phase, checkpoint.Result, checkpoint.Usage, checkpoint.TotalUsage, checkpoint.ErrorCode = phase, result, usage, aggregate, code
 				// Reserve lease time for recording even when inference was canceled.
@@ -97,6 +115,9 @@ func (r RecognitionRunner) Run(ctx context.Context, job ExtractionJob, source Ge
 				persistence, stop := context.WithDeadline(context.WithoutCancel(ctx), deadline)
 				defer stop()
 				return r.Store.SaveRecognitionCheckpoint(persistence, job, checkpoint, time.Now().UTC())
+			}
+			result, total, err = r.Client.resumeVerifiedPage(airesponses.WithReviewJob(ctx, "recognition/"+job.ID+"/"+strconv.Itoa(input.Page)), input, saved, record, func(phase string, aggregate RecognitionUsage) error {
+				return record(phase, RecognitionResult{}, RecognitionUsage{}, aggregate, RecognitionAttemptPending)
 			})
 			if err != nil {
 				return DocumentCandidate{}, nil, err
@@ -131,6 +152,7 @@ func (r RecognitionRunner) Run(ctx context.Context, job ExtractionJob, source Ge
 	if !ValidRecognitionEvidence(receipt, *candidate.Document) {
 		return DocumentCandidate{}, nil, ErrRecognition
 	}
+	// Current-protocol page verification binds exact visual text and topic-frame outcomes before clearing this provisional issue.
 	retained := []ReviewIssue{}
 	for _, issue := range issues {
 		if issue.Code != "recognition_visual_verification_required" {

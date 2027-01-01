@@ -58,42 +58,12 @@ func assembleRecognition(source GeometryDocument, pages []RecognitionPage, resul
 	groups := map[string]string{}
 	hymnGroups := map[string]int{}
 	ordinal := 0
+	results = slices.Clone(results)
 	for index, input := range pages {
 		page := allowed.Pages[index]
-		if !validRecognitionPage(input) || input.Page != page.Number || input.TotalPages != len(pages) || input.SourceSHA256 != source.SourceSHA256 || input.Width != page.Width || input.Height != page.Height {
-			return DocumentCandidate{}, nil, fmt.Errorf("%w: page_%d_page_identity", ErrRecognition, page.Number)
-		}
-		ordered := recognitionSourceLines(page, index == len(pages)-2)
-		native := map[string]GeometryText{}
-		n := 0
-		for _, line := range ordered {
-			for _, part := range line.parts {
-				if n >= len(input.Native) || input.Native[n].ID != fmt.Sprintf("p%d-t%d", page.Number, n+1) || input.Native[n].Text != part.Text || input.Native[n].Box != part.Box || !slices.Equal(input.Native[n].Characters, recognitionCharacterBoxes(part, page.Glyphs)) {
-					return DocumentCandidate{}, nil, fmt.Errorf("%w: page_%d_native_binding", ErrRecognition, page.Number)
-				}
-				native[input.Native[n].ID] = part
-				n++
-			}
-		}
-		if n != len(input.Native) {
-			return DocumentCandidate{}, nil, fmt.Errorf("%w: page_%d_native_count", ErrRecognition, page.Number)
-		}
-		if !slices.Equal(input.Frames, recognitionFrames(page)) {
-			return DocumentCandidate{}, nil, ErrRecognition
-		}
-		expectedImages := []RecognitionImage{}
-		for _, part := range sourceParts {
-			if part.Kind == "image" && part.Page == input.Page {
-				expectedImages = append(expectedImages, RecognitionImage{ID: part.ID, Box: part.Box})
-			}
-		}
-		if len(expectedImages) != len(input.Images) {
-			return DocumentCandidate{}, nil, ErrRecognition
-		}
-		for i := range expectedImages {
-			if expectedImages[i] != input.Images[i] {
-				return DocumentCandidate{}, nil, ErrRecognition
-			}
+		native, err := recognitionPageBindings(allowed, index, input, sourceParts)
+		if err != nil {
+			return DocumentCandidate{}, nil, err
 		}
 		result := results[index]
 		if _, ok := recognitionSemanticSHA256(input, result); !ok {
@@ -102,7 +72,12 @@ func assembleRecognition(source GeometryDocument, pages []RecognitionPage, resul
 		if !validMaterializedRecognition(input, result) {
 			return DocumentCandidate{}, nil, fmt.Errorf("%w: page_%d_source_validation", ErrRecognition, page.Number)
 		}
-		for _, recognized := range result.Blocks {
+		originalResult := result
+		result, ok := coalesceNativeTextRanges(input, result)
+		if !ok {
+			return DocumentCandidate{}, nil, ErrRecognition
+		}
+		for blockIndex, recognized := range result.Blocks {
 			if recognized.Role == "fixed_label" || recognized.Role == "illustration" {
 				continue
 			}
@@ -164,7 +139,8 @@ func assembleRecognition(source GeometryDocument, pages []RecognitionPage, resul
 			}
 			var parts []GeometryText
 			if recognized.Mode == "native" {
-				selected, ok := recognitionBlockParts(input, recognized)
+				rendered := renderedNativeRecognitionBlock(input, result, blockIndex)
+				selected, ok := recognitionBlockParts(input, rendered)
 				if !ok {
 					return DocumentCandidate{}, nil, ErrRecognition
 				}
@@ -175,7 +151,7 @@ func assembleRecognition(source GeometryDocument, pages []RecognitionPage, resul
 					parts = append(parts, original)
 				}
 			} else {
-				parts = []GeometryText{{Text: recognized.Text, FontFamily: "MingLiU", FontSize: 14, Box: recognized.Box}}
+				parts = []GeometryText{recognitionVisualText(recognized)}
 				issues = append(issues, ReviewIssue{Code: "recognition_visual_verification_required", SourcePage: page.Number, ComponentID: componentID, Blocking: true})
 			}
 			if role == "body_separator" {
@@ -236,14 +212,11 @@ func assembleRecognition(source GeometryDocument, pages []RecognitionPage, resul
 				citedArticles[componentID] = true
 			}
 			block.Style.LetterSpacing = 0
-			if role == "body_topic" || role == "body_paragraph" || role == "body_subtitle" {
-				whole, partial := recognitionTopicFrame(lines, page.Frames)
-				switch {
-				case role == "body_topic" && (whole || recognized.Mode == "native" && annotatedTopic(lines, page.Frames, page.Glyphs)):
-					block.Sentences[0].Source.FramedTopic = true
-				case role == "body_topic" || partial:
-					issues = append(issues, ReviewIssue{Code: "topic_frame_unverified", ComponentID: componentID, BlockID: block.ID, SourcePage: page.Number, Blocking: true})
-				}
+			switch recognitionTopicFrameStatus(role, lines, page.Frames, page.Glyphs, recognized.Mode == "native") {
+			case "framed":
+				block.Sentences[0].Source.FramedTopic = true
+			case "review":
+				issues = append(issues, ReviewIssue{Code: "topic_frame_unverified", ComponentID: componentID, BlockID: block.ID, SourcePage: page.Number, Blocking: true})
 			}
 			for _, issue := range blockIssues {
 				if issue.Code != "non_uniform_source_tracking" {
@@ -307,34 +280,47 @@ func assembleRecognition(source GeometryDocument, pages []RecognitionPage, resul
 				appendItem(&back[2].Items)
 			}
 		}
+		// Render the complete speaker text, but retain every original attribution
+		// boundary for the strict name-partition and adjacency checks.
+		for j, block := range originalResult.Blocks {
+			if block.Role == "body_speaker" && rangedNativeText(block) {
+				result.Blocks[j] = block
+			}
+		}
+		results[index] = result
 	}
 	document.Components = append([]Component{cover}, bodies...)
 	document.Components = append(document.Components, hymns)
 	document.Components = append(document.Components, back...)
 	// Recognition creates each block from exactly one source page. Mark the
 	// first visible sentence for each physical page before any layout reflow.
-	markedPages := map[int]bool{}
-	for i := range document.Components {
-		for _, block := range componentBlocks(&document.Components[i]) {
-			for _, sentence := range block.Sentences {
-				location := sentence.Source
-				if location != nil && location.Page > 1 && !markedPages[location.Page] {
-					location.StartsPDFPage = true
-					markedPages[location.Page] = true
-				}
-			}
-		}
-	}
+	markRecognitionPageStarts(&document)
 	recognitionFixedSlots(&document, canonical.Metadata, allowed.Pages[len(allowed.Pages)-2])
 	if paperSourceLayout {
 		alignPaperSourceFixed(&document, allowed.Pages, pages, canonical.Metadata, snapshot)
 	}
+	issues = append(issues, restoreSplitTitles(&document, allowed, pages, results)...)
 	validation, err := ValidateDocument(document)
 	if err != nil {
 		return DocumentCandidate{}, nil, fmt.Errorf("%w: document: %v", ErrRecognition, err)
 	}
 	issues = append(issues, validation...)
 	return DocumentCandidate{Document: &document, Evidence: allowed}, issues, nil
+}
+
+func markRecognitionPageStarts(doc *Document) {
+	markedPages := map[int]bool{}
+	for i := range doc.Components {
+		for _, block := range componentBlocks(&doc.Components[i]) {
+			for _, sentence := range block.Sentences {
+				location := sentence.Source
+				if location != nil {
+					location.StartsPDFPage = location.Page > 1 && !markedPages[location.Page]
+					markedPages[location.Page] = true
+				}
+			}
+		}
+	}
 }
 
 var scriptureOrdinal = regexp.MustCompile(`第([一二三四五六七八九十百零〇廿卅卌0-9]+)([章篇節])`)
@@ -378,38 +364,90 @@ func recognitionScriptureRole(role string, lines []geometryLine, citedArticle bo
 
 var topicAnnotation = regexp.MustCompile(`(?:\([^()（）]+\)|（[^()（）]+）)$`)
 
-// A verified topic and its parenthetical can share one PDF run. Check the
-// measured border against the opening bracket without trimming the reader text.
+// Word can split a single heading into multiple font runs. Require measured,
+// contiguous glyphs, including the part of an annotation outside the border.
 func annotatedTopic(lines []geometryLine, frames []GeometryFrame, glyphs []GeometryGlyph) bool {
-	if len(lines) != 1 || len(lines[0].parts) != 1 {
+	if len(lines) != 1 || len(lines[0].parts) == 0 || len(frames) == 0 {
 		return false
 	}
-	part := lines[0].parts[0]
-	text := strings.TrimRightFunc(part.Text, unicode.IsSpace)
-	match := topicAnnotation.FindStringIndex(text)
-	if match == nil {
+	var text strings.Builder
+	var boxes []Box
+	var last Box
+	for _, part := range lines[0].parts {
+		measured := recognitionCharacterBoxes(part, glyphs)
+		if len(measured) == 0 {
+			return false
+		}
+		for _, box := range measured {
+			if box.Width == 0 {
+				continue
+			}
+			if last.Width > 0 && (box.X <= last.X || box.X > last.X+last.Width+.003 || !sourceBoxesShareBaseline(last, box)) {
+				return false
+			}
+			last = box
+		}
+		text.WriteString(part.Text)
+		boxes = append(boxes, measured...)
+	}
+	value := strings.TrimRightFunc(text.String(), unicode.IsSpace)
+	if value == "" || !validBox(last) {
 		return false
 	}
-	prefix := text[:match[0]]
-	if strings.TrimSpace(prefix) == "" {
-		return false
-	}
-	boxes := recognitionCharacterBoxes(part, glyphs)
-	if len(boxes) == 0 {
-		return false
-	}
-	opening := len([]rune(prefix))
+	bounds := textBounds(lines[0].parts)
+	match := topicAnnotation.FindStringIndex(value)
 	for _, frame := range frames {
-		edge := frame.Box.X + frame.Box.Width
-		if frame.Element != "bodyHeadingFrame" || !validBox(frame.Box) {
+		if frame.Element != "bodyHeadingFrame" || !validBox(frame.Box) || math.Abs(bounds.X-frame.Box.X) > .002 ||
+			bounds.Y < frame.Box.Y-.002 || bounds.Y+bounds.Height > frame.Box.Y+frame.Box.Height+.002 {
 			continue
 		}
-		if math.Abs(boxes[opening].X-edge) <= .002 && math.Abs(part.Box.X-frame.Box.X) <= .002 &&
-			part.Box.Y >= frame.Box.Y-.002 && part.Box.Y+part.Box.Height <= frame.Box.Y+frame.Box.Height+.002 {
+		edge := frame.Box.X + frame.Box.Width
+		if match != nil {
+			prefix := value[:match[0]]
+			if strings.TrimSpace(prefix) != "" && math.Abs(boxes[len([]rune(prefix))].X-edge) <= .002 {
+				return true
+			}
+			continue
+		}
+		// A final native glyph advance can project beyond the stroke. Require
+		// at least 80% inside and at most two PDF points of overhang.
+		over := last.X + last.Width - edge
+		if len(lines[0].parts) > 1 && lines[0].width > 0 && over > 0 && over*lines[0].width <= 2 && over <= last.Width*.2 {
 			return true
 		}
 	}
 	return false
+}
+
+func recognitionVisualText(block RecognitionBlock) GeometryText {
+	return GeometryText{Text: block.Text, FontFamily: "MingLiU", FontSize: 14, Box: block.Box}
+}
+
+// Verification and document assembly must agree on the frame's reader and review effects.
+func recognitionTopicFrameStatus(role string, lines []geometryLine, frames []GeometryFrame, glyphs []GeometryGlyph, native bool) string {
+	if role != "body_topic" && role != "body_paragraph" && role != "body_subtitle" {
+		return ""
+	}
+	whole, partial := recognitionTopicFrame(lines, frames)
+	if role == "body_topic" && (whole || native && annotatedTopic(lines, frames, glyphs)) {
+		return "framed"
+	}
+	if role == "body_topic" || partial {
+		return "review"
+	}
+	return ""
+}
+
+func recognitionVisualTopicFrameStatus(input RecognitionPage, block RecognitionBlock) string {
+	if block.Role != "body_topic" && block.Role != "body_paragraph" && block.Role != "body_subtitle" {
+		return ""
+	}
+	frames := make([]GeometryFrame, 0, len(input.Frames))
+	for _, frame := range input.Frames {
+		frames = append(frames, GeometryFrame{Element: "bodyHeadingFrame", Box: frame.Box})
+	}
+	line := geometryLine{page: input.Page, width: input.Width, height: input.Height, parts: []GeometryText{recognitionVisualText(block)}}
+	return recognitionTopicFrameStatus(block.Role, []geometryLine{line}, frames, nil, false)
 }
 
 // Wrapped headings may occupy several lines, but must fit the same source frame.

@@ -126,6 +126,21 @@ func (c *AzureExtractor) PlanVerifiedUpdate(ctx context.Context, input UpdateInp
 }
 
 func (c *AzureExtractor) ResumeVerifiedUpdate(ctx context.Context, input UpdateInput, saved []UpdateAttempt, record func(UpdateAttempt) error) (UpdateEvidence, error) {
+	if record == nil {
+		return c.resumeVerifiedUpdate(ctx, input, saved, nil, false)
+	}
+	return c.resumeVerifiedUpdate(ctx, input, saved, func(_ int, attempt UpdateAttempt) error { return record(attempt) }, false)
+}
+
+// ResumeReservedUpdate fences each paid source reconciliation pass before sending it.
+func (c *AzureExtractor) ResumeReservedUpdate(ctx context.Context, input UpdateInput, saved []UpdateAttempt, record func(int, UpdateAttempt) error) (UpdateEvidence, error) {
+	if record == nil {
+		return UpdateEvidence{}, ErrUpdatePlan
+	}
+	return c.resumeVerifiedUpdate(ctx, input, saved, record, true)
+}
+
+func (c *AzureExtractor) resumeVerifiedUpdate(ctx context.Context, input UpdateInput, saved []UpdateAttempt, record func(int, UpdateAttempt) error, reserved bool) (UpdateEvidence, error) {
 	var evidence UpdateEvidence
 	hash, err := UpdateInputSHA256(input)
 	if err != nil {
@@ -137,24 +152,45 @@ func (c *AzureExtractor) ResumeVerifiedUpdate(ctx context.Context, input UpdateI
 	}
 	for _, attempt := range saved {
 		u := attempt.Usage
+		if reserved && attempt.InputSHA256 == hash && attempt.ProtocolSHA256 == evidence.ProtocolSHA256 && (attempt.ErrorCode == UpdateAttemptPending || attempt.ErrorCode == UpdateAttemptUnknown || attempt.ErrorCode == "update_plan_failed" && u.Model == "") {
+			return evidence, ErrRecognition // existing provider recovery, gated by the persisted unknown attempt
+		}
 		if attempt.InputSHA256 != hash || attempt.ProtocolSHA256 != evidence.ProtocolSHA256 || attempt.ErrorCode != "" || u.Requests != 1 || !recognitionModelName.MatchString(u.Model) || u.InputTokens < 0 || u.OutputTokens < 0 || u.ReasoningTokens < 0 || u.ReasoningTokens > u.OutputTokens || !validUpdatePlan(input, attempt.Plan) {
 			return evidence, ErrUpdatePlan
 		}
 		evidence.Attempts = append(evidence.Attempts, attempt)
 	}
 	for len(evidence.Attempts) < 2 {
-		plan, usage, callErr := c.planUpdate(airesponses.WithReviewPass(ctx, len(evidence.Attempts)), input)
+		pass := len(evidence.Attempts)
+		if reserved {
+			if err := ctx.Err(); err != nil {
+				return evidence, err
+			}
+			if err := record(pass, UpdateAttempt{InputSHA256: hash, ProtocolSHA256: evidence.ProtocolSHA256, ErrorCode: UpdateAttemptPending}); err != nil {
+				return evidence, err
+			}
+			if err := ctx.Err(); err != nil {
+				return evidence, err
+			}
+		}
+		plan, usage, callErr := c.planUpdate(airesponses.WithReviewPass(ctx, pass), input)
 		attempt := UpdateAttempt{InputSHA256: hash, ProtocolSHA256: evidence.ProtocolSHA256, Plan: plan, Usage: usage}
 		if callErr != nil {
 			attempt.ErrorCode = "update_plan_failed"
+			if reserved && usage.Model == "" {
+				attempt.ErrorCode = UpdateAttemptUnknown
+			}
 		}
 		evidence.Attempts = append(evidence.Attempts, attempt)
 		if record != nil {
 			// The callback owns the bounded persistence context and lease fence.
-			err = record(attempt)
+			err = record(pass, attempt)
 			if err != nil {
 				return evidence, err
 			}
+		}
+		if attempt.ErrorCode == UpdateAttemptUnknown {
+			return evidence, ErrRecognition
 		}
 		if callErr != nil {
 			return evidence, callErr
@@ -163,8 +199,11 @@ func (c *AzureExtractor) ResumeVerifiedUpdate(ctx context.Context, input UpdateI
 	return CompletedUpdateEvidence(input, evidence.Attempts)
 }
 
-// Preserve the component union and ownership, without paying for renderer styles
-// or repeated span/source geometry. Full immutable input still binds the receipt.
+// SameUpdateContent compares the two candidates as seen by the semantic reviewer.
+func SameUpdateContent(a, b *Document) bool {
+	return string(semanticUpdateComponents(a)) == string(semanticUpdateComponents(b))
+}
+
 func semanticUpdateComponents(document *Document) json.RawMessage {
 	if document == nil {
 		return nil

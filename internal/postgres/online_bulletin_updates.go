@@ -62,6 +62,23 @@ func queueOnlineUpdate(ctx context.Context, tx *sql.Tx, job onlinebulletins.Extr
 	if _, err = tx.ExecContext(ctx, `INSERT INTO hhc_web.online_bulletin_update_job(id,document_id,extraction_job_id,source_revision,canonical_version,online_version,protocol_sha256,input_json,available_at,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$9,$9)`, id, job.DocumentID, job.ID, incomingRevision, canonicalVersion, version, onlinebulletins.UpdateProtocolSHA256(), raw, now); err != nil {
 		return false, err
 	}
+	if job.RecheckOf != "" {
+		var raw []byte
+		var originalVersion int64
+		if err := tx.QueryRowContext(ctx, `SELECT u.input_json->'incoming',u.online_version FROM hhc_web.online_bulletin_update_job u JOIN hhc_web.online_bulletin_extraction_job e ON e.recheck_of=u.id WHERE e.id=$1 AND u.id=$2 AND u.document_id=e.document_id`, job.ID, job.RecheckOf).Scan(&raw, &originalVersion); err != nil {
+			return false, err
+		}
+		var original onlinebulletins.Document
+		if err := json.Unmarshal(raw, &original); err != nil {
+			return false, err
+		}
+		// The incoming revision itself advances the document once. An intervening edit
+		// or a semantically identical retry needs review, never another paid decision.
+		if version != originalVersion+1 || onlinebulletins.SameUpdateContent(&original, candidate.Document) {
+			_, err = tx.ExecContext(ctx, `UPDATE hhc_web.online_bulletin_update_job SET status='failed',last_error_code='source_review_required' WHERE id=$1`, id)
+			return true, err
+		}
+	}
 	return true, enqueueOnlineBulletinWake(ctx, tx, id, now)
 }
 
@@ -79,6 +96,9 @@ const validUpdateSource = ` AND e.auto_publish AND NOT e.superseded AND e.status
  AND e.source_asset_id=v.pdf_asset_id AND e.source_asset_checksum=v.pdf_sha256
  AND i.version>=u.canonical_version AND d.version=u.online_version
  AND u.input_json->'canonical'->'metadata'=jsonb_build_object('title',v.title,'subtitle',v.subtitle,'issueNumber',i.issue_number,'date',i.issue_date::text)`
+
+// A pending marker or a response without a confirmed provider receipt does not permit another paid pass.
+const unknownUpdateAttempt = `(COALESCE(attempt_history_json->-1->>'errorCode','') IN ('update_attempt_pending','update_attempt_unknown') OR (COALESCE(attempt_history_json->-1->>'errorCode','')='update_plan_failed' AND COALESCE((attempt_history_json->-1)#>>'{usage,Model}','')=''))`
 
 func (r *Repository) ClaimOnlineBulletinUpdate(ctx context.Context, now time.Time, lease time.Duration, maxAttempts int) (*onlinebulletins.UpdateJob, error) {
 	if now.IsZero() || lease <= 0 || lease > onlinebulletins.UpdateJobTimeout || maxAttempts < 1 || maxAttempts > 10 {
@@ -98,13 +118,16 @@ func (r *Repository) ClaimOnlineBulletinUpdate(ctx context.Context, now time.Tim
 	if _, err = tx.ExecContext(ctx, `UPDATE hhc_web.online_bulletin_update_job SET status='superseded',lease_token=NULL,lease_until=NULL,updated_at=$1 WHERE status IN ('queued','planning') AND id NOT IN (SELECT u.id`+currentUpdateSource+` WHERE true`+validUpdateSource+` AND u.protocol_sha256=$2)`, now, onlinebulletins.UpdateProtocolSHA256()); err != nil {
 		return nil, err
 	}
+	if _, err = tx.ExecContext(ctx, `UPDATE hhc_web.online_bulletin_update_job u SET status='superseded',last_error_code='extractor_update_required',lease_token=NULL,lease_until=NULL,updated_at=$1 FROM hhc_web.online_bulletin_extraction_job e WHERE e.id=u.extraction_job_id AND e.extractor_version<>$2 AND (u.status='queued' OR u.status='planning' AND u.lease_until<=$1)`, now, onlinebulletins.RecognitionExtractorVersion()); err != nil {
+		return nil, err
+	}
 	if _, err = tx.ExecContext(ctx, `UPDATE hhc_web.online_bulletin_update_job SET status='failed',last_error_code='attempt_limit',lease_token=NULL,lease_until=NULL,updated_at=$1 WHERE (attempts >= LEAST($2,3) OR jsonb_array_length(attempt_history_json)>=6) AND (status='queued' OR (status='planning' AND lease_until<=$1))`, now, maxAttempts); err != nil {
 		return nil, err
 	}
 	var job onlinebulletins.UpdateJob
 	var raw, attempts []byte
 	err = tx.QueryRowContext(ctx, `WITH next AS (SELECT id FROM hhc_web.online_bulletin_update_job WHERE attempts<LEAST($4,3) AND jsonb_array_length(attempt_history_json)<6 AND available_at<=$1 AND (status='queued' OR (status='planning' AND lease_until<=$1)) ORDER BY available_at,created_at,id FOR UPDATE SKIP LOCKED LIMIT 1)
- UPDATE hhc_web.online_bulletin_update_job u SET status='planning',attempts=u.attempts+1,lease_token=$2,lease_until=$3,updated_at=$1 FROM next WHERE u.id=next.id RETURNING u.id::text,u.document_id::text,u.extraction_job_id::text,u.lease_token::text,u.lease_until,u.attempts,u.canonical_version,u.online_version,u.source_revision,u.input_json,u.checkpoint_json`, now, platform.NewID(), now.Add(lease), maxAttempts).Scan(&job.ID, &job.DocumentID, &job.ExtractionJobID, &job.LeaseToken, &job.LeaseUntil, &job.Attempts, &job.CanonicalVersion, &job.OnlineVersion, &job.SourceRevision, &raw, &attempts)
+ UPDATE hhc_web.online_bulletin_update_job u SET status='planning',attempts=u.attempts+1,lease_token=$2,lease_until=$3,updated_at=$1 FROM next WHERE u.id=next.id RETURNING u.id::text,u.document_id::text,u.extraction_job_id::text,u.lease_token::text,u.lease_until,u.attempts,u.canonical_version,u.online_version,u.source_revision,u.input_json,CASE WHEN `+unknownUpdateAttempt+` THEN u.checkpoint_json || jsonb_build_array(u.attempt_history_json->-1) ELSE u.checkpoint_json END`, now, platform.NewID(), now.Add(lease), maxAttempts).Scan(&job.ID, &job.DocumentID, &job.ExtractionJobID, &job.LeaseToken, &job.LeaseUntil, &job.Attempts, &job.CanonicalVersion, &job.OnlineVersion, &job.SourceRevision, &raw, &attempts)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, tx.Commit()
 	}
@@ -118,6 +141,21 @@ func (r *Repository) ClaimOnlineBulletinUpdate(ctx context.Context, now time.Tim
 }
 
 func (r *Repository) SaveOnlineBulletinUpdateAttempt(ctx context.Context, job onlinebulletins.UpdateJob, attempt onlinebulletins.UpdateAttempt, now time.Time) error {
+	return r.saveOnlineBulletinUpdateAttempt(ctx, job, -1, attempt, now)
+}
+
+func (r *Repository) SaveReservedOnlineBulletinUpdateAttempt(ctx context.Context, job onlinebulletins.UpdateJob, pass int, attempt onlinebulletins.UpdateAttempt, now time.Time) error {
+	if pass < 0 || pass >= 2 {
+		return onlinebulletins.ErrUpdatePlan
+	}
+	hash, err := onlinebulletins.UpdateInputSHA256(job.Input)
+	if err != nil || attempt.InputSHA256 != hash {
+		return onlinebulletins.ErrUpdatePlan
+	}
+	return r.saveOnlineBulletinUpdateAttempt(ctx, job, pass, attempt, now)
+}
+
+func (r *Repository) saveOnlineBulletinUpdateAttempt(ctx context.Context, job onlinebulletins.UpdateJob, pass int, attempt onlinebulletins.UpdateAttempt, now time.Time) error {
 	if now.IsZero() || attempt.ProtocolSHA256 != onlinebulletins.UpdateProtocolSHA256() {
 		return onlinebulletins.ErrUpdatePlan
 	}
@@ -127,9 +165,25 @@ func (r *Repository) SaveOnlineBulletinUpdateAttempt(ctx context.Context, job on
 	}
 	input, err := json.Marshal(job.Input)
 	if err != nil {
-		return onlinebulletins.ErrUpdatePlan
+		return err
 	}
-	result, err := r.db.ExecContext(ctx, `UPDATE hhc_web.online_bulletin_update_job SET attempt_history_json=attempt_history_json || jsonb_build_array($3::jsonb),checkpoint_json=CASE WHEN $6 THEN checkpoint_json || jsonb_build_array($3::jsonb) ELSE checkpoint_json END,updated_at=$4 WHERE id=$1 AND lease_token=$2 AND status='planning' AND lease_until>$4 AND input_json=$5::jsonb AND jsonb_array_length(checkpoint_json)<2 AND jsonb_array_length(attempt_history_json)<6 AND id IN (SELECT u.id`+currentUpdateSource+` WHERE true`+validUpdateSource+`)`, job.ID, job.LeaseToken, raw, now, input, attempt.ErrorCode == "")
+	set := `attempt_history_json=attempt_history_json || jsonb_build_array($3::jsonb)`
+	guard := ` AND jsonb_array_length(attempt_history_json)<6 AND NOT ` + unknownUpdateAttempt
+	args := []any{job.ID, job.LeaseToken, raw, now, input, attempt.ErrorCode == ""}
+	if pass >= 0 {
+		args = append(args, pass)
+		if attempt.ErrorCode == onlinebulletins.UpdateAttemptPending {
+			if attempt.Usage != (onlinebulletins.RecognitionUsage{}) {
+				return onlinebulletins.ErrUpdatePlan
+			}
+		} else {
+			// Only the reserved pass can complete; retain the marker on crashes or failed storage.
+			set = `attempt_history_json=jsonb_set(attempt_history_json,'{-1}',$3::jsonb,false)`
+			guard = ` AND attempt_history_json->-1->>'errorCode'='update_attempt_pending' AND attempt_history_json->-1->>'inputSha256'=$3::jsonb->>'inputSha256' AND attempt_history_json->-1->>'protocolSha256'=$3::jsonb->>'protocolSha256'`
+		}
+		guard += ` AND jsonb_array_length(checkpoint_json)=$7`
+	}
+	result, err := r.db.ExecContext(ctx, `UPDATE hhc_web.online_bulletin_update_job SET `+set+`,checkpoint_json=CASE WHEN $6 THEN checkpoint_json || jsonb_build_array($3::jsonb) ELSE checkpoint_json END,updated_at=$4 WHERE id=$1 AND lease_token=$2 AND status='planning' AND lease_until>$4 AND input_json=$5::jsonb AND jsonb_array_length(checkpoint_json)<2`+guard+` AND id IN (SELECT u.id`+currentUpdateSource+` WHERE true`+validUpdateSource+`)`, args...)
 	return updateLeaseResult(result, err)
 }
 
@@ -162,13 +216,22 @@ func (r *Repository) FailOnlineBulletinUpdate(ctx context.Context, job onlinebul
 	if err = tx.QueryRowContext(ctx, `SELECT id::text FROM hhc_web.bulletin_issue WHERE id=$1 FOR UPDATE`, job.Input.Canonical.IssueID).Scan(&ignored); err != nil {
 		return err
 	}
-	result, err := tx.ExecContext(ctx, `UPDATE hhc_web.online_bulletin_update_job SET status=CASE WHEN $3='provider_unavailable' AND attempts<LEAST($5,3) AND jsonb_array_length(attempt_history_json)<6 THEN 'queued' ELSE 'failed' END,available_at=$4+interval '1 minute',last_error_code=$3,lease_token=NULL,lease_until=NULL,updated_at=$4 WHERE id=$1 AND lease_token=$2 AND status='planning' AND lease_until>$4`, job.ID, job.LeaseToken, code, now, maxAttempts)
+	result, err := tx.ExecContext(ctx, `UPDATE hhc_web.online_bulletin_update_job SET status=CASE WHEN $3='provider_unavailable' AND attempts<LEAST($5,3) AND jsonb_array_length(attempt_history_json)<6 AND NOT `+unknownUpdateAttempt+` THEN 'queued' ELSE 'failed' END,available_at=$4+interval '1 minute',last_error_code=$3,lease_token=NULL,lease_until=NULL,updated_at=$4 WHERE id=$1 AND lease_token=$2 AND status='planning' AND lease_until>$4`, job.ID, job.LeaseToken, code, now, maxAttempts)
 	if err = updateLeaseResult(result, err); err != nil {
 		return err
 	}
 	var status string
 	if err = tx.QueryRowContext(ctx, `SELECT status FROM hhc_web.online_bulletin_update_job WHERE id=$1`, job.ID).Scan(&status); err != nil {
 		return err
+	}
+	if status == "failed" && code == "source_not_ready" && r.llmBulletinExtraction {
+		queued, err := queueIncompleteRecheck(ctx, tx, job, now)
+		if err != nil {
+			return err
+		}
+		if queued {
+			return tx.Commit()
+		}
 	}
 	if status == "failed" {
 		if err = r.recordBulletinJobFailure(ctx, tx, job.ExtractionJobID, now); err != nil {
@@ -297,4 +360,45 @@ func (r *Repository) CompleteOnlineBulletinUpdate(ctx context.Context, job onlin
 		return err
 	}
 	return tx.Commit()
+}
+
+// The failed update and its replacement commit atomically under the issue lock.
+// Never transfer a lease, checkpoint, notification, or an unconfirmed paid call.
+func queueIncompleteRecheck(ctx context.Context, tx *sql.Tx, job onlinebulletins.UpdateJob, now time.Time) (bool, error) {
+	if open, err := bulletinCutoverOpen(ctx, tx); err != nil || !open {
+		return false, err
+	}
+	var source string
+	err := tx.QueryRowContext(ctx, `SELECT e.id::text`+currentUpdateSource+`
+ WHERE u.id=$1 AND u.status='failed' AND u.last_error_code='source_not_ready'
+ AND u.protocol_sha256=$2 AND e.extractor_version=$3 AND e.recheck_of IS NULL AND e.id=$4 AND i.id=$5
+ AND e.series='general' AND e.content_locale='zh-Hant' AND i.issue_number>=1739
+ AND e.history_issue_version IS NULL AND e.result_revision=u.source_revision
+ AND e.authorizer_id IS NOT NULL AND NOT d.metadata_sync_pending
+ AND u.checkpoint_json#>>'{0,plan,readiness}'='incomplete'
+ AND u.checkpoint_json#>>'{1,plan,readiness}'='incomplete'
+ AND NOT `+unknownUpdateAttempt+` AND NOT `+sourceRequiresHumanReview+validUpdateSource+`
+ FOR UPDATE OF e,d,v`, job.ID, onlinebulletins.UpdateProtocolSHA256(), onlinebulletins.RecognitionExtractorVersion(), job.ExtractionJobID, job.Input.Canonical.IssueID).Scan(&source)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE hhc_web.online_bulletin_extraction_job SET superseded=true,updated_at=$2 WHERE id=$1`, source, now); err != nil {
+		return false, err
+	}
+	id := platform.NewID()
+	_, err = tx.ExecContext(ctx, `INSERT INTO hhc_web.online_bulletin_extraction_job
+ (id,document_id,issue_id,series,content_locale,source_asset_id,source_asset_checksum,template_version,extractor_version,
+ available_at,created_at,updated_at,template_snapshot_json,learning_rules_json,authorizer_id,authorizer_request_id,
+ auto_publish,requested_metadata,publication_intent_id,publication_intent_epoch,recheck_of)
+ SELECT $1,document_id,issue_id,series,content_locale,source_asset_id,source_asset_checksum,template_version,extractor_version,
+ $2,$2,$2,template_snapshot_json,learning_rules_json,authorizer_id,authorizer_request_id,
+ auto_publish,snapshot_json->'canonicalMetadata',publication_intent_id,publication_intent_epoch,$3
+ FROM hhc_web.online_bulletin_extraction_job WHERE id=$4`, id, now, job.ID, source)
+	if err != nil {
+		return false, err
+	}
+	return true, enqueueOnlineBulletinWake(ctx, tx, id, now)
 }

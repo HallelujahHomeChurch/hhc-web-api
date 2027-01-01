@@ -237,7 +237,14 @@ func TestPublicationProductResumesAssessmentWithCompletedPass(t *testing.T) {
 		t.Fatal("claim assessment", err)
 	}
 	evidence := verifiedUpdateForTest(t, first.Input)
-	if err = repo.SaveOnlineBulletinUpdateAttempt(base, *first, evidence.Attempts[0], now); err != nil {
+	marker := onlinebulletins.UpdateAttempt{InputSHA256: evidence.InputSHA256, ProtocolSHA256: evidence.ProtocolSHA256, ErrorCode: onlinebulletins.UpdateAttemptPending}
+	if err = repo.SaveReservedOnlineBulletinUpdateAttempt(base, *first, 0, marker, now); err != nil {
+		t.Fatal(err)
+	}
+	if err = repo.SaveReservedOnlineBulletinUpdateAttempt(base, *first, 0, evidence.Attempts[0], now); err != nil {
+		t.Fatal(err)
+	}
+	if err = repo.SaveReservedOnlineBulletinUpdateAttempt(base, *first, 1, marker, now); err != nil {
 		t.Fatal(err)
 	}
 	if err = repo.FailOnlineBulletinUpdate(base, *first, "provider_unavailable", now, 1); err != nil {
@@ -259,7 +266,10 @@ func TestPublicationProductResumesAssessmentWithCompletedPass(t *testing.T) {
 	if err = repo.SaveOnlineBulletinUpdateAttempt(base, *first, evidence.Attempts[1], now.Add(time.Second)); err == nil {
 		t.Fatal("old lease advanced renewed assessment")
 	}
-	if err = repo.SaveOnlineBulletinUpdateAttempt(base, *job, evidence.Attempts[1], now.Add(time.Second)); err != nil {
+	if err = repo.SaveReservedOnlineBulletinUpdateAttempt(base, *job, 1, marker, now.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if err = repo.SaveReservedOnlineBulletinUpdateAttempt(base, *job, 1, evidence.Attempts[1], now.Add(time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	if err = repo.CompleteOnlineBulletinUpdate(base, *job, evidence, now.Add(time.Second)); err != nil {
@@ -401,6 +411,87 @@ func TestProductCommandPublishesExistingExplicitDraftWithoutReupload(t *testing.
 			var sourceCount int
 			if err = db.QueryRow(`SELECT count(*) FROM hhc_web.outbox_event WHERE aggregate_id=$1 AND event_type='bulletin.online.ensure_extraction' AND payload_json->>'assetId'=$2`, issue, source.SourceAssetID).Scan(&sourceCount); err != nil || sourceCount != 1 {
 				t.Fatal("publish duplicated source work", sourceCount, err)
+			}
+		})
+	}
+}
+
+func TestObsoleteAutomaticExtractionRequiresFreshAuthorization(t *testing.T) {
+	for _, leased := range []bool{false, true} {
+		t.Run(map[bool]string{false: "queued", true: "expired lease"}[leased], func(t *testing.T) {
+			db := accessDB(t)
+			now := time.Now().UTC()
+			id := seedOnlineExtraction(t, db, now)
+			actor := postgresBulletinAuditActor
+			ctx := auditclient.WithProvenance(context.Background(), actor, "fresh-version-request")
+			repo := New(db).WithAudit(NewAuditOutbox(db)).WithLLMBulletinExtraction(true).WithAutomaticBulletinExtraction(true).WithExplicitOnlinePublication(true)
+			var issue string
+			if err := db.QueryRow(`SELECT issue_id::text FROM hhc_web.online_bulletin_extraction_job WHERE id=$1`, id).Scan(&issue); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.Exec(`UPDATE hhc_web.bulletin_version SET auto_publish=true,auto_publish_request='old-automatic-request',verified_pdf_asset_id=pdf_asset_id WHERE issue_id=$1`, issue); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.Exec(`UPDATE hhc_web.online_bulletin_extraction_job e SET extractor_version='azure-bulletin-v1-e660843c5b343f9f',auto_publish=true,authorizer_id=$2,authorizer_request_id='old-automatic-request',requested_metadata=jsonb_build_object('title',v.title,'subtitle',v.subtitle,'issueNumber',i.issue_number,'date',i.issue_date::text) FROM hhc_web.bulletin_issue i JOIN hhc_web.bulletin_version v ON v.issue_id=i.id AND v.series='general' AND v.locale='zh-Hant' WHERE e.id=$1 AND i.id=e.issue_id`, id, actor); err != nil {
+				t.Fatal(err)
+			}
+			if leased {
+				if _, err := db.Exec(`UPDATE hhc_web.online_bulletin_extraction_job SET status='parsing',attempts=1,lease_token=gen_random_uuid(),lease_until=$2 WHERE id=$1`, id, now.Add(time.Minute)); err != nil {
+					t.Fatal(err)
+				}
+				if job, err := repo.ClaimOnlineBulletinExtraction(ctx, now, onlinebulletins.RecognitionJobTimeout, 3); err != nil || job != nil {
+					t.Fatal("old live lease stolen", err)
+				}
+				state, err := repo.BulletinPublicationOutcome(ctx, issue)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err = repo.UpdateBulletinPublication(ctx, issue, 1, bulletins.PublicationUpdateInput{Action: "resume", CommandToken: state.CommandToken}, "live-lease", actor, now); !errors.Is(err, bulletins.ErrConflict) {
+					t.Fatalf("live lease resume: %v", err)
+				}
+				now = now.Add(61 * time.Second)
+			}
+			job, err := repo.ClaimOnlineBulletinExtraction(ctx, now, onlinebulletins.RecognitionJobTimeout, 3)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if job != nil {
+				if job.ID != id {
+					t.Fatal("unexpected lease")
+				}
+				if err = repo.CompleteOnlineBulletinExtraction(ctx, *job, extractionCandidate(*job), nil, now); !errors.Is(err, onlinebulletins.ErrExtractionJob) {
+					t.Fatal("retired extractor result accepted", err)
+				}
+				if err = repo.FailOnlineBulletinExtraction(ctx, *job, "extractor_update_required", now, 3); err != nil {
+					t.Fatal(err)
+				}
+			}
+			state, err := repo.BulletinPublicationOutcome(ctx, issue)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if state.Status != "needs_attention" || state.NextAction != "resume" {
+				t.Errorf("obsolete job hidden: %+v", state)
+			}
+			var jobs int
+			if err = db.QueryRow(`SELECT count(*) FROM hhc_web.online_bulletin_extraction_job WHERE issue_id=$1`, issue).Scan(&jobs); err != nil || jobs != 1 {
+				t.Fatal("automatic new job", jobs, err)
+			}
+			current, err := repo.GetIssue(ctx, issue)
+			if err != nil {
+				t.Fatal(err)
+			}
+			result, err := repo.UpdateBulletinPublication(ctx, issue, current.Version, bulletins.PublicationUpdateInput{Action: "resume", CommandToken: state.CommandToken}, "fresh-version", actor, now)
+			if err != nil {
+				t.Errorf("explicit fresh authorization: %v", err)
+				return
+			}
+			if result.Outcome.Status != "preparing" {
+				t.Fatal("new job not preparing", result.Outcome)
+			}
+			var fresh, old bool
+			if err = db.QueryRow(`SELECT EXISTS(SELECT FROM hhc_web.online_bulletin_extraction_job WHERE issue_id=$1 AND id<>$2 AND NOT superseded AND extractor_version=$3 AND authorizer_request_id='fresh-version-request' AND status='queued'),EXISTS(SELECT FROM hhc_web.online_bulletin_extraction_job WHERE id=$2 AND superseded AND status='failed' AND authorizer_request_id='old-automatic-request' AND last_error_code='extractor_update_required')`, issue, id, onlinebulletins.RecognitionExtractorVersion()).Scan(&fresh, &old); err != nil || !fresh || !old {
+				t.Fatal("old evidence or new authority lost", fresh, old, err)
 			}
 		})
 	}

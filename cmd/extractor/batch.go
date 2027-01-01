@@ -168,7 +168,8 @@ func runBatch(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		runner := onlinebulletins.RecognitionRunner{Client: client, Store: repository, Assets: assets, FontCoverage: coverage, RendererVersion: recognitionRenderer}
+		runner := onlinebulletins.RecognitionRunner{Client: client, Store: repository, Assets: assets, RendererVersion: recognitionRenderer}
+		worker.FontCoverage = coverage
 		worker.AutoPublish = repository.AutoPublishNextRecognition
 		worker.AssessDerived = func(ctx context.Context, job onlinebulletins.ConversionJob, document onlinebulletins.Document, metadata onlinebulletins.CanonicalMetadata) error {
 			input, err := onlinebulletins.SimplifiedAssessmentInput(job.Source, job.SourceMetadata, document, metadata)
@@ -229,14 +230,14 @@ func runBatch(ctx context.Context) error {
 			return result, err
 		}
 		worker.Update = func(ctx context.Context, job onlinebulletins.UpdateJob) (onlinebulletins.UpdateEvidence, error) {
-			return client.ResumeVerifiedUpdate(airesponses.WithReviewJob(ctx, "update/"+job.ID), job.Input, job.SavedAttempts, func(attempt onlinebulletins.UpdateAttempt) error {
+			return client.ResumeReservedUpdate(airesponses.WithReviewJob(ctx, "update/"+job.ID), job.Input, job.SavedAttempts, func(pass int, attempt onlinebulletins.UpdateAttempt) error {
 				deadline := time.Now().Add(5 * time.Second)
 				if job.LeaseUntil.Before(deadline) {
 					deadline = job.LeaseUntil
 				}
 				persistence, cancel := context.WithDeadline(context.WithoutCancel(ctx), deadline)
 				defer cancel()
-				return repository.SaveOnlineBulletinUpdateAttempt(persistence, job, attempt, time.Now().UTC())
+				return repository.SaveReservedOnlineBulletinUpdateAttempt(persistence, job, pass, attempt, time.Now().UTC())
 			})
 		}
 		worker.Recognize = func(ctx context.Context, job onlinebulletins.ExtractionJob) (onlinebulletins.DocumentCandidate, []onlinebulletins.ReviewIssue, error) {

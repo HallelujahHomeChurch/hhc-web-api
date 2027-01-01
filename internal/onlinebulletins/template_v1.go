@@ -169,6 +169,12 @@ func sourceLines(page GeometryPage, columns bool) ([]geometryLine, error) {
 	return baselineSourceLines(page, texts, columns), nil
 }
 
+func sourceBoxesShareBaseline(left, right Box) bool {
+	leftCenter := left.Y + left.Height/2
+	rightCenter := right.Y + right.Height/2
+	return math.Abs(leftCenter-rightCenter) <= math.Min(left.Height, right.Height)/2
+}
+
 // Ordering is shared with full-source recognition, which also retains small text.
 func baselineSourceLines(page GeometryPage, texts []GeometryText, columns bool) []geometryLine {
 	orderGeometryText(texts, columns)
@@ -179,9 +185,7 @@ func baselineSourceLines(page GeometryPage, texts []GeometryText, columns bool) 
 		if len(lines) > 0 {
 			previous := baseline
 			sameColumn := !columns || (previous.Box.X >= .5) == (text.Box.X >= .5)
-			center := text.Box.Y + text.Box.Height/2
-			previousCenter := previous.Box.Y + previous.Box.Height/2
-			sameLine = sameColumn && math.Abs(center-previousCenter) <= math.Min(text.Box.Height, previous.Box.Height)/2
+			sameLine = sameColumn && sourceBoxesShareBaseline(previous.Box, text.Box)
 		}
 		if sameLine {
 			lines[len(lines)-1].parts = append(lines[len(lines)-1].parts, text)

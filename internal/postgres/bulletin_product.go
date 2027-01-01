@@ -28,7 +28,8 @@ type bulletinProductState struct {
 	onlineVersion                                                   int64
 	traditionalRevision                                             sql.NullInt64
 	metadataMismatch, extractionBlocked, layoutBlocked              bool
-	retryLocatedLayout, sourceReview, independentPDF                bool
+	sourceReview, extractionObsolete                                bool
+	retryLocatedLayout, independentPDF                              bool
 	stage                                                           string
 }
 
@@ -57,13 +58,13 @@ func (r *Repository) loadBulletinProductStates(ctx context.Context, query bullet
  COALESCE(hr.source_asset_checksum=v.pdf_sha256 AND v.pdf_sha256<>'' AND hp.canonical_metadata=m.value,false),
  COALESCE(sr.source_asset_checksum=hr.source_asset_checksum AND sp.canonical_metadata->'issueNumber'=hp.canonical_metadata->'issueNumber' AND sp.canonical_metadata->'date'=hp.canonical_metadata->'date' AND COALESCE(derived.status='delivered' OR EXISTS(SELECT 1 FROM hhc_web.online_bulletin_simplified_authorization sa JOIN hhc_web.online_bulletin_recovery_receipt rr ON rr.id=sa.receipt_id WHERE sa.operation_id=derived.id AND rr.result_json#>>'{publication,revision}'=sp.revision::text),true),false),
  COALESCE(upload.status,''),COALESCE(upload.last_error,''),
- COALESCE(e.id::text,''),COALESCE(e.status,''),COALESCE(e.last_error_code,''),
+ COALESCE(e.id::text,''),COALESCE(e.status,''),COALESCE(CASE WHEN e.extractor_version<>$2 AND e.status='failed' AND e.last_error_code NOT IN('unsupported_source','source_limit') THEN 'extractor_update_required' ELSE e.last_error_code END,''),
  COALESCE(u.id::text,''),COALESCE(u.status,''),COALESCE(u.last_error_code,''),
  COALESCE(CASE WHEN u.last_error_code='source_not_ready' AND
   u.checkpoint_json#>>'{0,plan,readiness}'=u.checkpoint_json#>>'{1,plan,readiness}'
   THEN u.checkpoint_json#>>'{0,plan,readiness}' END,''),
  COALESCE(l.id::text,''),COALESCE(l.status,''),COALESCE(l.last_error_code,''),
- COALESCE(w.status,''),COALESCE(derived.id::text,''),COALESCE(derived.status,''),COALESCE(derived.last_error,''),
+ COALESCE(w.status,''),b.intent_id IS NOT NULL,COALESCE(derived.id::text,''),COALESCE(derived.status,''),COALESCE(derived.last_error,''),
  COALESCE(e.snapshot_json->'issues' @> '[{"code":"canonical_source_mismatch"}]',false),
  COALESCE(e.status='review_ready' AND e.result_revision IS NULL,false),
  COALESCE(l.review_issues<>'[]'::jsonb OR l.status='ready' AND lr.review_issues<>'[]'::jsonb,false),
@@ -71,12 +72,7 @@ func (r *Repository) loadBulletinProductStates(ctx context.Context, query bullet
  AND l.canonical_metadata=m.value AND NOT EXISTS(SELECT 1 FROM jsonb_array_elements(l.review_issues) finding WHERE finding->>'code' IS DISTINCT FROM 'layout_validation_failed'),false),
  mc.metadata_json,COALESCE(ml.id::text,''),COALESCE(ml.status,''),COALESCE(ml.review_issues<>'[]'::jsonb,false),
  COALESCE(dc.last_error_code IN('derived_content_not_ready','conversion_source_changed') OR dl.review_issues<>'[]'::jsonb,false),
- EXISTS(SELECT FROM hhc_web.online_bulletin_extraction_job e
- WHERE e.document_id=d.id AND e.source_asset_id=v.pdf_asset_id AND e.source_asset_checksum=v.pdf_sha256
- AND NOT e.superseded AND e.auto_publish AND e.authorizer_request_id=v.auto_publish_request
- AND COALESCE(e.snapshot_json->'canonicalMetadata',e.requested_metadata)=m.value
- AND e.result_revision IS NOT NULL AND `+sourceRequiresHumanReview+`),
- b.intent_id IS NOT NULL
+ COALESCE(e.result_revision IS NOT NULL AND `+sourceRequiresHumanReview+`,false), COALESCE(e.extractor_version<>$2,false)
  FROM hhc_web.bulletin_issue i JOIN hhc_web.bulletin_version v ON v.issue_id=i.id AND v.series='general' AND v.locale='zh-Hant'
  CROSS JOIN LATERAL(SELECT jsonb_build_object('title',v.title,'subtitle',v.subtitle,'issueNumber',i.issue_number,'date',i.issue_date::text)) m(value)
  LEFT JOIN hhc_web.bulletin_published_version pdf ON pdf.issue_id=i.id AND pdf.series=v.series AND pdf.locale=v.locale
@@ -90,7 +86,7 @@ func (r *Repository) loadBulletinProductStates(ctx context.Context, query bullet
  LEFT JOIN hhc_web.online_bulletin_conversion_job dc ON dc.publication_event_id=derived.id AND dc.id::text=derived.payload_json->>'jobId'
  LEFT JOIN LATERAL(SELECT review_issues FROM hhc_web.online_bulletin_layout_job WHERE document_id=dc.document_id AND source_revision=dc.result_revision ORDER BY created_at DESC,id DESC LIMIT 1) dl ON true
  LEFT JOIN LATERAL(SELECT status,last_error FROM hhc_web.outbox_event WHERE aggregate_id=i.id AND event_type='bulletin.online.ensure_extraction' AND payload_json->>'assetId'=v.pdf_asset_id AND payload_json->>'requestId'=v.auto_publish_request ORDER BY created_at DESC,id DESC LIMIT 1) upload ON v.auto_publish
- LEFT JOIN LATERAL(SELECT * FROM hhc_web.online_bulletin_extraction_job WHERE document_id=d.id AND source_asset_id=v.pdf_asset_id AND source_asset_checksum=v.pdf_sha256 AND extractor_version=$2 AND NOT superseded AND auto_publish AND authorizer_request_id=v.auto_publish_request AND COALESCE(snapshot_json->'canonicalMetadata',requested_metadata)=m.value ORDER BY created_at DESC,id DESC LIMIT 1) e ON v.auto_publish
+ LEFT JOIN LATERAL(SELECT * FROM hhc_web.online_bulletin_extraction_job WHERE document_id=d.id AND source_asset_id=v.pdf_asset_id AND source_asset_checksum=v.pdf_sha256 AND (extractor_version=$2 OR extractor_version LIKE 'azure-bulletin-v1-%' AND status IN ('failed','review_ready')) AND NOT superseded AND auto_publish AND authorizer_request_id=v.auto_publish_request AND COALESCE(snapshot_json->'canonicalMetadata',requested_metadata)=m.value ORDER BY (extractor_version=$2) DESC,created_at DESC,id DESC LIMIT 1) e ON v.auto_publish
  LEFT JOIN hhc_web.online_bulletin_update_job u ON u.extraction_job_id=e.id AND u.protocol_sha256=$3
  LEFT JOIN LATERAL(SELECT id,status,result_revision,last_error_code,review_issues,repair_json IS NOT NULL AS has_repair,canonical_metadata FROM hhc_web.online_bulletin_layout_job WHERE document_id=d.id AND source_revision=u.result_revision ORDER BY created_at DESC,id DESC LIMIT 1) l ON true
  LEFT JOIN hhc_web.online_bulletin_revision lr ON lr.document_id=d.id AND lr.revision=l.result_revision
@@ -113,7 +109,7 @@ func (r *Repository) loadBulletinProductStates(ctx context.Context, query bullet
 			&a.PDF, &a.Traditional, &a.Simplified, &c.PDF, &c.Traditional, &c.Simplified,
 			&p.uploadStatus, &p.uploadError, &p.extraction, &p.extractionStatus, &p.extractionError,
 			&p.update, &p.updateStatus, &p.updateError, &p.sourceAssessment, &p.layout, &p.layoutStatus, &p.layoutError,
-			&p.pdfStatus, &p.derived, &p.derivedStatus, &p.derivedError, &p.metadataMismatch, &p.extractionBlocked, &p.layoutBlocked, &p.retryLocatedLayout, &pending, &p.correction, &p.correctionStatus, &p.correctionBlocked, &p.derivedBlocked, &p.sourceReview, &p.independentPDF); err != nil {
+			&p.pdfStatus, &p.independentPDF, &p.derived, &p.derivedStatus, &p.derivedError, &p.metadataMismatch, &p.extractionBlocked, &p.layoutBlocked, &p.retryLocatedLayout, &pending, &p.correction, &p.correctionStatus, &p.correctionBlocked, &p.derivedBlocked, &p.sourceReview, &p.extractionObsolete); err != nil {
 			return nil, err
 		}
 		if len(pending) > 0 && json.Unmarshal(pending, &p.outcome.PendingMetadata) != nil {
@@ -195,7 +191,7 @@ func (p *bulletinProductState) classify(productEnabled bool) {
 		attention("metadata_mismatch", "update_metadata", "")
 	case p.automatic && p.independentPDF && p.pdfStatus == "failed":
 		attention("processing_failed", "resume", "pdf")
-	case p.automatic && !outcome.Current.Traditional && p.sourceReview:
+	case p.automatic && !outcome.Current.Traditional && (p.sourceReview || p.extractionObsolete && p.extractionStatus == "review_ready"):
 		attention("review_required", "review", "")
 	case p.automatic && p.extractionBlocked:
 		attention("unsupported_source", "replace_source", "")
@@ -215,7 +211,8 @@ func (p *bulletinProductState) classify(productEnabled bool) {
 			attention("unsupported_source", "replace_source", "")
 			return
 		case "incomplete":
-			attention("source_invalid", "replace_source", "")
+			// An incomplete candidate does not establish that the PDF is damaged.
+			attention("review_required", "review", "")
 			return
 		}
 		if p.updateError == "provider_unavailable" || p.updateError == "attempt_limit" {
@@ -407,13 +404,13 @@ func (r *Repository) resumeBulletinPublication(ctx context.Context, tx *sql.Tx, 
 	if !state.automatic || state.stage == "" {
 		return bulletins.ErrConflict
 	}
-	// The failed independent PDF workflow is replaceable under the same
-	// authorization. Online review and recognition evidence retain their epoch.
+	// An explicit PDF retry can reuse the still-current source authority without
+	// reopening the online branch, its review, or any extraction lease.
 	if state.stage == "pdf" && state.independentPDF {
 		if err := productAffected(tx.ExecContext(ctx, `UPDATE hhc_web.bulletin_independent_release b SET pdf_workflow_id=NULL
- FROM hhc_web.bulletin_version v,hhc_web.publication_workflow w
- WHERE v.issue_id=$1 AND v.series='general' AND v.locale='zh-Hant'
- AND b.intent_id=v.online_intent_id AND w.id=b.pdf_workflow_id AND w.status='failed' AND w.asset_id=v.pdf_asset_id`, issue)); err != nil {
+			FROM hhc_web.bulletin_version v,hhc_web.publication_workflow w
+			WHERE v.issue_id=$1 AND v.series='general' AND v.locale='zh-Hant'
+			AND b.intent_id=v.online_intent_id AND w.id=b.pdf_workflow_id AND w.status='failed' AND w.asset_id=v.pdf_asset_id`, issue)); err != nil {
 			return err
 		}
 		scheduled, err := r.scheduleIndependentPDF(ctx, tx, issue, now, actor)
@@ -456,7 +453,7 @@ func (r *Repository) resumeBulletinPublication(ctx context.Context, tx *sql.Tx, 
 	if state.stage == "upload" {
 		return r.queueExistingBulletinSource(ctx, tx, issue, current, state.asset, actor, now)
 	}
-	if state.stage == "extraction" && (state.extractionError == "recognition_failed" || state.extractionError == "cutover_interrupted") {
+	if state.stage == "extraction" {
 		// Keep the failed request immutable. Reuse the editor retry path with
 		// the publisher's renewed intent, without creating a second epoch.
 		var checksum string
@@ -466,6 +463,7 @@ func (r *Repository) resumeBulletinPublication(ctx context.Context, tx *sql.Tx, 
 			WHERE e.id=$1 AND e.issue_id=$2 AND e.source_asset_id=$3 AND e.status='failed'
 			  AND e.auto_publish AND NOT e.superseded AND e.snapshot_json IS NULL
 			  AND e.source_asset_id=v.pdf_asset_id AND e.source_asset_checksum=v.pdf_sha256
+			  AND NOT EXISTS(SELECT 1 FROM hhc_web.online_bulletin_extraction_job active WHERE active.document_id=e.document_id AND active.source_asset_id=e.source_asset_id AND active.source_asset_checksum=e.source_asset_checksum AND NOT active.superseded AND active.status IN ('queued','parsing'))
 			FOR UPDATE OF e`, state.extraction, issue, state.asset).Scan(&checksum)
 		if errors.Is(err, sql.ErrNoRows) {
 			return bulletins.ErrConflict
@@ -476,7 +474,7 @@ func (r *Repository) resumeBulletinPublication(ctx context.Context, tx *sql.Tx, 
 		_, err = r.queueOnlineBulletinExtractionTx(ctx, tx, issue, onlinebulletins.QueueExtractionInput{
 			CanonicalVersion: current, OnlineVersion: state.onlineVersion, SourceAssetID: state.asset,
 			SourceChecksum: checksum, Retry: true, AutoPublish: true,
-		}, actor, now, true)
+		}, actor, now, true, true)
 		return err
 	}
 	if state.stage != "pdf" || state.extraction != "" {
@@ -485,11 +483,6 @@ func (r *Repository) resumeBulletinPublication(ctx context.Context, tx *sql.Tx, 
 		}
 	}
 	switch state.stage {
-	case "extraction":
-		if err := productAffected(tx.ExecContext(ctx, `UPDATE hhc_web.online_bulletin_extraction_job SET status='queued',attempts=0,available_at=$2,last_error_code='',updated_at=$2 WHERE id=$1 AND status='failed' AND snapshot_json IS NULL`, state.extraction, now)); err != nil {
-			return err
-		}
-		return enqueueOnlineBulletinWake(ctx, tx, state.extraction, now)
 	case "update":
 		if err := productAffected(tx.ExecContext(ctx, `UPDATE hhc_web.online_bulletin_update_job u SET status='queued',attempts=0,attempt_history_json=checkpoint_json,available_at=$2,last_error_code='',updated_at=$2 WHERE u.id=$1 AND u.status='failed' AND EXISTS(SELECT 1`+currentUpdateSource+` WHERE u.id=$1`+validUpdateSource+`)`, state.update, now)); err != nil {
 			return err
@@ -501,13 +494,6 @@ func (r *Repository) resumeBulletinPublication(ctx context.Context, tx *sql.Tx, 
 		}
 		return enqueueOnlineBulletinWake(ctx, tx, state.layout, now)
 	case "pdf":
-		if previous != "" {
-			scheduled, err := r.scheduleIndependentPDF(ctx, tx, issue, now, "")
-			if err == nil && !scheduled {
-				return bulletins.ErrConflict
-			}
-			return err
-		}
 		if err := productAffected(tx.ExecContext(ctx, `UPDATE hhc_web.online_bulletin_update_job u SET pdf_workflow_id=NULL,updated_at=$2 FROM hhc_web.publication_workflow w WHERE u.id=$1 AND u.pdf_workflow_id=w.id AND w.status='failed'`, state.update, now)); err != nil {
 			return err
 		}

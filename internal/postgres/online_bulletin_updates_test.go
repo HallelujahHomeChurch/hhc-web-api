@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -249,5 +250,235 @@ func TestAutomaticUpdateAdoptsExistingIncomingWithoutManualComparison(t *testing
 	state, err := repo.OnlineBulletinState(ctx, source.Canonical.IssueID, "general", "zh-Hant")
 	if err != nil || state.IncomingRevision != nil || state.Local == nil || state.BaseRevision == nil || *state.BaseRevision != update.SourceRevision || state.Local.Revision <= update.SourceRevision {
 		t.Fatal("manual comparison remained", err)
+	}
+}
+
+func TestRetiredRecognitionCannotSpendSemanticOrLayoutRepairLease(t *testing.T) {
+	for _, phase := range []string{"queued", "planning", "layout"} {
+		t.Run(phase, func(t *testing.T) {
+			db := accessDB(t)
+			ctx, now := context.Background(), time.Now().UTC()
+			repo, source := seedAutomaticUpdate(t, db, now)
+			var update *onlinebulletins.UpdateJob
+			var err error
+			if phase != "queued" {
+				update, err = repo.ClaimOnlineBulletinUpdate(ctx, now, time.Minute, 3)
+				if err != nil || update == nil {
+					t.Fatal("claim", err)
+				}
+			}
+			if phase == "layout" {
+				proof := verifiedUpdateForTest(t, update.Input)
+				for _, attempt := range proof.Attempts {
+					if err = repo.SaveOnlineBulletinUpdateAttempt(ctx, *update, attempt, now); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err = repo.CompleteOnlineBulletinUpdate(ctx, *update, proof, now); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err = db.Exec(`UPDATE hhc_web.online_bulletin_extraction_job SET extractor_version='azure-bulletin-v1-dc009902615182b4' WHERE id=$1`, source.ID); err != nil {
+				t.Fatal(err)
+			}
+			if phase == "layout" {
+				layout, err := repo.ClaimOnlineBulletinLayout(ctx, now, time.Minute, 3)
+				if err != nil || layout == nil || layout.Automatic {
+					t.Fatal("obsolete source authorized AI layout repair", layout, err)
+				}
+				if err = repo.CompleteOnlineBulletinLayout(ctx, *layout, measuredLayout(t, *layout), now); err != nil {
+					t.Fatal("manual measurement unavailable", err)
+				}
+				return
+			}
+			if old, err := repo.ClaimOnlineBulletinUpdate(ctx, now, time.Minute, 3); err != nil || old != nil {
+				t.Fatal("retired proof acquired another lease", err)
+			}
+			if phase == "planning" {
+				var preserved bool
+				if err = db.QueryRow(`SELECT status='planning' AND lease_token=$2 FROM hhc_web.online_bulletin_update_job WHERE id=$1`, update.ID, update.LeaseToken).Scan(&preserved); err != nil || !preserved {
+					t.Fatal("live semantic lease stolen", err)
+				}
+				if old, err := repo.ClaimOnlineBulletinUpdate(ctx, now.Add(61*time.Second), time.Minute, 3); err != nil || old != nil {
+					t.Fatal("expired retired semantic proof replayed", err)
+				}
+			}
+			var fenced bool
+			if err = db.QueryRow(`SELECT status='superseded' AND last_error_code='extractor_update_required' AND lease_token IS NULL FROM hhc_web.online_bulletin_update_job WHERE extraction_job_id=$1`, source.ID).Scan(&fenced); err != nil || !fenced {
+				t.Fatal("retired update not explicitly fenced", err)
+			}
+		})
+	}
+}
+
+func TestAutomaticUpdateAttemptReservation(t *testing.T) {
+	for _, cutoff := range []int{0, 1} {
+		t.Run(fmt.Sprintf("pass-%d", cutoff), func(t *testing.T) {
+			db := accessDB(t)
+			ctx, now := t.Context(), time.Now().UTC()
+			repo, _ := seedAutomaticUpdate(t, db, now)
+			job, err := repo.ClaimOnlineBulletinUpdate(ctx, now, time.Minute, 3)
+			if err != nil || job == nil || len(job.SavedAttempts) != 0 {
+				t.Fatal("unsent claim", job, err)
+			}
+			evidence := verifiedUpdateForTest(t, job.Input)
+			marker := onlinebulletins.UpdateAttempt{InputSHA256: evidence.InputSHA256, ProtocolSHA256: evidence.ProtocolSHA256, ErrorCode: onlinebulletins.UpdateAttemptPending}
+			if cutoff == 1 {
+				if err = repo.SaveReservedOnlineBulletinUpdateAttempt(ctx, *job, 0, marker, now); err != nil {
+					t.Fatal(err)
+				}
+				if err = repo.SaveReservedOnlineBulletinUpdateAttempt(ctx, *job, 0, evidence.Attempts[0], now); err != nil {
+					t.Fatal(err)
+				}
+			}
+			outcomes := make(chan error, 2)
+			for range 2 {
+				go func() { outcomes <- repo.SaveReservedOnlineBulletinUpdateAttempt(ctx, *job, cutoff, marker, now) }()
+			}
+			claims := 0
+			for range 2 {
+				if e := <-outcomes; e == nil {
+					claims++
+				} else if !errors.Is(e, onlinebulletins.ErrExtractionLease) {
+					t.Fatal(e)
+				}
+			}
+			if claims != 1 {
+				t.Fatal("duplicate reservation", claims)
+			}
+			later := now.Add(61 * time.Second)
+			fresh, err := repo.ClaimOnlineBulletinUpdate(ctx, later, time.Minute, 3)
+			if err != nil || fresh == nil || fresh.LeaseToken == job.LeaseToken || len(fresh.SavedAttempts) != cutoff+1 || fresh.SavedAttempts[cutoff].ErrorCode != onlinebulletins.UpdateAttemptPending {
+				t.Fatal("lost unknown pass", fresh, err)
+			}
+			if err = repo.SaveReservedOnlineBulletinUpdateAttempt(ctx, *fresh, cutoff, marker, later); !errors.Is(err, onlinebulletins.ErrExtractionLease) {
+				t.Fatal("unknown re-reserved", err)
+			}
+			if err = repo.SaveReservedOnlineBulletinUpdateAttempt(ctx, *job, cutoff, evidence.Attempts[cutoff], now); !errors.Is(err, onlinebulletins.ErrExtractionLease) {
+				t.Fatal("stale receipt", err)
+			}
+			if err = repo.FailOnlineBulletinUpdate(ctx, *fresh, "provider_unavailable", later, 3); err != nil {
+				t.Fatal(err)
+			}
+			if next, err := repo.ClaimOnlineBulletinUpdate(ctx, later.Add(2*time.Minute), time.Minute, 3); err != nil || next != nil {
+				t.Fatal("unknown auto-retried", next, err)
+			}
+			var status string
+			var confirmed, history int
+			if err = db.QueryRow(`SELECT status,jsonb_array_length(checkpoint_json),jsonb_array_length(attempt_history_json) FROM hhc_web.online_bulletin_update_job WHERE id=$1`, job.ID).Scan(&status, &confirmed, &history); err != nil || status != "failed" || confirmed != cutoff || history != cutoff+1 {
+				t.Fatal(status, confirmed, history, err)
+			}
+		})
+	}
+}
+
+func TestIncompleteSourceRecheck(t *testing.T) {
+	for _, scenario := range []string{"repaired", "unchanged", "still-incomplete", "disagreement", "revoked", "edited", "source-review"} {
+		t.Run(scenario, func(t *testing.T) {
+			ctx, now, db := t.Context(), time.Now().UTC(), accessDB(t)
+			var issues []onlinebulletins.ReviewIssue
+			if scenario == "source-review" {
+				issues = append(issues, onlinebulletins.ReviewIssue{Code: "unknown_font_role", Blocking: true, ComponentID: "body"})
+			}
+			repo, source := seedAutomaticUpdate(t, db, now, issues...)
+			repo.WithAutomaticBulletinExtraction(true)
+			reject := func(job *onlinebulletins.UpdateJob) {
+				t.Helper()
+				for i, attempt := range verifiedUpdateForTest(t, job.Input).Attempts {
+					if i == 0 || scenario != "disagreement" {
+						attempt.Plan.Readiness = "incomplete"
+					}
+					if err := repo.SaveOnlineBulletinUpdateAttempt(ctx, *job, attempt, now); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if scenario == "revoked" {
+					if _, err := db.Exec(`UPDATE hhc_web.bulletin_version SET auto_publish=false WHERE issue_id=$1`, source.Canonical.IssueID); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := repo.FailOnlineBulletinUpdate(ctx, *job, "source_not_ready", now, 3); err != nil {
+					t.Fatal(err)
+				}
+				if err := repo.FailOnlineBulletinUpdate(ctx, *job, "source_not_ready", now, 3); !errors.Is(err, onlinebulletins.ErrExtractionLease) {
+					t.Fatal("duplicate completion", err)
+				}
+			}
+			first, err := repo.ClaimOnlineBulletinUpdate(ctx, now, time.Minute, 3)
+			if err != nil || first == nil {
+				t.Fatal("first", err)
+			}
+			reject(first)
+			retry, err := repo.ClaimOnlineBulletinExtraction(ctx, now, time.Minute, 3)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if scenario == "disagreement" || scenario == "revoked" || scenario == "source-review" {
+				if retry != nil {
+					t.Fatal("unsafe retry")
+				}
+				return
+			}
+			if retry == nil || retry.RecheckOf != first.ID || retry.SourceAssetChecksum != source.SourceAssetChecksum {
+				t.Fatal("missing bound retry")
+			}
+			if cached, _, err := repo.LoadReusableRecognition(ctx, *retry, "v11", now); err != nil || cached != nil {
+				t.Fatal("reused rejected snapshot", err)
+			}
+			if scenario == "edited" {
+				if _, err = db.Exec(`UPDATE hhc_web.online_bulletin_document SET version=version+1 WHERE id=$1`, source.DocumentID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var raw []byte
+			if err = db.QueryRow(`SELECT snapshot_json FROM hhc_web.online_bulletin_extraction_job WHERE id=$1 AND superseded`, source.ID).Scan(&raw); err != nil {
+				t.Fatal(err)
+			}
+			var snapshot onlineExtractionSnapshot
+			if err = json.Unmarshal(raw, &snapshot); err != nil {
+				t.Fatal(err)
+			}
+			if scenario != "unchanged" {
+				snapshot.Candidate.Document.Components[1].BodySection.Title.Sentences[0].Spans[0].Text = "充"
+			}
+			if err = repo.CompleteOnlineBulletinExtraction(ctx, *retry, snapshot.Candidate, snapshot.Issues, now); err != nil {
+				t.Fatal("fresh extraction", err)
+			}
+			next, err := repo.ClaimOnlineBulletinUpdate(ctx, now, time.Minute, 3)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if scenario == "repaired" || scenario == "still-incomplete" {
+				if next == nil || next.ExtractionJobID != retry.ID || len(next.SavedAttempts) != 0 {
+					t.Fatal("missing independent review")
+				}
+				if scenario == "repaired" {
+					evidence := verifiedUpdateForTest(t, next.Input)
+					for _, attempt := range evidence.Attempts {
+						if err = repo.SaveOnlineBulletinUpdateAttempt(ctx, *next, attempt, now); err != nil {
+							t.Fatal(err)
+						}
+					}
+					if err = repo.CompleteOnlineBulletinUpdate(ctx, *next, evidence, now); err != nil {
+						t.Fatal(err)
+					}
+					layout, err := repo.ClaimOnlineBulletinLayout(ctx, now, time.Minute, 3)
+					if err != nil || layout == nil || layout.Document.Components[1].BodySection.Title.Sentences[0].Spans[0].Text != "充" {
+						t.Fatal("missing corrected layout", err)
+					}
+					return
+				}
+				reject(next)
+			} else if next != nil {
+				t.Fatal("unchanged or edited candidate retried")
+			}
+			outcome, err := repo.BulletinPublicationOutcome(ctx, source.Canonical.IssueID)
+			if err != nil || outcome.NextAction != "review" {
+				t.Fatal("expected review", outcome.NextAction, err)
+			}
+			if third, err := repo.ClaimOnlineBulletinExtraction(ctx, now.Add(time.Hour), time.Minute, 3); err != nil || third != nil {
+				t.Fatal("unbounded recheck", err)
+			}
+		})
 	}
 }

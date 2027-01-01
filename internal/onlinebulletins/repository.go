@@ -13,6 +13,7 @@ var (
 )
 
 type ExtractionJob struct {
+	RecheckOf                          string
 	LeaseUntil                         time.Time
 	ID, DocumentID, LeaseToken         string
 	SourceAssetID, SourceAssetChecksum string

@@ -48,7 +48,7 @@ func progressFixture(t *testing.T) (*Repository, onlinebulletins.ExtractionJob, 
 	return repo, *job, store, reader
 }
 
-func progressPage(t *testing.T, job onlinebulletins.ExtractionJob, page int, previous *onlinebulletins.RecognitionContinuation) (onlinebulletins.RecognitionPage, onlinebulletins.RecognitionResult) {
+func progressPage(t *testing.T, job onlinebulletins.ExtractionJob, page, totalPages int, previous *onlinebulletins.RecognitionContinuation) (onlinebulletins.RecognitionPage, onlinebulletins.RecognitionResult) {
 	t.Helper()
 	var pixels bytes.Buffer
 	if err := png.Encode(&pixels, image.NewRGBA(image.Rect(0, 0, 1, 1))); err != nil {
@@ -56,9 +56,14 @@ func progressPage(t *testing.T, job onlinebulletins.ExtractionJob, page int, pre
 	}
 	id := fmt.Sprintf("p%d-t1", page)
 	box := onlinebulletins.Box{X: .1, Y: .1, Width: .1, Height: .1}
-	input := onlinebulletins.RecognitionPage{SourceSHA256: job.SourceAssetChecksum, Page: page, TotalPages: 4, Width: 612, Height: 792, PNG: pixels.Bytes(), Native: []onlinebulletins.RecognitionText{{ID: id, Text: "X", Box: box}}, Canonical: &job.Canonical.Metadata, Continuation: previous}
-	// One fixed source label has a hand-derived omitted scalar inventory.
-	raw, _ := json.Marshal([]any{input.SourceSHA256, page, previous, nil, map[string]string{id + ":0": "omitted"}, nil})
+	input := onlinebulletins.RecognitionPage{SourceSHA256: job.SourceAssetChecksum, Page: page, TotalPages: totalPages, Width: 612, Height: 792, PNG: pixels.Bytes(), Native: []onlinebulletins.RecognitionText{{ID: id, Text: "X", Box: box}}, Canonical: &job.Canonical.Metadata, Continuation: previous}
+	// Body-page proof additionally binds the role and mode of omitted
+	// native sources. Construct the receipt for the actual document length.
+	classification := "omitted"
+	if page >= 2 && page <= totalPages-2 {
+		classification = "omitted:fixed_label:native"
+	}
+	raw, _ := json.Marshal([]any{input.SourceSHA256, page, previous, nil, map[string]string{id + ":0": classification}, nil})
 	sum := sha256.Sum256(raw)
 	result := onlinebulletins.RecognitionResult{Page: page, Blocks: []onlinebulletins.RecognitionBlock{{Mode: "native", Role: "fixed_label", Group: "label", Text: "X", SourceIDs: []string{id}, Box: box}}, UnassignedIDs: []string{}, SemanticSHA256: hex.EncodeToString(sum[:])}
 	return input, result
@@ -90,7 +95,7 @@ func TestProductionProgressCountsOnlyBoundContiguousProof(t *testing.T) {
 	if err := store.BeginRecognitionProgress(t.Context(), job, 4, time.Now().UTC()); err != nil {
 		t.Fatal(err)
 	}
-	input, result := progressPage(t, job, 1, nil)
+	input, result := progressPage(t, job, 1, 4, nil)
 	persistProgressCheckpoint(t, repo, job, input, result)
 	// A verified checkpoint alone has not passed the runner's materialization/continuation proof.
 	if p := read(); p.VerifiedPages != 0 {
@@ -115,7 +120,7 @@ func TestProductionProgressCountsOnlyBoundContiguousProof(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, secondResult := progressPage(t, job, 2, previous)
+	second, secondResult := progressPage(t, job, 2, 4, previous)
 	persistProgressCheckpoint(t, repo, job, second, secondResult)
 	if err := store.CompleteRecognitionPage(t.Context(), job, second, secondResult, true, time.Now().UTC()); err != nil {
 		t.Fatal(err)
@@ -186,7 +191,7 @@ func TestProductionProgressSurvivesCompletionProofCleanup(t *testing.T) {
 	evidence := &onlinebulletins.RecognitionEvidence{ProtocolSHA256: onlinebulletins.RecognitionProtocolSHA256(), Deployment: onlinebulletins.RecognitionDeployment, ModelVersion: onlinebulletins.RecognitionModelVersion, SourceSHA256: job.SourceAssetChecksum}
 	var previous *onlinebulletins.RecognitionContinuation
 	for page := 1; page <= 4; page++ {
-		input, result := progressPage(t, job, page, previous)
+		input, result := progressPage(t, job, page, 4, previous)
 		if err := store.StartRecognitionPage(t.Context(), job, input, time.Now().UTC()); err != nil {
 			t.Fatal(err)
 		}
@@ -262,7 +267,7 @@ func TestProductionProgressRetryRevalidatesWithoutLosingProof(t *testing.T) {
 	if err := store.BeginRecognitionProgress(t.Context(), job, 4, time.Now().UTC()); err != nil {
 		t.Fatal(err)
 	}
-	input, result := progressPage(t, job, 1, nil)
+	input, result := progressPage(t, job, 1, 4, nil)
 	persistProgressCheckpoint(t, repo, job, input, result)
 	if err := store.CompleteRecognitionPage(t.Context(), job, input, result, false, time.Now().UTC()); err != nil {
 		t.Fatal(err)
@@ -317,7 +322,7 @@ func TestProductionProgressResultTamperDoesNotCount(t *testing.T) {
 	if err := store.BeginRecognitionProgress(t.Context(), job, 4, time.Now().UTC()); err != nil {
 		t.Fatal(err)
 	}
-	input, result := progressPage(t, job, 1, nil)
+	input, result := progressPage(t, job, 1, 4, nil)
 	persistProgressCheckpoint(t, repo, job, input, result)
 	if err := store.CompleteRecognitionPage(t.Context(), job, input, result, false, time.Now().UTC()); err != nil {
 		t.Fatal(err)
@@ -338,8 +343,7 @@ func TestProductionProgressFortyPageQueryPlan(t *testing.T) {
 	}
 	var previous *onlinebulletins.RecognitionContinuation
 	for page := 1; page <= 40; page++ {
-		input, result := progressPage(t, job, page, previous)
-		input.TotalPages = 40
+		input, result := progressPage(t, job, page, 40, previous)
 		persistProgressCheckpoint(t, repo, job, input, result)
 		if err := store.CompleteRecognitionPage(t.Context(), job, input, result, false, time.Now().UTC()); err != nil {
 			t.Fatal(page, err)

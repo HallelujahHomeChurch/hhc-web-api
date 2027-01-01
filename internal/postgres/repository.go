@@ -1324,6 +1324,8 @@ func (r *Repository) CompletePublish(ctx context.Context, event publication.Even
 		return err
 	}
 	if independentRequest != "" {
+		// The shared intent retains its authorization provenance; PDF retries
+		// have their own audited workflow and must not borrow the old request ID.
 		if err = r.finishIndependentRelease(auditclient.WithProvenance(ctx, independentActor, independentRequest), tx, payload.IssueID, independentActor, now); err != nil {
 			return err
 		}

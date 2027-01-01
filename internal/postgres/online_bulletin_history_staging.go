@@ -78,16 +78,18 @@ func (r *Repository) stageHistoricalRecognition(ctx context.Context, tx *sql.Tx,
 		mustJSON(onlinebulletins.ConversionTemplateSettings()), actor, prov.RequestID, mustJSON(canonical), input.CanonicalVersion); err != nil {
 		return result, err
 	}
+	if input.Retry {
+		if err = copyVerifiedRecognitionPrefix(ctx, tx, input.HistoryFailedJobID, result.Job.ID); err != nil {
+			return result, err
+		}
+	}
 	if err = r.enqueueBulletinAudit(ctx, tx, "cms.bulletin.online.extract", result.DocumentID, actor, now); err != nil {
 		return result, err
 	}
 	return result, enqueueOnlineBulletinWake(ctx, tx, result.Job.ID, now)
 }
 
-func currentHistoricalRecognition(ctx context.Context, tx *sql.Tx, job onlinebulletins.ExtractionJob) (bool, error) {
-	if job.ExtractorVersion != onlinebulletins.RecognitionExtractorVersion() {
-		return false, nil
-	}
+func historicalRecognitionSourceMatches(ctx context.Context, tx *sql.Tx, job onlinebulletins.ExtractionJob) (bool, error) {
 	var valid bool
 	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1`+historicalSourceSQL+`
  AND EXISTS (SELECT 1 FROM hhc_web.online_bulletin_extraction_job j
@@ -104,7 +106,9 @@ func currentHistoricalRecognition(ctx context.Context, tx *sql.Tx, job onlinebul
 // and empty-document conditions. Only the write path verifies the actor and
 // rechecks the live Asset. The old job ID fences replays even after a failure.
 const historyRetryCandidateSQL = `
- j.status='failed' AND j.last_error_code IN ('recognition_failed','cutover_interrupted') AND j.attempts>0
+ j.status='failed' AND j.attempts>0
+ AND ((j.extractor_version=$5 AND j.last_error_code IN ('cutover_interrupted','recognition_failed','extractor_update_required','extraction_timeout','attempt_limit'))
+ OR (j.extractor_version<>$5 AND j.extractor_version LIKE 'azure-bulletin-v1-%' AND j.last_error_code IN ('cutover_interrupted','recognition_failed','extractor_update_required','history_source_changed','attempt_limit','extraction_timeout')))
  AND j.template_version='v1' AND j.lease_token IS NULL AND j.lease_until IS NULL
  AND j.snapshot_json IS NULL AND j.result_revision IS NULL
  AND NOT j.auto_publish AND j.publication_intent_id IS NULL AND j.publication_intent_epoch IS NULL
@@ -128,7 +132,7 @@ func reserveHistoryRetry(ctx context.Context, tx *sql.Tx, issueID string, input 
 	err := tx.QueryRowContext(ctx, `SELECT d.id::text,d.version,j.superseded,
  (SELECT count(*) FROM hhc_web.online_bulletin_extraction_job x WHERE x.document_id=d.id AND x.id<>j.id)
  FROM hhc_web.online_bulletin_document d JOIN hhc_web.online_bulletin_extraction_job j ON j.document_id=d.id
- WHERE d.issue_id=$1 AND d.version=$2 AND j.id=$3 AND j.authorizer_id=$4 AND j.extractor_version=$5
+ WHERE d.issue_id=$1 AND d.version=$2 AND j.id=$3 AND j.authorizer_id=$4
  AND `+historyRetryCandidateSQL+` FOR UPDATE OF d,j`,
 		issueID, input.OnlineVersion, input.HistoryFailedJobID, actor, extractor).Scan(&result.DocumentID, &result.Version, &replaced, &others)
 	if errors.Is(err, sql.ErrNoRows) {

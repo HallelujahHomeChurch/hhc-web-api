@@ -26,6 +26,7 @@ type ExtractionWorker struct {
 	AssessDerived          func(context.Context, ConversionJob, Document, CanonicalMetadata) error
 	Extract                func(context.Context, ExtractionJob) (DocumentCandidate, []ReviewIssue, error)
 	Recognize              func(context.Context, ExtractionJob) (DocumentCandidate, []ReviewIssue, error)
+	FontCoverage           FontCoverage
 	Classify               func(context.Context, []AmbiguousBlock) ([]Classification, error)
 	Compose                func(context.Context, Document, CanonicalMetadata) (LayoutResult, error)
 	Validate               func(context.Context, Document, CanonicalMetadata) (LayoutResult, error)
@@ -271,7 +272,9 @@ func (w ExtractionWorker) process(ctx context.Context, job ExtractionJob) (candi
 		if candidate.Document == nil || !ValidRecognitionEvidence(candidate.Recognition, *candidate.Document) || candidate.Document.SourceAssetChecksum != job.SourceAssetChecksum {
 			return DocumentCandidate{}, nil, ErrRecognition
 		}
-		restoreSplitTitles(candidate.Document, candidate.Evidence)
+		if w.FontCoverage != nil {
+			issues = append(issues, w.FontCoverage.apply(candidate.Document)...)
+		}
 		// Reconciliation changes IDs before persistence; measure the saved Local once.
 		return candidate, append(issues, ReviewIssue{Code: "layout_validation_required", Blocking: true}), nil
 	}

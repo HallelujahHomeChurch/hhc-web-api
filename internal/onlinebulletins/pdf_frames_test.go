@@ -142,3 +142,16 @@ func TestCairoA4ViewBoxPrecision(t *testing.T) {
 		}
 	}
 }
+
+func TestNarrowBodyHeadingRequiresAllFourEdges(t *testing.T) {
+	for _, closed := range []bool{false, true} {
+		edges := []Box{{X: 70, Y: 400, Width: .5, Height: 18}, {X: 81.9064, Y: 400, Width: .5, Height: 18}, {X: 70.5, Y: 399.5, Width: 11.4064, Height: .5}}
+		if closed {
+			edges = append(edges, Box{X: 70.5, Y: 418, Width: 11.4064, Height: .5})
+		}
+		frames := bodyFramesFromEdges(edges, 595.32, 841.92)
+		if (len(frames) == 1) != closed {
+			t.Errorf("closed=%t narrow frames=%v", closed, frames)
+		}
+	}
+}

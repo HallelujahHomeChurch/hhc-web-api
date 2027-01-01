@@ -1477,7 +1477,18 @@ Upload completion and explicit reprocessing accept optional `autoPublish` and
 permissions and an audited user request for the exact current Traditional source;
 missing/false keeps a draft. Two independent source/update assessments select
 compatible authored corrections and semantic annotation correspondence. The new
-valid PDF wins source conflicts. Uncertain annotation correspondence stays in the
+valid PDF wins source conflicts.
+
+When both full-document reviews independently return incomplete, a current
+authorized general Traditional issue may receive one fresh extraction. This
+uses a new job and independent page reads, bypassing the rejected snapshot.
+The new job is linked to its rejected update and cannot repeat the recovery.
+Unchanged content, concurrent edits, unresolved source findings, or a second
+incomplete result require review. Only a changed candidate can proceed through
+fresh dual review, measured layout and the existing release checks. This
+recovery does not schedule a new PDF or notification. Deploy the compatible
+cutover bridge before changing the recognition protocol.
+Uncertain annotation correspondence stays in the
 old publication history without blocking valid new content.
 
 The fixed renderer measures the selected revision before publication. One bounded
