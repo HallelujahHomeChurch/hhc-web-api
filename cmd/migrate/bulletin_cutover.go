@@ -61,7 +61,7 @@ func runBulletinCutover(ctx context.Context, db *sql.DB, action, raw string) (er
 				return err
 			}
 		}
-		if err := postgres.PrepareBulletinCutover(ctx, db, target, previous, input.Generation, input.Capture); err != nil {
+		if err := postgres.PrepareBulletinDeployment(ctx, db, target, previous, input.Generation, input.Capture); err != nil {
 			return err
 		}
 		return migrations.Run(ctx, db)
