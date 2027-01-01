@@ -72,6 +72,13 @@ def prove(query, expected="new"):
     return module["inventory"]("group", "api", "extractor", api, extractor, "123-1", wake="wake", query=query, expected_revision=expected, release=release)
 
 
+from threading import Barrier
+pair = Barrier(2, timeout=5)
+def concurrent_replicas(*args):
+    pair.wait()
+    return {"value": [{"name": "live"}]} if "/new/replicas?" in args[-1] else {"value": []}
+
+assert module["replica_counts"]("/app", ["previous", "new"], concurrent_replicas) == {"previous": 0, "new": 1}
 assert prove(evidence())["apiRevisions"][1]["replicas"] == 0
 assert module["expected_inventory"]("group","api","extractor",evidence())["revisions"]==["new","previous"]
 assert module["expected_inventory"]("group","api","extractor",evidence())["executions"]==[]
