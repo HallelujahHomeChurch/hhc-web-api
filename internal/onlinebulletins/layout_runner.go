@@ -32,7 +32,10 @@ func historicalLayout(d Document, metadata CanonicalMetadata) bool {
 // A composition can perform several browser passes. Only the composing
 // subprocess gets the extra budget. The browser and final proof stay at 60s.
 func layoutProcessTimeout(d Document, metadata CanonicalMetadata, compose bool) time.Duration {
-	if compose && historicalLayout(d, metadata) {
+	// Long V13 editions can require a second pass over mixed source pages.
+	// The outer worker deadline still reserves the final persistence window.
+	longEdition := d.Series == "general" && d.LayoutManifest.RendererVersion == "v13" && metadata.IssueNumber >= 1739 && d.SourcePageCount >= 20
+	if compose && (historicalLayout(d, metadata) || longEdition) {
 		return 90 * time.Second
 	}
 	return 60 * time.Second
