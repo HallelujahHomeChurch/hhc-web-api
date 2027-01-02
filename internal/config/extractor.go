@@ -12,6 +12,7 @@ import (
 )
 
 type ExtractorConfig struct {
+	ClassificationEnabled                                       bool
 	PrivateAI                                                   bool
 	PaperRendererVersion                                        string
 	AssetWorkload                                               AssetWorkloadConfig
@@ -57,6 +58,7 @@ func LoadExtractor() (ExtractorConfig, error) {
 		return cfg, err
 	}
 	cfg.AzureClientID = read("AZURE_CLIENT_ID")
+	cfg.ClassificationEnabled = os.Getenv("HHC_AI_CLASSIFICATION_TOKEN") != ""
 	cfg.PrivateAI = os.Getenv("HHC_AI_URL") != "" || os.Getenv("HHC_AI_PDF_TOKEN") != ""
 	cfg.AzureEndpoint = read("AZURE_OPENAI_ENDPOINT")
 	cfg.AzureDeployment = read("AZURE_OPENAI_DEPLOYMENT")

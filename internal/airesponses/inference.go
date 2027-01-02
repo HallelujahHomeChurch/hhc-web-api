@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -231,4 +232,19 @@ func (c *Client) Infer(ctx context.Context, id string, input Input, max int64) (
 		return Inference{}, ErrUnknown
 	}
 	return out, nil
+}
+
+// RequestID binds a request to the durable review job and pass selected by its caller.
+// Pages and operations within a pass must supply their own stable coordinates.
+func RequestID(ctx context.Context, parts ...string) string {
+	job, _ := ctx.Value(reviewJobKey{}).(string)
+	if job == "" {
+		return ""
+	}
+	pass, hasPass := ctx.Value(reviewPassKey{}).(int)
+	stage := "job"
+	if hasPass {
+		stage = "pass/" + strconv.Itoa(pass)
+	}
+	return OperationID(append([]string{job, stage}, parts...)...)
 }
