@@ -117,10 +117,12 @@ func Load() (Config, error) {
 		cfg.PrivateServiceTokens[scope.caller] = credential
 		seen[credential] = true
 	}
+	var readerToken string
 	for _, binding := range []struct {
 		variable string
 		dst      *string
 	}{
+		{"CMS_AI_READER_PRIVATE_TOKEN", &readerToken},
 		{"CMS_GATEWAY_PRIVATE_TOKEN", &cfg.GatewayPrivateToken},
 		{"CMS_GATEWAY_LIVE_PRIVATE_TOKEN", &cfg.GatewayLivePrivateToken},
 		{"ACCOUNT_CMS_PRIVATE_TOKEN", &cfg.AccountPrivateToken},
@@ -156,6 +158,9 @@ func Load() (Config, error) {
 		cfg.AccountPrivateToken == "" || cfg.EngagementPrivateToken == "" || cfg.OperationsPrivateToken == "" ||
 		!cfg.AuditDispatchEnabled || !cfg.AuditPrivateHTTPS || !cfg.AssetPrivateHTTPS) {
 		return Config{}, fmt.Errorf("CMS without Dapr requires all private transports")
+	}
+	if readerToken != "" {
+		cfg.PrivateServiceTokens["hhc-ai"] = readerToken
 	}
 	return cfg, nil
 }

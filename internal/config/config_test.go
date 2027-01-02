@@ -451,3 +451,16 @@ func TestSimplifiedRecoveryCapabilityDefaultsOff(t *testing.T) {
 		}
 	}
 }
+
+func TestOptionalAssistantReaderCredential(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://example")
+	t.Setenv("CMS_LINE_PRIVATE_TOKEN", strings.Repeat("b", 64))
+	for _, c := range []string{"", strings.Repeat("a", 64), strings.Repeat("b", 64), "bad"} {
+		t.Setenv("CMS_AI_READER_PRIVATE_TOKEN", c)
+		cfg, err := Load()
+		valid := c == "" || c == strings.Repeat("a", 64)
+		if valid != (err == nil) || valid && cfg.PrivateServiceTokens["hhc-ai"] != c {
+			t.Fatal("wrong assistant reader scope")
+		}
+	}
+}

@@ -1,0 +1,7 @@
+# Private bulletin excerpt
+
+The optional assistant reader uses a dedicated, unique 64-character lowercase hex credential in CMS_AI_READER_PRIVATE_TOKEN. Provision it only on the CMS server and on the assistant's matching private outbound client. Do not share another service credential, expose this route at the edge, or send cookies or browser headers. There is no sidecar or development fallback. A missing credential keeps the route unavailable. No environment change is included.
+
+The personal assistant must check live owner delegation, accept only explicit member requests and supply the authenticated userId and server taskId. See the OpenAPI contract for POST /priv/bulletins/assistant-reference. A successful query uses the same CMS reader access mechanism as the member reader. A reader receipt is an audit side effect. Send the same taskId and resolved issue on rechecks. The existing request key and revision conflict rules prevent reissuance or following a new publication on retry.
+
+Legal enforcement must be active. Every call checks the current entitlement, membership, legal acceptance and publication. The response can include a title or up to 240 characters from rendered body paragraphs on the requested online page in the general Traditional Chinese edition. It excludes source files, hymn components, download actions and reader receipt fields. A page without an eligible excerpt is unavailable. Do not forward excerpts to a model or expose previously saved results after access changes.
