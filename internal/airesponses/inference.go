@@ -47,8 +47,9 @@ type Input struct {
 	ResponseSchema  *Schema  `json:"responseSchema,omitempty"`
 }
 type Usage struct {
-	InputTokens  int64 `json:"inputTokens"`
-	OutputTokens int64 `json:"outputTokens"`
+	InputTokens     int64 `json:"inputTokens"`
+	OutputTokens    int64 `json:"outputTokens"`
+	ReasoningTokens int64 `json:"reasoningTokens,omitempty"`
 }
 type Cost struct {
 	Currency string `json:"currency"`
@@ -169,7 +170,7 @@ func (p *inferenceEndpoint) validReceipts(id string, receipts []Receipt) bool {
 			!allowedName.MatchString(r.Model) || !allowedName.MatchString(r.Revision) || p.revision != "" && r.Revision != p.revision ||
 			r.Provider != "openai" && r.Provider != "azure" || i == 0 && r.Route != "primary" || i > 0 && r.Route != "fallback" ||
 			i < len(receipts)-1 && r.Outcome != "failed" || r.Outcome != "failed" && r.Outcome != "succeeded" && r.Outcome != "unknown" ||
-			r.Usage != nil && (r.Usage.InputTokens < 0 || r.Usage.OutputTokens < 0) ||
+			r.Usage != nil && (r.Usage.InputTokens < 0 || r.Usage.OutputTokens < 0 || r.Usage.ReasoningTokens < 0 || r.Usage.ReasoningTokens > r.Usage.OutputTokens) ||
 			r.Cost != nil && (r.Cost.Currency != "USD" || r.Cost.Micros < 0 || r.Outcome == "unknown") {
 			return false
 		}
