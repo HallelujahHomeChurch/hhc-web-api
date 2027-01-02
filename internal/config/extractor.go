@@ -12,17 +12,15 @@ import (
 )
 
 type ExtractorConfig struct {
-	ClassificationEnabled                                       bool
-	PrivateAI                                                   bool
-	PaperRendererVersion                                        string
-	AssetWorkload                                               AssetWorkloadConfig
-	LLMEnabled, PaperSourceLayout                               bool
-	Enabled                                                     bool
-	QueueURL, PoisonQueueURL                                    string
-	DatabaseURL, AssetAPIBaseURL, AzureClientID                 string
-	AzureEndpoint, AzureDeployment, AzureAPIKey, AzureRAIPolicy string
-	Timeout                                                     time.Duration
-	BatchSize, MaxAttempts                                      int
+	ClassificationEnabled                       bool
+	PaperRendererVersion                        string
+	AssetWorkload                               AssetWorkloadConfig
+	LLMEnabled, PaperSourceLayout               bool
+	Enabled                                     bool
+	QueueURL, PoisonQueueURL                    string
+	DatabaseURL, AssetAPIBaseURL, AzureClientID string
+	Timeout                                     time.Duration
+	BatchSize, MaxAttempts                      int
 }
 
 // LoadExtractor intentionally does not load HTTP-server/Dapr configuration.
@@ -59,13 +57,11 @@ func LoadExtractor() (ExtractorConfig, error) {
 	}
 	cfg.AzureClientID = read("AZURE_CLIENT_ID")
 	cfg.ClassificationEnabled = os.Getenv("HHC_AI_CLASSIFICATION_TOKEN") != ""
-	cfg.PrivateAI = os.Getenv("HHC_AI_URL") != "" || os.Getenv("HHC_AI_PDF_TOKEN") != ""
-	cfg.AzureEndpoint = read("AZURE_OPENAI_ENDPOINT")
-	cfg.AzureDeployment = read("AZURE_OPENAI_DEPLOYMENT")
-	cfg.AzureAPIKey = read("AZURE_OPENAI_API_KEY")
-	cfg.AzureRAIPolicy = read("AZURE_OPENAI_RAI_POLICY")
-	if cfg.PrivateAI && (cfg.AzureAPIKey != "" || read("CMS_OPENAI_API_KEY") != "") {
-		return cfg, fmt.Errorf("private PDF inference cannot use direct credentials")
+	if read("AZURE_OPENAI_ENDPOINT") != "" || read("AZURE_OPENAI_API_KEY") != "" || read("CMS_OPENAI_API_KEY") != "" || read("HHC_AI_PDF_TOKEN") != "" {
+		return cfg, fmt.Errorf("retired inference settings")
+	}
+	if cfg.ClassificationEnabled && read("HHC_AI_URL") == "" {
+		return cfg, fmt.Errorf("classification requires private inference")
 	}
 	if cfg.DatabaseURL == "" {
 		return cfg, fmt.Errorf("DATABASE_URL is required")
@@ -73,14 +69,9 @@ func LoadExtractor() (ExtractorConfig, error) {
 	if uuid.Validate(cfg.AzureClientID) != nil {
 		return cfg, fmt.Errorf("AZURE_CLIENT_ID must identify the extractor managed identity")
 	}
-	for name, value := range map[string]string{"ASSET_API_BASE_URL": cfg.AssetAPIBaseURL, "AZURE_OPENAI_ENDPOINT": cfg.AzureEndpoint} {
-		if name == "AZURE_OPENAI_ENDPOINT" && (cfg.PrivateAI || value == "") {
-			continue
-		}
-		parsed, err := url.Parse(value)
-		if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" || (parsed.Path != "" && parsed.Path != "/") {
-			return cfg, fmt.Errorf("invalid %s", name)
-		}
+	parsed, err := url.Parse(cfg.AssetAPIBaseURL)
+	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" || (parsed.Path != "" && parsed.Path != "/") {
+		return cfg, fmt.Errorf("invalid ASSET_API_BASE_URL")
 	}
 	cfg.Timeout, err = positiveDuration("BULLETIN_EXTRACTION_TIMEOUT", 120*time.Second)
 	if err != nil || cfg.Timeout < 40*time.Second || cfg.Timeout > 120*time.Second {
@@ -94,8 +85,8 @@ func LoadExtractor() (ExtractorConfig, error) {
 	if err != nil || cfg.MaxAttempts > 10 {
 		return cfg, fmt.Errorf("invalid BULLETIN_EXTRACTION_MAX_ATTEMPTS")
 	}
-	if cfg.LLMEnabled && ((!cfg.PrivateAI && (cfg.AzureEndpoint == "" || cfg.AzureAPIKey == "" || cfg.AzureRAIPolicy == "")) || cfg.BatchSize != 1) {
-		return cfg, fmt.Errorf("full bulletin recognition requires Azure credentials and a single-document batch")
+	if cfg.LLMEnabled && (read("HHC_AI_URL") == "" || read("HHC_AI_RECOGNITION_TOKEN") == "" || cfg.BatchSize != 1) {
+		return cfg, fmt.Errorf("recognition requires a private binding and a single-document batch")
 	}
 	return cfg, nil
 }

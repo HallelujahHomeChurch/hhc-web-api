@@ -31,6 +31,22 @@ var (
 	imageData   = regexp.MustCompile(`^data:image/(png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$`)
 )
 
+var ErrUnavailable = errors.New("private inference unavailable")
+
+type Client struct{ inference *inferenceEndpoint }
+type reviewJobKey struct{}
+type reviewPassKey struct{}
+
+// WithReviewJob binds the two independent PDF verification passes to the
+// durable job, never to the worker lease or retry number.
+func WithReviewJob(ctx context.Context, job string) context.Context {
+	return context.WithValue(ctx, reviewJobKey{}, job)
+}
+
+func WithReviewPass(ctx context.Context, pass int) context.Context {
+	return context.WithValue(ctx, reviewPassKey{}, pass)
+}
+
 type inferenceEndpoint struct {
 	url, purpose, token, revision string
 	client                        *http.Client

@@ -63,7 +63,7 @@ func TestWorkerRepairsOnlyAuthorizedLocatedLayoutFailure(t *testing.T) {
 	}
 }
 
-func TestAzureLayoutRepairBindsEvidenceAndRejectsInjectedContent(t *testing.T) {
+func TestPrivateLayoutRepairBindsEvidenceAndRejectsInjectedContent(t *testing.T) {
 	job := LayoutJob{Document: validDocument(4), Canonical: CanonicalMetadata{Title: "週報", IssueNumber: 2000, Date: "2026-11-08"}, Automatic: true}
 	issues := []ReviewIssue{{Code: "layout_validation_failed", ComponentID: "body", BlockID: "block-body", Blocking: true}}
 	plan := LayoutRepairPlan{Styles: []LayoutStyleDecision{{BlockID: "block-body", FontSize: 14, LineHeight: 20}}}

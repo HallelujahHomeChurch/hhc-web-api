@@ -277,7 +277,7 @@ func TestRecognitionVisualReferencesMustOverlapAndNotDuplicate(t *testing.T) {
 	}
 }
 
-func TestAzurePageVerificationUsesOriginalSourceAndPriorProposal(t *testing.T) {
+func TestPrivatePageVerificationUsesOriginalSourceAndPriorProposal(t *testing.T) {
 	calls := 0
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++
