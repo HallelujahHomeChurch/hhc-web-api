@@ -18,7 +18,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/HallelujahHomeChurch/hhc-web-api/internal/airesponses"
 	"github.com/HallelujahHomeChurch/hhc-web-api/internal/onlinebulletins"
+	"github.com/google/uuid"
 )
 
 var errEvaluation = errors.New("bulletin_evaluation_failed")
@@ -29,6 +31,7 @@ type evaluationBundle struct {
 }
 
 type evaluationReport struct {
+	RunID           string `json:"runId"`
 	Version         int    `json:"version"`
 	ProtocolSHA256  string `json:"protocolSha256"`
 	Deployment      string `json:"deployment"`
@@ -44,6 +47,8 @@ type evaluationReport struct {
 }
 
 type evaluationResult struct {
+	JobID        string                            `json:"jobId"`
+	Failure      string                            `json:"failure,omitempty"`
 	Page         int                               `json:"page"`
 	Repeat       int                               `json:"repeat"`
 	SourceSHA256 string                            `json:"sourceSha256"`
@@ -64,6 +69,10 @@ func main() {
 }
 
 func run(parent context.Context, args []string, output io.Writer, getenv func(string) string, prepare func(context.Context, string) ([]onlinebulletins.RecognitionPage, error)) error {
+	return runWithEvaluator(parent, args, output, getenv, prepare, onlinebulletins.NewPrivateEvaluator)
+}
+
+func runWithEvaluator(parent context.Context, args []string, output io.Writer, getenv func(string) string, prepare func(context.Context, string) ([]onlinebulletins.RecognitionPage, error), newEvaluator func(func(string) string) (*onlinebulletins.Extractor, error)) error {
 	if len(args) > 0 && args[0] == "preview-reader" {
 		return previewReader(args[1:], output)
 	}
@@ -142,8 +151,16 @@ func run(parent context.Context, args []string, output io.Writer, getenv func(st
 			bundle.Pages[i].Canonical = &canonical
 		}
 	}
-	deployment := getenv("HHC_AI_EVAL_MODEL")
-	extractor, err := onlinebulletins.NewPrivateEvaluator(getenv)
+	deployment := getenv("HHC_AI_EVALUATION_REVISION")
+	if deployment == "" || getenv("HHC_AI_EVALUATION_TOKEN") == "" {
+		return errEvaluation
+	}
+	for _, key := range []string{"AZURE_OPENAI_API_KEY", "CMS_OPENAI_API_KEY", "HHC_AI_RECOGNITION_TOKEN", "HHC_AI_TRANSLATION_TOKEN", "HHC_AI_SUMMARY_TOKEN", "HHC_AI_CLASSIFICATION_TOKEN", "HHC_AI_TRANSLATION_EVAL_TOKEN"} {
+		if getenv(key) != "" {
+			return errEvaluation
+		}
+	}
+	extractor, err := newEvaluator(getenv)
 	if err != nil {
 		return errEvaluation
 	}
@@ -151,7 +168,10 @@ func run(parent context.Context, args []string, output io.Writer, getenv func(st
 	if err := os.Mkdir(*resultDir, 0700); err != nil {
 		return errEvaluation
 	}
-	report := evaluationReport{Version: 2, ProtocolSHA256: onlinebulletins.FixedRecognitionProtocolSHA256(), Deployment: deployment}
+	report := evaluationReport{RunID: uuid.NewString(), Version: 3, ProtocolSHA256: onlinebulletins.FixedRecognitionProtocolSHA256(), Deployment: deployment}
+	if err := writeReport(filepath.Join(*resultDir, "metrics.json"), report); err != nil {
+		return err
+	}
 	failed := false
 	for n := 1; n <= *repeat; n++ {
 		var continuation *onlinebulletins.RecognitionContinuation
@@ -163,27 +183,47 @@ func run(parent context.Context, args []string, output io.Writer, getenv func(st
 			}
 			input, _ := json.Marshal(page)
 			digest := sha256.Sum256(input)
+			inputHash := hex.EncodeToString(digest[:])
+			jobID := airesponses.OperationID("evaluation", report.RunID, report.ProtocolSHA256, deployment, fmt.Sprint(n), fmt.Sprint(page.Page), inputHash)
+			pageCtx := airesponses.WithReviewJob(ctx, jobID)
 			started := time.Now()
+			failure := ""
 			var proposal onlinebulletins.RecognitionResult
 			var usage onlinebulletins.RecognitionUsage
 			var requestErr error
 			if *verify {
 				attempt := 0
-				proposal, usage, requestErr = extractor.RecognizeVerifiedPage(ctx, page, func(phase string, result onlinebulletins.RecognitionResult, one, total onlinebulletins.RecognitionUsage, code string) error {
+				proposal, usage, requestErr = extractor.RecognizeVerifiedPage(pageCtx, page, func(phase string, result onlinebulletins.RecognitionResult, one, total onlinebulletins.RecognitionUsage, code string) error {
 					attempt++
-					checkpoint := onlinebulletins.RecognitionCheckpoint{Page: page.Page, Phase: phase, Result: result, Usage: one, TotalUsage: total, ErrorCode: code}
-					return writePrivateJSON(filepath.Join(*resultDir, fmt.Sprintf("page-%02d-run-%d-attempt-%d.json", page.Page, n, attempt)), checkpoint)
+					if one.Model != deployment {
+						result = onlinebulletins.RecognitionResult{}
+						code = "unverified_revision"
+						failure = code
+					}
+					checkpoint := onlinebulletins.RecognitionCheckpoint{ProtocolSHA256: report.ProtocolSHA256, InputSHA256: inputHash, ModelVersion: deployment, Page: page.Page, Phase: phase, Result: result, Usage: one, TotalUsage: total, ErrorCode: code}
+					if err := writePrivateJSON(filepath.Join(*resultDir, fmt.Sprintf("page-%02d-run-%d-attempt-%d.json", page.Page, n, attempt)), checkpoint); err != nil {
+						return err
+					}
+					if failure != "" {
+						return errEvaluation
+					}
+					return nil
 				})
 			} else {
-				proposal, usage, requestErr = extractor.RecognizePage(ctx, page)
+				proposal, usage, requestErr = extractor.RecognizePage(airesponses.WithReviewPass(pageCtx, 0), page)
 			}
-			if usage.Model != "" && usage.Model != deployment {
-				return errEvaluation
+			if usage.Model != deployment || failure != "" {
+				failure = "unverified_revision"
+				proposal = onlinebulletins.RecognitionResult{}
+				requestErr = errEvaluation
 			}
 			if *verify && requestErr == nil {
 				continuation, requestErr = onlinebulletins.NextRecognitionContinuation(page, proposal)
 			}
 			valid := requestErr == nil
+			if !valid && failure == "" {
+				failure = "evaluation_failed"
+			}
 			report.Pages++
 			report.Requests += usage.Requests
 			if valid {
@@ -201,7 +241,7 @@ func run(parent context.Context, args []string, output io.Writer, getenv func(st
 				}
 			}
 			report.UnassignedIDs += len(proposal.UnassignedIDs)
-			row := evaluationResult{page.Page, n, page.SourceSHA256, hex.EncodeToString(digest[:]), valid, time.Since(started).Milliseconds(), usage, proposal}
+			row := evaluationResult{jobID, failure, page.Page, n, page.SourceSHA256, inputHash, valid, time.Since(started).Milliseconds(), usage, proposal}
 			if err := writePrivateJSON(filepath.Join(*resultDir, fmt.Sprintf("page-%02d-run-%d.json", page.Page, n)), row); err != nil {
 				return err
 			}
@@ -209,7 +249,7 @@ func run(parent context.Context, args []string, output io.Writer, getenv func(st
 				return err
 			}
 			// Stop credential/transport failures instead of spending the whole budget.
-			if requestErr != nil && (*verify || usage.Model == "") {
+			if requestErr != nil && (*verify || failure == "unverified_revision") {
 				_ = json.NewEncoder(output).Encode(report)
 				return errEvaluation
 			}
