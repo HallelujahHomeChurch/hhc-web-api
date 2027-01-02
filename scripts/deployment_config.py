@@ -16,7 +16,6 @@ PARAMETERS = {
     'accountKeyVaultName': 'ACCOUNT_KEY_VAULT_NAME',
     'engagementKeyVaultName': 'ENGAGEMENT_KEY_VAULT_NAME',
     'queueStorageAccountName': 'QUEUE_STORAGE_ACCOUNT_NAME',
-    'azureOpenAIAccountName': 'AZURE_OPENAI_ACCOUNT_NAME',
 }
 TEMPLATES = {
     'main.bicep': set(PARAMETERS) - {'containerRegistryLoginServer'},

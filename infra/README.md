@@ -14,7 +14,7 @@ Normal releases run only through the merged main-branch workflow. The protected
 `IMAGE_REPOSITORY`, `EXTRACTOR_IMAGE_REPOSITORY`, `CONTAINER_APP_ENVIRONMENT_NAME`,
 `RUNTIME_KEY_VAULT_NAME`, `MIGRATION_KEY_VAULT_NAME`, `LEGACY_KEY_VAULT_NAME`,
 `ACCOUNT_KEY_VAULT_NAME`, `ENGAGEMENT_KEY_VAULT_NAME`, `QUEUE_STORAGE_ACCOUNT_NAME`
-and `AZURE_OPENAI_ACCOUNT_NAME` as secrets. Optional provider endpoints, client
+as secrets. Optional client
 identities and existing credential-version pins also use secrets. Public feature
 flags and the public renderer digest remain variables.
 
@@ -118,7 +118,7 @@ candidate restores Dapr before copying the previous revision.
 
 The extractor has a separate immutable image and event-driven Container Apps Job,
 `hhc-web-bulletin-extractor`. It reuses `hhc-web-api-identity`, the runtime DB
-secret and optional Azure OpenAI configuration; it has no HTTP ingress or Dapr
+secret and private inference bindings; it has no HTTP ingress or Dapr
 sidecar. Work has a 120-second parent budget covering lazy PG connection
 setup, claims and the batch. The batch defaults to one document (configured maximum
 10); the existing 40–120 second per-document timeout is unchanged. Each document
@@ -381,55 +381,22 @@ and content-import deployments belong to the normal release. A newer Bicep
 revision needs a successful default-off normal release before this workflow
 can use its image. The source release evidence must still be available.
 
-### Shared inference cutover
+### Private inference release
 
-Keep private-ai.json disabled until the service, scoped caller identities,
-versioned secret references and a private synthetic smoke test are accepted.
-In a separate reviewed change set enabled, the exact internal HTTPS origin and
-three 32-character secret version IDs. Do not store tokens. API receives CMS
-and assistant bindings only. The extractor receives PDF only. The deployment
-name is retained as non-secret release metadata. Review the existing what-if
-and rollback gates before retiring the old provider bindings and permissions.
-The evaluation identity belongs only to a controlled offline runner.
+Only the shared internal inference service may execute CMS AI requests. The
+API uses translation and summary credentials. The extractor uses recognition
+and classification credentials. The four managed identities and versioned vault
+references are purpose-specific. A blank manifest permits offline policy tests
+only. Provision all four new identities, grants and distinct token versions
+before attempting release. Record version IDs only in the reviewed manifest,
+never token values. Run `python3 scripts/private-ai.py --release` to validate it.
 
-During the rollback window keep the original Azure endpoint, deployment and
-vault slot available even when private routing is enabled. The App keeps both
-catalogs. The revision gets only its selected bindings. To revert to direct
-routing set enabled=false while retaining the same complete set of pins.
-Do not clear or rotate pins until all old revisions and jobs have drained.
-The extractor restores its exact captured identity set, configuration and
-template on failure. Never approve an incomplete what-if or unknown deletion.
+Before a normal release, verify a compatible captured predecessor and the
+exact serving catalog. Legacy AI credentials, direct routes and route-only
+rollback are ineligible. Do not use a fast environment update or alias
+deployment to migrate an AI route. Retain the existing healthy website if
+any prerequisite is missing.
 
-Set enabled for CMS, assistantEnabled for the assistant and pdfEnabled for the extractor in
-separate changes. First stage the complete pinned catalog with all flags
-false. Keep Azure settings available during the rollback window. Review a
-complete what-if for both resources, including scoped identity sets and the
-removed environment entries. If producer rollout fails while the bulletin cutover is paused, restore only
-the recorded compatible pair and verify its complete execution inventory before
-reopening. Never downgrade a consumer that may already have executable
-new-format work. When no model
-route exists, first deploy the PDF route with BULLETIN_LLM_EXTRACTION_ENABLED
-set to false. Verify it before enabling extraction in a later release. Route
-preflight rejects activation without a restorable predecessor.
-
-Keep `assistantEnabled` false and `assistantLimits` at zero until console
-suggestions are approved. To activate, review three positive 32-bit integer
-attempt limits in `infra/private-ai.json` alongside the flag. `perMinute` and
-`perDay` apply to each actor. `monthly` covers all actors across replicas.
-Provider spending limits remain managed by hhc-ai-api.
-
-Only the CMS API receives the assistant URL, token, limits and the two flags
-`STAFF_ASSISTANT_ENABLED` and `STAFF_ASSISTANT_CONSOLE_ENABLED`. Staff still
-need the existing permission. Registration stays disabled. Turning off
-`assistantEnabled` removes these seven entries independently of CMS and PDF
-routing. Retain pinned secret references for rollback.
-
-With private CMS routing active, switching off assistant routing deliberately
-disables AI suggestions. The local catalog remains available. Never fall back
-to a direct provider on missing configuration or a failed inference. A single
-successful PDF first read can resume at its independent verification. After
-an interrupted disagreement or repair without a verified checkpoint, stop
-for review of evidence and charges before creating another job.
 
 ### Verified page replay and bounded source repair
 

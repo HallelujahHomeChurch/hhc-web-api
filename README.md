@@ -1422,17 +1422,15 @@ per item, and the existing lifecycle HTTP call remains. Legacy non-paginated
 lists, playback, watch and heartbeat keep the single ready path. No cache,
 parallelization, retention, pool or deadline changes are introduced.
 
-## Azure bulletin conversion
+## Bulletin conversion
 
 `BULLETIN_LLM_EXTRACTION_ENABLED` selects the source-linked LLM flow for newly
 queued general Traditional Chinese bulletins. The API and extractor must enable
-it together through the normal image release. CMS translation/summary generation
-uses `hhc-content-ai` (Azure gpt-6-luna, 2026-09-22); bulletin recognition and its
-independent source verification request the terra-v2 route. OpenAI uses
-`gpt-6.1-terra` (rolling), with the pinned Azure `hhc-bulletin-ai` deployment
-(2026-10-26) available on quota exhaustion. Receipts separate the routing
-policy from the model returned on each page. A policy change invalidates old
-checkpoints. Offline evaluation retains its fixed revision and protocol.
+it together through the normal image release. Translation, summary generation,
+recognition and classification use separate credentials for the private
+inference service. Only that service selects providers. The CMS validates
+request identity and receipts. Offline evaluation requires a separately
+pinned revision and purpose-specific credential.
 
 The existing Event Job downloads the immutable PDF, removes excluded service
 rosters from both text and pixels, then sends each whole permitted page through the configured recognition route.
