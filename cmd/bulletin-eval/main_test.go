@@ -7,55 +7,57 @@ import (
 	"image"
 	"image/png"
 	"io"
-	"net"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/HallelujahHomeChurch/hhc-web-api/internal/airesponses"
 	"github.com/HallelujahHomeChurch/hhc-web-api/internal/onlinebulletins"
 )
 
-func privateFixture(t *testing.T, server *httptest.Server, model string) func(string) string {
-	old := http.DefaultTransport
-	tr := server.Client().Transport.(*http.Transport).Clone()
-	tr.TLSClientConfig.ServerName = "example.com"
-	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-		if addr != "hhc-ai-api.internal:443" {
-			t.Error("unexpected host")
-			return nil, errEvaluation
-		}
-		return (&net.Dialer{}).DialContext(ctx, network, server.Listener.Addr().String())
-	}
-	http.DefaultTransport = tr
-	t.Cleanup(func() { http.DefaultTransport = old })
-	return func(k string) string {
-		switch k {
-		case "AZURE_OPENAI_API_KEY", "CMS_OPENAI_API_KEY":
-			// Private evaluation checks for conflicting provider credentials.
-			return ""
-		case "HHC_AI_URL":
-			return "https://hhc-ai-api.internal"
-		case "HHC_AI_EVAL_TOKEN":
-			return strings.Repeat("eval", 12)
-		case "HHC_AI_EVAL_MODEL":
-			return model
-		default:
-			t.Errorf("unexpected config %s", k)
-			return ""
-		}
-	}
-}
-func verifyPrivate(t *testing.T, w http.ResponseWriter, r *http.Request, model string) {
-	if r.URL.Path != "/priv/v1/evaluation/responses" || r.Header.Get("Authorization") != "Bearer "+strings.Repeat("eval", 12) || r.Header.Get("X-AI-Expected-Revision") != model || r.Header.Get("api-key") != "" {
-		t.Error("wrong evaluation scope")
-	}
-	w.Header().Set("X-AI-Provider", "openai")
-	w.Header().Set("X-AI-Model", model)
+type fixtureInference struct {
+	ids       []string
+	revision  string
+	canonical bool
+	mismatch  bool
 }
 
+func (f *fixtureInference) Infer(_ context.Context, id string, input airesponses.Input, _ int64) (airesponses.Inference, error) {
+	if id == "" {
+		return airesponses.Inference{}, errEvaluation
+	}
+	for _, prev := range f.ids {
+		if id == prev {
+			return airesponses.Inference{}, errEvaluation
+		}
+	}
+	f.ids = append(f.ids, id)
+	if f.canonical && !strings.Contains(input.Text, "PRIVATE_TITLE") {
+		return airesponses.Inference{}, errEvaluation
+	}
+	role, group := "body_paragraph", "article-1"
+	if f.canonical {
+		role, group = "cover_verse", "verse"
+	}
+	if f.mismatch && len(f.ids) > 1 {
+		role, group = "cover_verse", "verse"
+	}
+	result, _ := json.Marshal(onlinebulletins.RecognitionResult{Page: 1, Blocks: []onlinebulletins.RecognitionBlock{{Mode: "native", Role: role, Group: group, SourceIDs: []string{"p1-t1"}, Box: onlinebulletins.Box{X: .2, Y: .3, Width: .5, Height: .02}}}, UnassignedIDs: []string{}})
+	return airesponses.Inference{V: 1, Output: string(result), Receipts: []airesponses.Receipt{{RequestID: id, Revision: f.revision, Outcome: "succeeded", Usage: &airesponses.Usage{InputTokens: 100, OutputTokens: 40}}}}, nil
+}
+func (f *fixtureInference) newEvaluator(func(string) string) (*onlinebulletins.Extractor, error) {
+	return onlinebulletins.NewExtractor(f)
+}
+func env(k string) string {
+	switch k {
+	case "HHC_AI_EVALUATION_TOKEN":
+		return strings.Repeat("a", 64)
+	case "HHC_AI_EVALUATION_REVISION":
+		return "candidate"
+	}
+	return ""
+}
 func testPages(t *testing.T) []onlinebulletins.RecognitionPage {
 	t.Helper()
 	var pixels bytes.Buffer
@@ -77,16 +79,10 @@ func TestEvaluationWritesPrivateResultsAndContentFreeUsage(t *testing.T) {
 	root := t.TempDir()
 	bundle := filepath.Join(root, "source.json")
 	writeBundle(t, bundle, testPages(t))
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		verifyPrivate(t, w, r, "gpt-6-luna-2026-09-22")
-		result, _ := json.Marshal(onlinebulletins.RecognitionResult{Page: 1, Blocks: []onlinebulletins.RecognitionBlock{{Mode: "native", Role: "body_paragraph", Group: "article-1", Text: "", SourceIDs: []string{"p1-t1"}, Box: onlinebulletins.Box{X: .2, Y: .3, Width: .5, Height: .02}}}, UnassignedIDs: []string{}})
-		json.NewEncoder(w).Encode(map[string]any{"status": "completed", "model": "gpt-6-luna-2026-09-22", "usage": map[string]any{"input_tokens": 100, "output_tokens": 40}, "output": []any{map[string]any{"type": "message", "status": "completed", "content": []any{map[string]any{"type": "output_text", "text": string(result)}}}}})
-	}))
-	defer server.Close()
-	env := privateFixture(t, server, "gpt-6-luna-2026-09-22")
+	fixture := &fixtureInference{revision: "candidate"}
 	var output bytes.Buffer
 	dir := filepath.Join(root, "results")
-	if err := run(context.Background(), []string{"run", "--bundle", bundle, "--output", dir, "--repeat", "2"}, &output, env, nil); err != nil {
+	if err := runWithEvaluator(context.Background(), []string{"run", "--bundle", bundle, "--output", dir, "--repeat", "2"}, &output, env, nil, fixture.newEvaluator); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(output.String(), "PRIVATE_") {
@@ -113,7 +109,7 @@ func TestEvaluationWritesPrivateResultsAndContentFreeUsage(t *testing.T) {
 	if info, _ := os.Stat(dir); info.Mode().Perm() != 0700 {
 		t.Fatal("directory permissions", info.Mode())
 	}
-	if err := run(context.Background(), []string{"run", "--bundle", bundle, "--output", dir}, io.Discard, env, nil); err == nil {
+	if err := runWithEvaluator(context.Background(), []string{"run", "--bundle", bundle, "--output", dir}, io.Discard, env, nil, fixture.newEvaluator); err == nil {
 		t.Fatal("existing evaluation overwritten")
 	}
 }
@@ -153,26 +149,14 @@ func TestVerifiedEvaluationIncludesCanonicalContextAndAllCalls(t *testing.T) {
 	if err := os.WriteFile(canonical, []byte(`{"title":"PRIVATE_TITLE","subtitle":"","issueNumber":1746,"date":"2026-11-08"}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	calls := 0
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		verifyPrivate(t, w, r, "candidate")
-		calls++
-		data, _ := io.ReadAll(r.Body)
-		if !bytes.Contains(data, []byte("PRIVATE_TITLE")) {
-			t.Error("canonical context missing")
-		}
-		result, _ := json.Marshal(onlinebulletins.RecognitionResult{Page: 1, Blocks: []onlinebulletins.RecognitionBlock{{Mode: "native", Role: "cover_verse", Group: "verse", SourceIDs: []string{"p1-t1"}, Box: onlinebulletins.Box{X: .2, Y: .3, Width: .5, Height: .02}}}, UnassignedIDs: []string{}})
-		json.NewEncoder(w).Encode(map[string]any{"status": "completed", "model": "candidate", "usage": map[string]int{"input_tokens": 100, "output_tokens": 40}, "output": []any{map[string]any{"type": "message", "content": []any{map[string]any{"type": "output_text", "text": string(result)}}}}})
-	}))
-	defer server.Close()
-	env := privateFixture(t, server, "candidate")
+	fixture := &fixtureInference{revision: "candidate", canonical: true}
 	var out bytes.Buffer
-	if err := run(context.Background(), []string{"run", "--bundle", bundle, "--canonical", canonical, "--verify", "--output", filepath.Join(root, "results")}, &out, env, nil); err != nil {
+	if err := runWithEvaluator(context.Background(), []string{"run", "--bundle", bundle, "--canonical", canonical, "--verify", "--output", filepath.Join(root, "results")}, &out, env, nil, fixture.newEvaluator); err != nil {
 		t.Fatal(err)
 	}
 	var report evaluationReport
-	if json.Unmarshal(out.Bytes(), &report) != nil || report.Pages != 1 || report.Requests != 2 || calls != 2 || report.InputTokens != 200 || strings.Contains(out.String(), "PRIVATE_") {
-		t.Fatal("verification accounting/context unsafe", out.String(), calls)
+	if json.Unmarshal(out.Bytes(), &report) != nil || report.Pages != 1 || report.Requests != 2 || len(fixture.ids) != 2 || report.InputTokens != 200 || strings.Contains(out.String(), "PRIVATE_") {
+		t.Fatal("verification accounting/context unsafe", out.String(), len(fixture.ids))
 	}
 }
 
@@ -188,23 +172,63 @@ func TestNoLegacyProviderFallback(t *testing.T) {
 }
 
 func TestPrivateEvaluationRejectsMixedCredentials(t *testing.T) {
-	server := httptest.NewTLSServer(http.NotFoundHandler())
-	defer server.Close()
-	private := privateFixture(t, server, "fixture-model")
-	if _, err := onlinebulletins.NewPrivateEvaluator(private); err != nil {
-		t.Fatal(err)
-	}
-	for _, legacy := range []string{"AZURE_OPENAI_API_KEY", "CMS_OPENAI_API_KEY"} {
-		t.Run(legacy, func(t *testing.T) {
-			_, err := onlinebulletins.NewPrivateEvaluator(func(key string) string {
-				if key == legacy {
+	root := t.TempDir()
+	bundle := filepath.Join(root, "bundle.json")
+	writeBundle(t, bundle, testPages(t))
+	for _, key := range []string{"AZURE_OPENAI_API_KEY", "CMS_OPENAI_API_KEY", "HHC_AI_RECOGNITION_TOKEN", "HHC_AI_TRANSLATION_EVAL_TOKEN", "HHC_AI_SUMMARY_TOKEN", "HHC_AI_EVALUATION_REVISION", "HHC_AI_EVALUATION_TOKEN"} {
+		t.Run(key, func(t *testing.T) {
+			f := &fixtureInference{revision: "candidate"}
+			err := runWithEvaluator(context.Background(), []string{"run", "--bundle", bundle, "--output", filepath.Join(root, key)}, io.Discard, func(k string) string {
+				if k == key {
+					if env(key) != "" {
+						return ""
+					}
 					return "configured"
 				}
-				return private(key)
-			})
-			if err == nil {
-				t.Fatal("accepted mixed private and provider credentials")
+				return env(k)
+			}, nil, f.newEvaluator)
+			if err == nil || len(f.ids) != 0 {
+				t.Fatal("accepted missing or mixed evaluation credential")
 			}
 		})
+	}
+}
+func TestRejectWrongRevisionBeforeRepeatAndPreserveFailure(t *testing.T) {
+	root := t.TempDir()
+	bundle := filepath.Join(root, "bundle.json")
+	writeBundle(t, bundle, testPages(t))
+	f := &fixtureInference{revision: "other"}
+	out := filepath.Join(root, "results")
+	err := runWithEvaluator(context.Background(), []string{"run", "--bundle", bundle, "--repeat", "2", "--output", out}, io.Discard, env, nil, f.newEvaluator)
+	if err == nil || len(f.ids) != 1 {
+		t.Fatal("revision mismatch was retried or accepted")
+	}
+	data, err := os.ReadFile(filepath.Join(out, "page-01-run-1.json"))
+	var row evaluationResult
+	if err != nil || json.Unmarshal(data, &row) != nil || row.JobID == "" || row.Valid || row.Failure != "unverified_revision" || len(row.Proposal.Blocks) != 0 {
+		t.Fatal("invalid failure checkpoint")
+	}
+}
+
+func TestEvaluationKeepsSeparateDisagreementAndReviewCheckpoints(t *testing.T) {
+	root := t.TempDir()
+	bundle := filepath.Join(root, "bundle.json")
+	writeBundle(t, bundle, testPages(t))
+	f := &fixtureInference{revision: "candidate", mismatch: true}
+	out := filepath.Join(root, "results")
+	err := runWithEvaluator(context.Background(), []string{"run", "--bundle", bundle, "--verify", "--output", out}, io.Discard, env, nil, f.newEvaluator)
+	if err != nil || len(f.ids) != 4 {
+		t.Fatalf("expected independent disagreement, repair and final review, got %d %v", len(f.ids), err)
+	}
+	for _, step := range []struct {
+		number string
+		role   string
+		failed bool
+	}{{"1", "body_paragraph", false}, {"2", "cover_verse", true}, {"3", "cover_verse", false}, {"4", "cover_verse", false}} {
+		data, err := os.ReadFile(filepath.Join(out, "page-01-run-1-attempt-"+step.number+".json"))
+		var row onlinebulletins.RecognitionCheckpoint
+		if err != nil || json.Unmarshal(data, &row) != nil || row.InputSHA256 == "" || row.ProtocolSHA256 == "" || row.ModelVersion != "candidate" || len(row.Result.Blocks) != 1 || row.Result.Blocks[0].Role != step.role || (row.ErrorCode != "") != step.failed {
+			t.Errorf("missing or incorrect evaluation checkpoint %s", step.number)
+		}
 	}
 }
