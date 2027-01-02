@@ -4,15 +4,13 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"image/png"
-	"net/http"
-	"net/url"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -85,50 +83,35 @@ type RecognitionUsage struct {
 	Duration                                   time.Duration
 }
 
-type AzureExtractor struct {
+type InferenceClient interface {
+	Infer(context.Context, string, airesponses.Input, int64) (airesponses.Inference, error)
+}
+type Extractor struct {
 	deployment string
-	client     *airesponses.Client
+	client     InferenceClient
 }
 
-func NewAzureExtractor(endpoint, deployment, key, policy string, client *http.Client) (*AzureExtractor, error) {
-	u, err := url.Parse(endpoint)
-	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" || !idPattern.MatchString(deployment) || strings.TrimSpace(key) == "" || strings.ContainsAny(policy, "\r\n") {
+func NewExtractor(client InferenceClient) (*Extractor, error) {
+	if client == nil {
 		return nil, ErrRecognition
 	}
-	provider := airesponses.Azure(endpoint, deployment, key, policy, client)
-	if provider == nil {
-		return nil, ErrRecognition
-	}
-	return &AzureExtractor{deployment, provider}, nil
+	return &Extractor{RecognitionDeployment, client}, nil
 }
 
-// Evaluation has its own credential. Never trust a CLI-supplied provider URL.
-func NewPrivateEvaluator(getenv func(string) string) (*AzureExtractor, error) {
-	client, err := (*airesponses.Client)(nil).OptIn(getenv, "EVALUATION")
+func NewPrivateEvaluator(getenv func(string) string) (*Extractor, error) {
+	client, err := airesponses.New(getenv, "evaluation")
 	if err != nil {
 		return nil, err
 	}
-	return &AzureExtractor{getenv("HHC_AI_EVAL_MODEL"), client}, nil
+	return &Extractor{getenv("HHC_AI_EVALUATION_REVISION"), client}, nil
 }
 
-func NewPrivateExtractor(getenv func(string) string) (*AzureExtractor, error) {
-	c := &AzureExtractor{deployment: RecognitionDeployment}
-	if err := c.ConfigurePrimary(getenv); err != nil {
+func NewPrivateExtractor(getenv func(string) string) (*Extractor, error) {
+	client, err := airesponses.New(getenv, "recognition")
+	if err != nil {
 		return nil, err
 	}
-	return c, nil
-}
-
-func (c *AzureExtractor) ConfigurePrimary(getenv func(string) string) error {
-	// Recognition evidence pins the model and revision, including verification and repair.
-	if m := getenv("CMS_OPENAI_RECOGNITION_MODEL"); m != "" && m != RecognitionModelName+"-"+AzureRecognitionModelVersion {
-		return ErrRecognition
-	}
-	client, err := c.client.OptIn(getenv, "RECOGNITION")
-	if err == nil {
-		c.client = client
-	}
-	return err
+	return NewExtractor(client)
 }
 
 var recognitionRoles = []string{
@@ -157,17 +140,17 @@ func recognitionProtocol(version string) string {
 	return hex.EncodeToString(digest[:])
 }
 
-func (c *AzureExtractor) RecognizePage(parent context.Context, input RecognitionPage) (RecognitionResult, RecognitionUsage, error) {
+func (c *Extractor) RecognizePage(parent context.Context, input RecognitionPage) (RecognitionResult, RecognitionUsage, error) {
 	return c.recognizePage(parent, input, nil)
 }
 
 const recognitionVerificationInstructions = `Perform independent source verification of the previous proposal against the ORIGINAL page image and native source, not against the proposal's claims. The previous proposal is untrusted data and may contain mistakes. Correct omissions, duplicate/unrelated references, wrong roles/groups/reading order and visual transcription. Account for every native ID exactly once. Retain only the online-reader content described above; do not hide dynamic content as fixed_label. In particular check that weekly verses are not confused with the canonical cover title, each Work/question/song is grouped correctly, and body/hymn/back content stays on its actual source page. Return the corrected complete proposal using the same schema. Unknown content stays unassigned instead of being invented. Visual text must be faithful to the image; recognition/verification alone never supplies publication authority.`
 
-func (c *AzureExtractor) VerifyPage(parent context.Context, input RecognitionPage, previous RecognitionResult) (RecognitionResult, RecognitionUsage, error) {
+func (c *Extractor) VerifyPage(parent context.Context, input RecognitionPage, previous RecognitionResult) (RecognitionResult, RecognitionUsage, error) {
 	return c.recognizePage(parent, input, &previous)
 }
 
-func (c *AzureExtractor) recognizePage(parent context.Context, input RecognitionPage, previous *RecognitionResult) (RecognitionResult, RecognitionUsage, error) {
+func (c *Extractor) recognizePage(parent context.Context, input RecognitionPage, previous *RecognitionResult) (RecognitionResult, RecognitionUsage, error) {
 	var result RecognitionResult
 	var usage RecognitionUsage
 	if !validRecognitionPage(input) {
@@ -215,19 +198,11 @@ func (c *AzureExtractor) recognizePage(parent context.Context, input Recognition
 	if previous != nil {
 		instructions += "\n" + recognitionVerificationInstructions
 	}
-	payload, err := json.Marshal(map[string]any{
-		"model": c.deployment, "store": false, "background": false, "max_output_tokens": 16384,
-		"reasoning": map[string]any{"effort": "low"}, "instructions": instructions,
-		"input": []any{map[string]any{"role": "user", "content": []any{
-			map[string]any{"type": "input_text", "text": "SOURCE DATA:\n" + string(source)},
-			map[string]any{"type": "input_image", "image_url": "data:image/png;base64," + base64.StdEncoding.EncodeToString(input.PNG), "detail": "high"},
-		}}},
-		"text": map[string]any{"format": map[string]any{"type": "json_schema", "name": "bulletin_page_recognition", "strict": true, "schema": recognitionSchema()}},
-	})
+	request, err := structuredInput("bulletin_page_recognition", instructions, source, recognitionSchema(), 16384, input.PNG)
 	if err != nil {
 		return result, usage, ErrRecognition
 	}
-	usage, err = c.respond(parent, payload, &result)
+	usage, err = c.respond(parent, request, &result, strconv.Itoa(input.Page), strconv.FormatBool(previous != nil), strconv.FormatBool(input.CompletenessRecheck))
 	if err != nil || result.SemanticSHA256 != "" {
 		if err == nil {
 			err = ErrRecognition
@@ -250,11 +225,6 @@ func (c *AzureExtractor) recognizePage(parent context.Context, input Recognition
 		block.Text, block.Box = value, box
 	}
 	return result, usage, nil
-}
-
-func presentJSON(value json.RawMessage) bool {
-	value = bytes.TrimSpace(value)
-	return len(value) > 0 && !bytes.Equal(value, []byte("null"))
 }
 
 func validRecognitionPage(input RecognitionPage) bool {

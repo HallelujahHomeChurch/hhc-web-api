@@ -21,13 +21,13 @@ func readyUpdatePlan() UpdatePlan {
 	return UpdatePlan{MetadataChoice: "source", Readiness: "ready", ChangeKind: "first", Summary: "已核對來源與保留內容。", Choices: []UpdateChoice{}, Mappings: []SemanticMappingDecision{}}
 }
 
-func updateServer(t *testing.T, plans []any, inspect func(map[string]any)) (*AzureExtractor, *int) {
+func updateServer(t *testing.T, plans []any, inspect func(map[string]any)) (*Extractor, *int) {
 	t.Helper()
 	calls := 0
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var payload map[string]any
-		if r.URL.Path != "/openai/v1/responses" || r.Header.Get("api-key") != "test-key" || json.NewDecoder(r.Body).Decode(&payload) != nil {
-			t.Error("invalid Azure contract")
+		if r.URL.Path != "/fixture" || json.NewDecoder(r.Body).Decode(&payload) != nil {
+			t.Error("invalid fixed request")
 		}
 		if inspect != nil {
 			inspect(payload)
@@ -46,7 +46,7 @@ func updateServer(t *testing.T, plans []any, inspect func(map[string]any)) (*Azu
 		json.NewEncoder(w).Encode(recognitionResponse(plans[index]))
 	}))
 	t.Cleanup(server.Close)
-	client, err := NewAzureExtractor(server.URL, "candidate", "test-key", "", server.Client())
+	client, err := NewExtractor(fixtureInference{server.URL, server.Client()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,10 +66,10 @@ func TestVerifiedUpdatePlanUsesIndependentSourceAndRecordsBeforeSpending(t *test
 		if strings.Contains(string(data), "unused-glyph-catalog-marker") {
 			t.Error("sent the rendering glyph catalog instead of compact source evidence")
 		}
-		if payload["store"] != false || payload["background"] != false {
+		if payload["store"] != nil || payload["background"] != nil {
 			t.Error("provider persistence")
 		}
-		metadataEnum := payload["text"].(map[string]any)["format"].(map[string]any)["schema"].(map[string]any)["properties"].(map[string]any)["metadataChoice"].(map[string]any)["enum"].([]any)
+		metadataEnum := payload["responseSchema"].(map[string]any)["schema"].(map[string]any)["properties"].(map[string]any)["metadataChoice"].(map[string]any)["enum"].([]any)
 		if len(metadataEnum) != 1 || metadataEnum[0] != "source" {
 			t.Error("offered an unavailable metadata action to the model")
 		}
@@ -96,7 +96,7 @@ func TestVerifiedUpdatePlanUsesOriginalCoverForOutlinedSourceIdentity(t *testing
 	input.SourceCoverPNG = recognitionFixture(t).PNG
 	client, calls := updateServer(t, []any{readyUpdatePlan(), readyUpdatePlan()}, func(payload map[string]any) {
 		raw, _ := json.Marshal(payload)
-		if !strings.Contains(string(raw), "input_image") || !strings.Contains(string(raw), "data:image/png;base64,") {
+		if !strings.Contains(string(raw), "images") || !strings.Contains(string(raw), "data:image/png;base64,") {
 			t.Error("outlined source identity lost its original image")
 		}
 	})
@@ -269,7 +269,7 @@ func TestVerifiedUpdateProjectionOmitsTypographyAndReferencesIdenticalSnapshots(
 	base, local := input.Incoming, input.Incoming
 	input.Base, input.Local, input.Published = &base, &local, &base
 	client, _ := updateServer(t, []any{readyUpdatePlan(), readyUpdatePlan()}, func(payload map[string]any) {
-		content := payload["input"].([]any)[0].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string)
+		content := payload["text"].(string)
 		var source map[string]any
 		if json.Unmarshal([]byte(strings.TrimPrefix(content, "SOURCE DATA:\n")), &source) != nil {
 			t.Fatal("invalid source projection")

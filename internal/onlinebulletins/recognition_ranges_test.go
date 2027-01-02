@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-func TestAzureRecognitionSplitsTitleSeparatorAndSpeakerWithinOneNativeRun(t *testing.T) {
+func TestPrivateRecognitionSplitsTitleSeparatorAndSpeakerWithinOneNativeRun(t *testing.T) {
 	input := recognitionFixture(t)
 	input.Page, input.TotalPages = 2, 4
 	// Literal source positions include proportional Latin glyphs outside the title.
@@ -40,7 +40,7 @@ func TestAzureRecognitionSplitsTitleSeparatorAndSpeakerWithinOneNativeRun(t *tes
 		json.NewEncoder(w).Encode(recognitionResponse(proposal))
 	}))
 	defer server.Close()
-	client, err := NewAzureExtractor(server.URL, "candidate", "test-key", "", server.Client())
+	client, err := NewExtractor(fixtureInference{server.URL, server.Client()})
 	if err != nil {
 		t.Fatal(err)
 	}

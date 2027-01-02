@@ -6,8 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
+
 	"strings"
 	"testing"
 	"time"
@@ -63,12 +62,8 @@ func updateTestJSON(t *testing.T, v any) []byte {
 
 func verifiedUpdateForTest(t *testing.T, input onlinebulletins.UpdateInput) onlinebulletins.UpdateEvidence {
 	t.Helper()
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		plan := onlinebulletins.UpdatePlan{MetadataChoice: "source", Readiness: "ready", ChangeKind: "layout", Summary: "核對完成", Choices: []onlinebulletins.UpdateChoice{}, Mappings: []onlinebulletins.SemanticMappingDecision{}}
-		json.NewEncoder(w).Encode(map[string]any{"status": "completed", "model": onlinebulletins.RecognitionModelName, "usage": map[string]any{"input_tokens": 100, "output_tokens": 100}, "output": []any{map[string]any{"type": "message", "status": "completed", "content": []any{map[string]any{"type": "output_text", "text": string(updateTestJSON(t, plan))}}}}})
-	}))
-	t.Cleanup(server.Close)
-	client, err := onlinebulletins.NewAzureExtractor(server.URL, "test", "test", "", server.Client())
+	plan := onlinebulletins.UpdatePlan{MetadataChoice: "source", Readiness: "ready", ChangeKind: "layout", Summary: "核對完成", Choices: []onlinebulletins.UpdateChoice{}, Mappings: []onlinebulletins.SemanticMappingDecision{}}
+	client, err := onlinebulletins.NewExtractor(bulletinFixture(func() string { return string(updateTestJSON(t, plan)) }))
 	if err != nil {
 		t.Fatal(err)
 	}
