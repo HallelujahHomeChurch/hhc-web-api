@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Route manifest-only changes without application verification."""
 import importlib.util
+import hashlib
 import re
 from pathlib import Path
 import subprocess
@@ -34,7 +35,19 @@ def validate_transition(event, base, head):
             raise ValueError('Runtime manifest must remain present')
         text = result.stdout
         return runtime_env.parse(text)
-    before, after = read(base), read(head)
+    # The old reviewed manifest contained provider metadata now forbidden
+    # even as an override. Only the exact removal, alongside the normal
+    # template release, can cross this boundary. The new file must parse.
+    after = read(head)
+    def digest(sha):
+        return hashlib.sha256(subprocess.check_output(['git', 'show', sha + ':infra/runtime-env.json'])).hexdigest()
+    if (digest(head) == "8b756e615e524ae54eaec02b4505cf3b5479ad3fef49a839095bd133f33ac51f"
+            and digest(base) == "491480620b1f702148ea96abc245180089eadccb13267b5e23f8ad436d3c1858"):
+        changes = subprocess.check_output(['git', 'diff', '--name-only', base, head], text=True).splitlines()
+        if not {'infra/main.bicep', 'infra/private-ai.json', '.github/workflows/release.yml'} <= set(changes):
+            raise ValueError('Full template release required')
+        return
+    before = read(base)
     if any(not set(owned) <= set(after[target]) for target, owned in before.items()):
         raise ValueError('Use null tombstones; do not delete owned keys')
 

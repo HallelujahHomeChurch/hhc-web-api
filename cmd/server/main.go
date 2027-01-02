@@ -120,12 +120,12 @@ func run() error {
 	var previewer httpapi.TranslationPreviewer
 	var summaryGenerator publication.SummaryGenerator
 	if cfg.Translation.Enabled {
-		generator := translation.NewAzureOpenAI(cfg.Translation.AzureEndpoint, cfg.Translation.AzureDeployment, cfg.Translation.AzureAPIKey, http.DefaultClient, cfg.Translation.ProviderTimeout, cfg.Translation.AzureRAIPolicy)
-		if err := generator.ConfigurePrimary(os.Getenv); err != nil {
+		generator, err := translation.NewPrivateAI(os.Getenv, cfg.Translation.ProviderTimeout)
+		if err != nil {
 			slog.Warn("AI configuration unavailable, translation and summary disabled")
 		} else {
 			aiService := translation.NewService(contentService, service, generator, repository, translation.ServiceConfig{
-				PrivateAI: cfg.Translation.PrivateAI, Deployment: cfg.Translation.AzureDeployment, HandlerTimeout: cfg.Translation.HandlerTimeout, SourceCharLimit: cfg.Translation.SourceCharLimit,
+				HandlerTimeout: cfg.Translation.HandlerTimeout, SourceCharLimit: cfg.Translation.SourceCharLimit,
 				ActorLimit: cfg.Translation.ActorLimit, DeploymentLimit: cfg.Translation.DeploymentLimit,
 				ActorDailyLimit: cfg.Translation.ActorDailyLimit, DeploymentDailyLimit: cfg.Translation.DeploymentDailyLimit, Cooldown: cfg.Translation.Cooldown, Now: time.Now,
 			}, engagementClient)
@@ -144,14 +144,6 @@ func run() error {
 		WithMemberLegalEnforcement(cfg.MemberLegalEnforcementEnabled, accountClient).
 		WithAssetDownloads(assetClient).
 		WithBulletinWatermark(repository, accountClient, strings.TrimSpace(os.Getenv("BULLETIN_WATERMARK_PRIVACY_VERSION")))
-	if assistant := configuredAssistant(os.Getenv, repository); assistant != nil {
-		if os.Getenv("STAFF_ASSISTANT_CONSOLE_ENABLED") == "true" {
-			handler.WithConsoleAssistant(assistant)
-		}
-		if os.Getenv("STAFF_ASSISTANT_REGISTRATION_ENABLED") == "true" {
-			handler.WithStaffAssistant(assistant)
-		}
-	}
 	var recordingService *recordings.Service
 	if cfg.MediaBaseURL != "" {
 		key, _ := hex.DecodeString(cfg.MediaWatermarkKeyHex)

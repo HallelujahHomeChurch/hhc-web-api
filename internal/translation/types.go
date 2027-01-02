@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/HallelujahHomeChurch/hhc-web-api/internal/airesponses"
 	"time"
 )
 
@@ -39,18 +40,19 @@ type Reservation struct {
 }
 
 type Request struct {
-	ReasoningEffort string
-	Purpose         string
-	Module          string
-	SourceLocale    string
-	TargetLocale    string
-	Fields          map[string]string
+	Purpose      string
+	Module       string
+	SourceLocale string
+	TargetLocale string
+	Fields       map[string]string
 }
 
 type Result struct {
-	Provider, Deployment string
-	Fields               map[string]string
-	TitleRule            *TitleRuleResult
+	Revision, RequestID, AttemptID string
+	Usage                          *airesponses.Usage
+	Provider, Deployment           string
+	Fields                         map[string]string
+	TitleRule                      *TitleRuleResult
 }
 
 type TitleRuleResult struct {
@@ -101,18 +103,19 @@ type Preview struct {
 }
 
 type AuditEvent struct {
-	Action         string
-	ResourceType   string
-	ResourceID     string
-	Actor          string
-	SourceVersion  int64
-	SourceLocale   string
-	TargetLocale   string
-	Provider       string
-	Deployment     string
-	PromptVersion  string
-	CharacterCount int
-	Duration       time.Duration
-	Outcome        string
-	CreatedAt      time.Time
+	Revision, RequestID, AttemptID string
+	Action                         string
+	ResourceType                   string
+	ResourceID                     string
+	Actor                          string
+	SourceVersion                  int64
+	SourceLocale                   string
+	TargetLocale                   string
+	Provider                       string
+	Deployment                     string
+	PromptVersion                  string
+	CharacterCount                 int
+	Duration                       time.Duration
+	Outcome                        string
+	CreatedAt                      time.Time
 }

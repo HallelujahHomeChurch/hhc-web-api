@@ -32,12 +32,8 @@ def parse(text):
         for name, entry in overrides.items():
             if not re.fullmatch(r'[A-Z_][A-Z0-9_]*', name):
                 raise ValueError('Invalid environment name')
-            if name.startswith(('HHC_AI_', 'CMS_OPENAI_', 'STAFF_ASSISTANT_', 'AZURE_OPENAI_')) and name != 'AZURE_OPENAI_DEPLOYMENT':
+            if name.startswith(('HHC_AI_', 'CMS_OPENAI_', 'STAFF_ASSISTANT_', 'AZURE_OPENAI_')):
                 raise ValueError('AI routes require the normal release process')
-            if name == 'AZURE_OPENAI_DEPLOYMENT':
-                deployment = entry.get('value') if isinstance(entry, dict) else None
-                if not isinstance(deployment, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,63}', deployment):
-                    raise ValueError('AI deployment metadata requires a literal model name')
             if name == 'RELEASE':
                 raise ValueError('RELEASE is reserved for immutable artifact identity')
             if name in ('BULLETIN_EXTRACTION_ENABLED', 'BULLETIN_AUTO_EXTRACTION_ENABLED', 'BULLETIN_LLM_EXTRACTION_ENABLED') and entry not in ({'value': 'true'}, {'value': 'false'}):
@@ -49,7 +45,7 @@ def parse(text):
             value = next(iter(entry.values()))
             if not isinstance(value, str) or '\0' in value:
                 raise ValueError('Invalid environment value')
-            if 'secretRef' in entry and value in ('azure-openai-api-key', 'ai-cms-token', 'ai-assistant-token', 'ai-pdf-token'):
+            if 'secretRef' in entry and (value.startswith('ai-') or value == 'azure-openai-api-key'):
                 raise ValueError('AI credentials may only be bound by the normal release')
             if 'secretRef' in entry and not re.fullmatch(r'[a-z0-9][a-z0-9-]*', value):
                 raise ValueError('Invalid secret reference')
@@ -64,8 +60,7 @@ def export_flags():
     desired = load()
     flags = [('hhc-web-api', 'BULLETIN_AUTO_EXTRACTION_ENABLED'),
              ('hhc-web-bulletin-extractor', 'BULLETIN_EXTRACTION_ENABLED'),
-             ('hhc-web-api', 'BULLETIN_LLM_EXTRACTION_ENABLED'),
-             ('hhc-web-api', 'AZURE_OPENAI_DEPLOYMENT')]
+             ('hhc-web-api', 'BULLETIN_LLM_EXTRACTION_ENABLED')]
     api_llm = desired['hhc-web-api'].get('BULLETIN_LLM_EXTRACTION_ENABLED')
     job_llm = desired['hhc-web-bulletin-extractor'].get('BULLETIN_LLM_EXTRACTION_ENABLED')
     if api_llm != job_llm:
@@ -181,7 +176,9 @@ def deploy():
     previous = parse(subprocess.check_output(['git', 'show', base + ':infra/runtime-env.json'], text=True))
     # Model routing and the PDF job deadline must change in a normal release.
     for name, values in desired.items():
-        for key in ('BULLETIN_LLM_EXTRACTION_ENABLED', 'AZURE_OPENAI_DEPLOYMENT'):
+        for key in set(previous[name]) | set(values):
+            if key != 'BULLETIN_LLM_EXTRACTION_ENABLED' and not key.startswith(('HHC_AI_', 'CMS_OPENAI_', 'STAFF_ASSISTANT_', 'AZURE_OPENAI_')):
+                continue
             if previous[name].get(key) != values.get(key):
                 raise ValueError('AI activation changes require the normal release')
     if any(not set(previous[name]).issubset(values) for name, values in desired.items()):

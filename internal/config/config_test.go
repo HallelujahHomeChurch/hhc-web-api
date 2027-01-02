@@ -139,39 +139,13 @@ func TestTranslationConfigurationDefaultsDisabledWithoutAzureValues(t *testing.T
 	}
 }
 
-func TestTranslationEnabledRequiresAzureConfiguration(t *testing.T) {
-	tests := []struct {
-		name       string
-		endpoint   string
-		deployment string
-		key        string
-		policy     string
-		wantErr    bool
-	}{
-		{name: "valid", endpoint: "https://example.openai.azure.com", deployment: "cms-translator", key: "test-key", policy: "hhc-cms-translation-v1"},
-		{name: "missing endpoint", deployment: "cms-translator", key: "test-key", policy: "hhc-cms-translation-v1", wantErr: true},
-		{name: "non-HTTPS endpoint", endpoint: "http://example.openai.azure.com", deployment: "cms-translator", key: "test-key", policy: "hhc-cms-translation-v1", wantErr: true},
-		{name: "missing deployment", endpoint: "https://example.openai.azure.com", key: "test-key", policy: "hhc-cms-translation-v1", wantErr: true},
-		{name: "missing key", endpoint: "https://example.openai.azure.com", deployment: "cms-translator", policy: "hhc-cms-translation-v1", wantErr: true},
-		{name: "missing policy", endpoint: "https://example.openai.azure.com", deployment: "cms-translator", key: "test-key", wantErr: true},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Setenv("DATABASE_URL", "postgres://example")
-			t.Setenv("CMS_TRANSLATION_ENABLED", "true")
-			t.Setenv("AZURE_OPENAI_ENDPOINT", tt.endpoint)
-			t.Setenv("AZURE_OPENAI_DEPLOYMENT", tt.deployment)
-			t.Setenv("AZURE_OPENAI_API_KEY", tt.key)
-			t.Setenv("AZURE_OPENAI_RAI_POLICY", tt.policy)
-
-			cfg, err := Load()
-			if (err != nil) != tt.wantErr {
-				t.Fatalf("Load() error = %v, wantErr %t", err, tt.wantErr)
-			}
-			if err == nil && (!cfg.Translation.Enabled || cfg.Translation.AzureEndpoint != tt.endpoint || cfg.Translation.AzureDeployment != tt.deployment || cfg.Translation.AzureAPIKey != tt.key || cfg.Translation.AzureRAIPolicy != tt.policy) {
-				t.Fatalf("unexpected translation config: %#v", cfg.Translation)
-			}
-		})
+func TestTranslationUnavailableCannotPreventWebsiteStartup(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://example")
+	t.Setenv("CMS_TRANSLATION_ENABLED", "true")
+	t.Setenv("HHC_AI_URL", "")
+	cfg, err := Load()
+	if err != nil || !cfg.Translation.Enabled {
+		t.Fatalf("unexpected website config failure %v", err)
 	}
 }
 

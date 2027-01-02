@@ -25,7 +25,7 @@ settings = {
     "CMS_PRIVATE_SERVICE_VERSIONS":"{}","CMS_PRIVATE_SERVICE_PREVIOUS_VERSIONS":"{}","CMS_DAPR_ENABLED":"true","CMS_DAPR_PREVIOUS_ENABLED":"true",
     "PREVIOUS_WORKER_REVISION":"","PREVIOUS_WORKER_IMAGE_REF":"","PREVIOUS_WATERMARK_JOB_IMAGE_REF":previous_api,"PREVIOUS_WATERMARK_JOB_RELEASE":fallback["runtimeRelease"],
     "BULLETIN_WORKER_IDENTITY_ENABLED":"false","BULLETIN_WORKER_ASSET_AUTH":"dapr","BULLETIN_WATERMARK_PRIVACY_VERSION":"fixture","RUNTIME_CPU":"0.5","RUNTIME_MEMORY":"1Gi",
-    "BULLETIN_EXTRACTOR_ASSET_AUDIENCE":"api://fixture","PDF_ROUTE_CHANGED":"false",
+    "BULLETIN_EXTRACTOR_ASSET_AUDIENCE":"api://fixture",
 }
 saved = {"generation":"123-1","pending":pending,"release":fallback,"rollbackStarted":False,"fallbackProtected":True,
          "capture":{"revision":previous,"candidateRevision":candidate,"attempts":[{"generation":"123-1","revision":candidate,"release":pending}],

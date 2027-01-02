@@ -4,6 +4,8 @@ import copy
 import json
 import os
 import re
+import runpy
+from pathlib import Path
 import subprocess
 import sys
 from deployment_config import required, resource_scope, valid_image
@@ -43,6 +45,12 @@ def restore(resource, revision, image, internal_ingress=None, dapr=None):
                 entry['secretRef'] = reference[len(prefix):]
             else:
                 raise ValueError('Predecessor references an unknown secret')
+    ai = runpy.run_path(str(Path(__file__).with_name('private-ai.py')))
+    cfg = json.loads(ai['FILE'].read_text())
+    if ai['check_route'](cfg, containers[0].get('env', [])):
+        if resource != 'hhc-web-api':
+            raise ValueError('Ineligible inference consumer')
+        ai['check_identity'](cfg, current['properties']['configuration']['secrets'], current['identity'])
     suffix = 'rollback-' + os.environ['GITHUB_RUN_ID'] + '-' + os.environ['GITHUB_RUN_ATTEMPT']
     if not re.fullmatch(r'rollback-[0-9]+-[0-9]+', suffix):
         raise ValueError('Invalid recovery revision identity')

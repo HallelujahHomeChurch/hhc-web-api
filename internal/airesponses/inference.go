@@ -80,6 +80,14 @@ func prefix(purpose string) string {
 	return "HHC_AI_" + strings.ToUpper(strings.ReplaceAll(purpose, "-", "_"))
 }
 func New(getenv func(string) string, purpose string) (*Client, error) {
+	if getenv == nil {
+		return nil, ErrUnavailable
+	}
+	for _, key := range []string{"OPENAI_API_KEY", "AZURE_OPENAI_API_KEY", "AZURE_OPENAI_ENDPOINT", "CMS_OPENAI_API_KEY", "HHC_AI_CMS_TOKEN", "HHC_AI_PDF_TOKEN", "HHC_AI_ASSISTANT_TOKEN", "STAFF_ASSISTANT_AZURE_API_KEY"} {
+		if getenv(key) != "" {
+			return nil, ErrUnavailable
+		}
+	}
 	origin := getenv("HHC_AI_URL")
 	if fmt.Sprintf("%x", sha256.Sum256([]byte(origin))) != originPin {
 		return nil, ErrUnavailable
@@ -160,6 +168,37 @@ func (in Input) valid() bool {
 	}
 	return true
 }
+
+// Null usage and cost mean unknown, never a zero-value estimate. Reject
+// missing accounting fields before decoding into Go numeric zero values.
+func validAccounting(raw []byte) bool {
+	var payload struct {
+		Receipts []map[string]json.RawMessage `json:"receipts"`
+	}
+	if json.Unmarshal(raw, &payload) != nil || payload.Receipts == nil {
+		return false
+	}
+	for _, r := range payload.Receipts {
+		for key, fields := range map[string][]string{"cost": {"currency", "micros"}, "usage": {"inputTokens", "outputTokens"}} {
+			if string(r[key]) == "null" {
+				continue
+			}
+			var values map[string]json.RawMessage
+			if json.Unmarshal(r[key], &values) != nil {
+				return false
+			}
+			for _, field := range fields {
+				if values[field] == nil || string(values[field]) == "null" {
+					return false
+				}
+			}
+			if v, ok := values["reasoningTokens"]; ok && string(v) == "null" {
+				return false
+			}
+		}
+	}
+	return true
+}
 func (p *inferenceEndpoint) validReceipts(id string, receipts []Receipt) bool {
 	if len(receipts) > 8 || p.revision != "" && len(receipts) > 1 {
 		return false
@@ -213,7 +252,7 @@ func (c *Client) Infer(ctx context.Context, id string, input Input, max int64) (
 	var out Inference
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
-	if decoder.Decode(&out) != nil || decoder.Decode(new(any)) != io.EOF || !p.validReceipts(id, out.Receipts) {
+	if decoder.Decode(&out) != nil || decoder.Decode(new(any)) != io.EOF || !validAccounting(raw) || !p.validReceipts(id, out.Receipts) {
 		return Inference{}, ErrUnknown
 	}
 	if res.StatusCode != http.StatusOK {
