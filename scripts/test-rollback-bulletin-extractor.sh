@@ -8,7 +8,10 @@ import copy,json,os,pathlib,subprocess,sys,tempfile,unittest
 IMAGE='example.azurecr.io/example/hhc-web-bulletin-extractor@sha256:'+'a'*64
 ID='/subscriptions/11111111-1111-4111-8111-111111111111/resourceGroups/example-group/providers/Microsoft.App/jobs/hhc-web-bulletin-extractor'
 API=ID.split('/providers/')[0]+'/providers/Microsoft.ManagedIdentity/userAssignedIdentities/hhc-web-api-identity'
-PDF=ID.split('/resourceGroups/')[0]+'/resourceGroups/hhc-ai-api/providers/Microsoft.ManagedIdentity/userAssignedIdentities/hhc-ai-api-caller-pdf'
+import shutil
+PREFIX=ID.split('/resourceGroups/')[0]+'/resourceGroups/hhc-ai/providers/Microsoft.ManagedIdentity/userAssignedIdentities/hhc-ai-caller-'
+CFG=json.loads(pathlib.Path('infra/private-ai.json').read_text())
+CFG.update(translation='a'*32,summary='b'*32,recognition='c'*32,classification='d'*32)
 STUB='''
 import json,os,pathlib,sys
 args=sys.argv[1:];p=pathlib.Path(os.environ['STATE']);s=json.loads(p.read_text())
@@ -52,7 +55,10 @@ class Recovery(unittest.TestCase):
    root=pathlib.Path(d);(root/'snapshot').write_text(json.dumps(snapshot));(root/'state').write_text(json.dumps({'wrong':wrong,'route':route,'current':current}))
    (root/'az').write_text('#!'+sys.executable+'\n'+STUB);(root/'az').chmod(0o755)
    env={**os.environ,'PATH':d+os.pathsep+os.environ['PATH'],'STATE':str(root/'state'),'RESOURCE_GROUP':'example-group','PREVIOUS_EXTRACTOR_IMAGE_REF':IMAGE,'PREVIOUS_EXTRACTOR_SNAPSHOT':str(root/'snapshot'),**overrides}
-   r=subprocess.run(['bash','scripts/rollback-bulletin-extractor.sh']+(['--route-only'] if route else []),env=env,text=True,capture_output=True,timeout=20)
+   for folder in ['scripts','infra']:(root/folder).mkdir()
+   for script in ['deployment_config.py','private-ai.py','rollback-bulletin-extractor.sh']:shutil.copy(pathlib.Path('scripts')/script,root/'scripts')
+   (root/'infra/private-ai.json').write_text(json.dumps(CFG))
+   r=subprocess.run(['bash','scripts/rollback-bulletin-extractor.sh']+(['--route-only'] if route else []),cwd=d,env=env,text=True,capture_output=True,timeout=20)
    return r,json.loads((root/'state').read_text())
  def test_restores_both_trigger_kinds_and_activation(self):
   for trigger in ['Schedule','Event']:
@@ -60,30 +66,25 @@ class Recovery(unittest.TestCase):
     r,s=self.run_recovery(trigger);self.assertEqual(r.returncode,0,r.stderr);p=s['body']['properties'];self.assertEqual(p['configuration']['triggerType'],trigger);self.assertEqual(p['template']['containers'][0]['image'],IMAGE);self.assertEqual(p['template']['containers'][0]['env'][0]['value'],'true')
  def test_private_predecessor_identity_restored(self):
   def private(s):
-   s['identity']['userAssignedIdentities'][PDF]={}
-   s['properties']['configuration']['secrets'].append({'name':'ai-pdf-token','identity':PDF,'keyVaultUrl':'https://vault.invalid/secrets/pdf'})
-   s['properties']['template']['containers'][0]['env'].append({'name':'HHC_AI_PDF_TOKEN','secretRef':'ai-pdf-token'})
-  def staged(s):
-   private(s)
-   s['properties']['template']['containers'][0]['env'].pop()
-  r,s=self.run_recovery('Event',staged)
-  self.assertEqual(r.returncode,0,r.stderr)
+   env=s['properties']['template']['containers'][0]['env']
+   env.append(dict(name='HHC_AI_URL',value=CFG['origin']))
+   for key in ['recognition','classification']:
+    s['identity']['userAssignedIdentities'][PREFIX+key]={}
+    env.append(dict(name='HHC_AI_'+key.upper()+'_TOKEN',secretRef='ai-'+key+'-token'))
+    s['properties']['configuration']['secrets'].append(dict(name='ai-'+key+'-token',identity=PREFIX+key,keyVaultUrl='https://example-legacy-kv.vault.azure.net/secrets/hhc-ai-'+key+'-token/'+CFG[key]))
   r,s=self.run_recovery('Event',private)
   self.assertEqual(r.returncode,0,r.stderr)
-  self.assertEqual(s['body']['identity']['userAssignedIdentities'],{API:{},PDF:{}})
-  r,s=self.run_recovery('Event',lambda s:s['identity']['userAssignedIdentities'].update({'unexpected':{}}))
+  self.assertEqual(s['body']['identity']['userAssignedIdentities'],{API:{},PREFIX+'classification':{},PREFIX+'recognition':{}})
+  for change in (lambda s:s['identity']['userAssignedIdentities'].update({'unexpected':{}}),
+                 lambda s:s['properties']['configuration']['secrets'][-1].update(identity=API),
+                 lambda s:s['properties']['template']['containers'][0]['env'].pop()):
+   r,s=self.run_recovery('Event',lambda s:(private(s),change(s)))
+   self.assertNotEqual(r.returncode,0)
+   self.assertNotIn('body',s)
+ def test_old_route_cannot_return(self):
+  r,s=self.run_recovery('Event',route=True)
   self.assertNotEqual(r.returncode,0)
   self.assertNotIn('body',s)
- def test_route_recovery_preserves_compatible_consumer(self):
-  r,s=self.run_recovery("Event",route=True)
-  self.assertEqual(r.returncode,0,r.stderr)
-  container=s["body"]["properties"]["template"]["containers"][0]
-  self.assertEqual(container["image"],IMAGE[:-64]+"b"*64)
-  self.assertIn("AZURE_OPENAI_API_KEY",[e["name"] for e in container["env"]])
-  self.assertNotIn("HHC_AI_PDF_TOKEN",[e["name"] for e in container["env"]])
-  self.assertEqual([e["name"] for e in container["env"]],["BULLETIN_EXTRACTION_ENABLED","DATABASE_URL","AZURE_OPENAI_API_KEY","BULLETIN_LLM_EXTRACTION_ENABLED","NEW_OPTION"])
-  self.assertEqual(container["env"][-2]["value"],"true")
-  self.assertEqual(container["env"][-1]["value"],"keep")
  def test_invalid_snapshots_do_not_write(self):
   for mutate in [lambda s:s.update(id=ID+'-other'),lambda s:s['properties']['configuration'].update(triggerType='Manual'),lambda s:s['properties']['configuration'].update(dapr={'enabled':True}),lambda s:s['properties']['configuration'].update(identitySettings=[{'lifecycle':'None'}]),lambda s:s['properties']['template']['containers'][0].update(imageType='Unknown'),lambda s:s['properties']['configuration']['secrets'][0].update(value='do-not-persist')]:
    r,s=self.run_recovery(mutate=mutate);self.assertNotEqual(r.returncode,0);self.assertNotIn('body',s)

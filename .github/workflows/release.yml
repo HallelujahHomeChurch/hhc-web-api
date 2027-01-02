@@ -155,15 +155,11 @@ jobs:
       AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
       BULLETIN_WATERMARK_PRIVACY_VERSION: ${{ vars.BULLETIN_WATERMARK_PRIVACY_VERSION }}
       CMS_TRANSLATION_ENABLED: "true"
-      AZURE_OPENAI_ENDPOINT: ${{ secrets.AZURE_OPENAI_ENDPOINT }}
-      AZURE_OPENAI_DEPLOYMENT: ${{ secrets.AZURE_OPENAI_DEPLOYMENT }}
       BROADCAST_WRITERS_ENABLED: ${{ vars.BROADCAST_WRITERS_ENABLED || 'false' }}
       STUDIO_WRITERS_ENABLED: ${{ vars.STUDIO_WRITERS_ENABLED || 'false' }}
       VIDEO_INTERACTIONS_ENABLED: ${{ vars.VIDEO_INTERACTIONS_ENABLED || 'false' }}
       VIDEO_ANALYTICS_ENABLED: ${{ vars.VIDEO_ANALYTICS_ENABLED || 'false' }}
       VIDEO_MEDIA_BASE_URL: ${{ secrets.VIDEO_MEDIA_BASE_URL }}
-      AZURE_OPENAI_ACCOUNT_NAME: ${{ secrets.AZURE_OPENAI_ACCOUNT_NAME }}
-      AZURE_OPENAI_RAI_POLICY: "hhc-cms-translation-v1"
       RELEASE_PUBLIC_EXPECTATION: ${{ vars.RELEASE_PUBLIC_EXPECTATION || 'normal' }}
       RELEASE_CONFIRMATION: ${{ github.event_name == 'push' && 'deploy-hhc-web-api-production' || inputs.confirmation }}
     steps:
@@ -186,10 +182,7 @@ jobs:
             exit 1
           fi
           [[ "$BULLETIN_LLM_EXTRACTION_ENABLED" == false || "$BULLETIN_LLM_EXTRACTION_ENABLED" == true ]] || exit 1
-          private_ai="$(python3 scripts/private-ai.py)"
-          if [[ "$BULLETIN_LLM_EXTRACTION_ENABLED" == true && "$(python3 scripts/private-ai.py --pdf)" != true ]]; then
-            [[ "$BULLETIN_EXTRACTION_ENABLED" == true && -n "$AZURE_OPENAI_ENDPOINT" && -n "$AZURE_OPENAI_DEPLOYMENT" ]] || exit 1
-          fi
+          python3 scripts/private-ai.py --release
           if [[ "$BULLETIN_LLM_EXTRACTION_ENABLED" == true ]]; then
             [[ "$BULLETIN_EXTRACTION_ENABLED" == true ]] || exit 1
           fi
@@ -201,28 +194,11 @@ jobs:
           for name in AZURE_CLIENT_ID AZURE_TENANT_ID AZURE_SUBSCRIPTION_ID; do
             test -n "${!name:-}" || { echo "Missing repository variable: ${name}" >&2; exit 1; }
           done
-          translation_configured=false
-          if [[ "$private_ai" == true ]]; then translation_configured=true; fi
-          if [[ -n "$AZURE_OPENAI_ENDPOINT" || -n "$AZURE_OPENAI_DEPLOYMENT" ]]; then
-            test -n "$AZURE_OPENAI_ENDPOINT" && test -n "$AZURE_OPENAI_DEPLOYMENT" || {
-              echo "AZURE_OPENAI_ENDPOINT and AZURE_OPENAI_DEPLOYMENT must be configured together" >&2
-              exit 1
-            }
-            case "$AZURE_OPENAI_ENDPOINT" in
-              https://*) ;;
-              *) echo "AZURE_OPENAI_ENDPOINT must use HTTPS" >&2; exit 1 ;;
-            esac
-            translation_configured=true
-          fi
           case "$CMS_TRANSLATION_ENABLED" in
             false) ;;
             true) ;;
             *) echo "CMS_TRANSLATION_ENABLED must be true or false" >&2; exit 1 ;;
           esac
-          if [[ "$CMS_TRANSLATION_ENABLED" == "true" && "$translation_configured" != "true" ]]; then
-            echo "Azure OpenAI provider configuration is required when CMS translation is enabled" >&2
-            exit 1
-          fi
           case "$VIDEO_ANALYTICS_ENABLED" in
             true|false) ;;
             *) echo "VIDEO_ANALYTICS_ENABLED must be true or false" >&2; exit 1 ;;
@@ -489,21 +465,6 @@ jobs:
           [[ "$(az role assignment list --scope "$runtime_vault" --assignee-object-id "$runtime_principal" --query "[?roleDefinitionName=='Key Vault Secrets User'] | length(@)" -o tsv --only-show-errors)" == "1" ]]
           [[ "$(az role assignment list --scope "$migration_vault" --assignee-object-id "$migration_principal" --query "[?roleDefinitionName=='Key Vault Secrets User'] | length(@)" -o tsv --only-show-errors)" == "1" ]]
           [[ "$(az keyvault show -g "$RESOURCE_GROUP" -n "$LEGACY_KEY_VAULT_NAME" --query "properties.accessPolicies[?objectId=='${runtime_principal}'] | length(@)" -o tsv --only-show-errors)" == "0" ]]
-          if [[ -n "$AZURE_OPENAI_ENDPOINT" && -n "$AZURE_OPENAI_DEPLOYMENT" ]]; then
-            account_id="$(az cognitiveservices account show -g "$RESOURCE_GROUP" -n "$AZURE_OPENAI_ACCOUNT_NAME" --query id -o tsv --only-show-errors)"
-            test -n "$account_id"
-            if [[ "$BULLETIN_LLM_EXTRACTION_ENABLED" == true ]]; then
-              az cognitiveservices account deployment show -g "$RESOURCE_GROUP" -n "$AZURE_OPENAI_ACCOUNT_NAME" --deployment-name hhc-bulletin-ai -o json --only-show-errors | jq -e '.properties.provisioningState == "Succeeded" and .properties.model.name == "gpt-6.1-terra" and .properties.model.version == "2026-10-26" and .properties.versionUpgradeOption == "NoAutoUpgrade"' >/dev/null
-            fi
-            if [[ "$AZURE_OPENAI_DEPLOYMENT" == hhc-content-ai ]]; then
-              az cognitiveservices account deployment show -g "$RESOURCE_GROUP" -n "$AZURE_OPENAI_ACCOUNT_NAME" --deployment-name hhc-content-ai -o json --only-show-errors | jq -e '.properties.provisioningState == "Succeeded" and .properties.model.name == "gpt-6-luna" and .properties.model.version == "2026-09-22" and .properties.versionUpgradeOption == "NoAutoUpgrade"' >/dev/null
-            fi
-            if [[ "$(python3 scripts/private-ai.py)" == false || "$(python3 scripts/private-ai.py --pdf)" == false ]]; then
-            translation_secret_name="$(az keyvault secret show --vault-name "$RUNTIME_KEY_VAULT_NAME" \
-              --name hhc-web-azure-openai-api-key --query name --output tsv --only-show-errors)"
-            [[ "$translation_secret_name" == "hhc-web-azure-openai-api-key" ]]
-            fi
-          fi
           if [[ -n "$VIDEO_MEDIA_BASE_URL" ]]; then
             video_secret_name="$(az keyvault secret show --vault-name "$RUNTIME_KEY_VAULT_NAME" \
               --name member-video-watermark-key-hex --query name --output tsv --only-show-errors)"
@@ -623,7 +584,7 @@ jobs:
             --parameters "@$RUNNER_TEMP/cms-private-parameters.json" \
             --parameters enableGatewayLocationsAlias="$CMS_LOCATIONS_ENABLED" gatewayLocationsSecretVersion="$CMS_LOCATIONS_VERSION" cmsPrivateServiceVersions="$CMS_PRIVATE_SERVICE_VERSIONS" cmsDaprEnabled="$CMS_DAPR_ENABLED" auditPrivateHTTPS="$CMS_AUDIT_PRIVATE_HTTPS" assetPrivateHTTPS="$CMS_ASSET_PRIVATE_HTTPS" \
             --parameters bulletinAutoExtractionEnabled="$BULLETIN_AUTO_EXTRACTION_ENABLED" \
-            --parameters migrationImage="$IMAGE_REF" runtimeImage="$IMAGE_REF" watermarkWorkerImage="$WATERMARK_IMAGE_REF" runtimeCpu="$RUNTIME_CPU" runtimeMemory="$RUNTIME_MEMORY" bulletinWatermarkPrivacyVersion="$BULLETIN_WATERMARK_PRIVACY_VERSION" release="$GITHUB_SHA" deployRuntime=true deployWatermarkWorker=false deployWatermarkJob=true bulletinWorkerIdentityEnabled=true provisionPermissions=false retainLegacyRuntimeSecret=false cmsTranslationEnabled="$CMS_TRANSLATION_ENABLED" azureOpenAIEndpoint="$AZURE_OPENAI_ENDPOINT" azureOpenAIDeployment="$AZURE_OPENAI_DEPLOYMENT" bulletinLLMExtractionEnabled="$BULLETIN_LLM_EXTRACTION_ENABLED" videoMediaBaseURL="$VIDEO_MEDIA_BASE_URL" broadcastWritersEnabled="$BROADCAST_WRITERS_ENABLED" studioWritersEnabled="$STUDIO_WRITERS_ENABLED" videoInteractionsEnabled="$VIDEO_INTERACTIONS_ENABLED" videoAnalyticsEnabled="$VIDEO_ANALYTICS_ENABLED" deployBulletinExtractor=true bulletinExtractorImage="$EXTRACTOR_IMAGE_REF" bulletinExtractionEnabled="$BULLETIN_EXTRACTION_ENABLED" bulletinExtractorAssetAudience="$BULLETIN_EXTRACTOR_ASSET_AUDIENCE" \
+            --parameters migrationImage="$IMAGE_REF" runtimeImage="$IMAGE_REF" watermarkWorkerImage="$WATERMARK_IMAGE_REF" runtimeCpu="$RUNTIME_CPU" runtimeMemory="$RUNTIME_MEMORY" bulletinWatermarkPrivacyVersion="$BULLETIN_WATERMARK_PRIVACY_VERSION" release="$GITHUB_SHA" deployRuntime=true deployWatermarkWorker=false deployWatermarkJob=true bulletinWorkerIdentityEnabled=true provisionPermissions=false retainLegacyRuntimeSecret=false cmsTranslationEnabled="$CMS_TRANSLATION_ENABLED" bulletinLLMExtractionEnabled="$BULLETIN_LLM_EXTRACTION_ENABLED" videoMediaBaseURL="$VIDEO_MEDIA_BASE_URL" broadcastWritersEnabled="$BROADCAST_WRITERS_ENABLED" studioWritersEnabled="$STUDIO_WRITERS_ENABLED" videoInteractionsEnabled="$VIDEO_INTERACTIONS_ENABLED" videoAnalyticsEnabled="$VIDEO_ANALYTICS_ENABLED" deployBulletinExtractor=true bulletinExtractorImage="$EXTRACTOR_IMAGE_REF" bulletinExtractionEnabled="$BULLETIN_EXTRACTION_ENABLED" bulletinExtractorAssetAudience="$BULLETIN_EXTRACTOR_ASSET_AUDIENCE" \
             --validation-level Provider \
             --result-format FullResourcePayloads \
             --no-pretty-print \
@@ -650,7 +611,7 @@ jobs:
             --resource-group "$RESOURCE_GROUP" \
             --template-file infra/main.bicep \
             --parameters "@$RUNNER_TEMP/cms-private-parameters.json" \
-            --parameters migrationImage="$IMAGE_REF" runtimeImage="$IMAGE_REF" watermarkWorkerImage="$WATERMARK_IMAGE_REF" runtimeCpu="$RUNTIME_CPU" runtimeMemory="$RUNTIME_MEMORY" bulletinWatermarkPrivacyVersion="$BULLETIN_WATERMARK_PRIVACY_VERSION" release="$GITHUB_SHA" deployRuntime=false deployWatermarkWorker=false provisionPermissions=false retainLegacyRuntimeSecret=false cmsTranslationEnabled="$CMS_TRANSLATION_ENABLED" azureOpenAIEndpoint="$AZURE_OPENAI_ENDPOINT" azureOpenAIDeployment="$AZURE_OPENAI_DEPLOYMENT" bulletinLLMExtractionEnabled="$BULLETIN_LLM_EXTRACTION_ENABLED" videoMediaBaseURL="$VIDEO_MEDIA_BASE_URL" broadcastWritersEnabled="$BROADCAST_WRITERS_ENABLED" studioWritersEnabled="$STUDIO_WRITERS_ENABLED" videoInteractionsEnabled="$VIDEO_INTERACTIONS_ENABLED" videoAnalyticsEnabled="$VIDEO_ANALYTICS_ENABLED" \
+            --parameters migrationImage="$IMAGE_REF" runtimeImage="$IMAGE_REF" watermarkWorkerImage="$WATERMARK_IMAGE_REF" runtimeCpu="$RUNTIME_CPU" runtimeMemory="$RUNTIME_MEMORY" bulletinWatermarkPrivacyVersion="$BULLETIN_WATERMARK_PRIVACY_VERSION" release="$GITHUB_SHA" deployRuntime=false deployWatermarkWorker=false provisionPermissions=false retainLegacyRuntimeSecret=false cmsTranslationEnabled="$CMS_TRANSLATION_ENABLED" bulletinLLMExtractionEnabled="$BULLETIN_LLM_EXTRACTION_ENABLED" videoMediaBaseURL="$VIDEO_MEDIA_BASE_URL" broadcastWritersEnabled="$BROADCAST_WRITERS_ENABLED" studioWritersEnabled="$STUDIO_WRITERS_ENABLED" videoInteractionsEnabled="$VIDEO_INTERACTIONS_ENABLED" videoAnalyticsEnabled="$VIDEO_ANALYTICS_ENABLED" \
             --only-show-errors --output none
       - name: Run migrations with bulletin cutover paused
         id: bulletin_cutover_prepare
@@ -672,7 +633,7 @@ jobs:
             --name "hhc-web-extractor-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
             --resource-group "$RESOURCE_GROUP" --template-file infra/main.bicep \
             --parameters "@$RUNNER_TEMP/cms-private-parameters.json" \
-            --parameters migrationImage="$IMAGE_REF" runtimeImage="$IMAGE_REF" watermarkWorkerImage="$WATERMARK_IMAGE_REF" runtimeCpu="$RUNTIME_CPU" runtimeMemory="$RUNTIME_MEMORY" bulletinWatermarkPrivacyVersion="$BULLETIN_WATERMARK_PRIVACY_VERSION" release="$GITHUB_SHA" deployRuntime=false deployMigrationJob=false deployWatermarkWorker=false provisionPermissions=false retainLegacyRuntimeSecret=false cmsTranslationEnabled="$CMS_TRANSLATION_ENABLED" azureOpenAIEndpoint="$AZURE_OPENAI_ENDPOINT" azureOpenAIDeployment="$AZURE_OPENAI_DEPLOYMENT" bulletinLLMExtractionEnabled="$BULLETIN_LLM_EXTRACTION_ENABLED" videoMediaBaseURL="$VIDEO_MEDIA_BASE_URL" broadcastWritersEnabled="$BROADCAST_WRITERS_ENABLED" studioWritersEnabled="$STUDIO_WRITERS_ENABLED" videoInteractionsEnabled="$VIDEO_INTERACTIONS_ENABLED" videoAnalyticsEnabled="$VIDEO_ANALYTICS_ENABLED" deployBulletinExtractor=true bulletinExtractorImage="$EXTRACTOR_IMAGE_REF" bulletinExtractionEnabled="$BULLETIN_EXTRACTION_ENABLED" bulletinExtractorAssetAudience="$BULLETIN_EXTRACTOR_ASSET_AUDIENCE" \
+            --parameters migrationImage="$IMAGE_REF" runtimeImage="$IMAGE_REF" watermarkWorkerImage="$WATERMARK_IMAGE_REF" runtimeCpu="$RUNTIME_CPU" runtimeMemory="$RUNTIME_MEMORY" bulletinWatermarkPrivacyVersion="$BULLETIN_WATERMARK_PRIVACY_VERSION" release="$GITHUB_SHA" deployRuntime=false deployMigrationJob=false deployWatermarkWorker=false provisionPermissions=false retainLegacyRuntimeSecret=false cmsTranslationEnabled="$CMS_TRANSLATION_ENABLED" bulletinLLMExtractionEnabled="$BULLETIN_LLM_EXTRACTION_ENABLED" videoMediaBaseURL="$VIDEO_MEDIA_BASE_URL" broadcastWritersEnabled="$BROADCAST_WRITERS_ENABLED" studioWritersEnabled="$STUDIO_WRITERS_ENABLED" videoInteractionsEnabled="$VIDEO_INTERACTIONS_ENABLED" videoAnalyticsEnabled="$VIDEO_ANALYTICS_ENABLED" deployBulletinExtractor=true bulletinExtractorImage="$EXTRACTOR_IMAGE_REF" bulletinExtractionEnabled="$BULLETIN_EXTRACTION_ENABLED" bulletinExtractorAssetAudience="$BULLETIN_EXTRACTOR_ASSET_AUDIENCE" \
             --only-show-errors --output none
           az containerapp job show -g "$RESOURCE_GROUP" -n hhc-web-bulletin-extractor --only-show-errors -o json \
             | jq '{changes:[{resourceId:.id,changeType:"Modify",delta:[],after:.}]}' > extractor-verify.json
@@ -696,7 +657,7 @@ jobs:
             --parameters "@$RUNNER_TEMP/cms-private-parameters.json" \
             --parameters enableGatewayLocationsAlias="$CMS_LOCATIONS_ENABLED" gatewayLocationsSecretVersion="$CMS_LOCATIONS_VERSION" cmsPrivateServiceVersions="$CMS_PRIVATE_SERVICE_VERSIONS" cmsDaprEnabled="$CMS_DAPR_ENABLED" auditPrivateHTTPS="$CMS_AUDIT_PRIVATE_HTTPS" assetPrivateHTTPS="$CMS_ASSET_PRIVATE_HTTPS" \
             --parameters bulletinAutoExtractionEnabled="$BULLETIN_AUTO_EXTRACTION_ENABLED" \
-            --parameters migrationImage="$IMAGE_REF" runtimeImage="$IMAGE_REF" watermarkWorkerImage="$WATERMARK_IMAGE_REF" runtimeCpu="$RUNTIME_CPU" runtimeMemory="$RUNTIME_MEMORY" bulletinWatermarkPrivacyVersion="$BULLETIN_WATERMARK_PRIVACY_VERSION" release="$GITHUB_SHA" runtimeRevisionSuffix="bulletin-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" deployRuntime=true deployWatermarkWorker=false provisionPermissions=false retainLegacyRuntimeSecret=false cmsTranslationEnabled="$CMS_TRANSLATION_ENABLED" azureOpenAIEndpoint="$AZURE_OPENAI_ENDPOINT" azureOpenAIDeployment="$AZURE_OPENAI_DEPLOYMENT" bulletinLLMExtractionEnabled="$BULLETIN_LLM_EXTRACTION_ENABLED" videoMediaBaseURL="$VIDEO_MEDIA_BASE_URL" broadcastWritersEnabled="$BROADCAST_WRITERS_ENABLED" studioWritersEnabled="$STUDIO_WRITERS_ENABLED" videoInteractionsEnabled="$VIDEO_INTERACTIONS_ENABLED" videoAnalyticsEnabled="$VIDEO_ANALYTICS_ENABLED" \
+            --parameters migrationImage="$IMAGE_REF" runtimeImage="$IMAGE_REF" watermarkWorkerImage="$WATERMARK_IMAGE_REF" runtimeCpu="$RUNTIME_CPU" runtimeMemory="$RUNTIME_MEMORY" bulletinWatermarkPrivacyVersion="$BULLETIN_WATERMARK_PRIVACY_VERSION" release="$GITHUB_SHA" runtimeRevisionSuffix="bulletin-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" deployRuntime=true deployWatermarkWorker=false provisionPermissions=false retainLegacyRuntimeSecret=false cmsTranslationEnabled="$CMS_TRANSLATION_ENABLED" bulletinLLMExtractionEnabled="$BULLETIN_LLM_EXTRACTION_ENABLED" videoMediaBaseURL="$VIDEO_MEDIA_BASE_URL" broadcastWritersEnabled="$BROADCAST_WRITERS_ENABLED" studioWritersEnabled="$STUDIO_WRITERS_ENABLED" videoInteractionsEnabled="$VIDEO_INTERACTIONS_ENABLED" videoAnalyticsEnabled="$VIDEO_ANALYTICS_ENABLED" \
             --only-show-errors --output none
       - name: Verify content import job image
         run: |
@@ -741,25 +702,9 @@ jobs:
           SMOKE_MODE=forward ./scripts/smoke-release.sh
           ./scripts/verify-rollout.sh
           python3 scripts/bulletin-cutover-release.py verify-candidate
-      - name: Verify Azure model consumer activation
+      - name: Verify private inference bindings
         run: |
           az containerapp revision show -g "$RESOURCE_GROUP" -n "$API_APP_NAME" --revision "$CANDIDATE_REVISION" --query properties.template.containers[0].env -o json --only-show-errors | python3 scripts/private-ai.py --verify-api
-      - name: Verify translation guardrail
-        run: |
-          account_id="$(az cognitiveservices account show -g "$RESOURCE_GROUP" -n "$AZURE_OPENAI_ACCOUNT_NAME" --query id -o tsv --only-show-errors)"
-          az rest --method get \
-            --url "https://management.azure.com${account_id}/raiPolicies/$AZURE_OPENAI_RAI_POLICY?api-version=2024-10-01" \
-            --only-show-errors --output json > rai-policy.json
-          jq -e --arg name "$AZURE_OPENAI_RAI_POLICY" '
-            . as $policy
-            | $policy.name == $name
-            and $policy.properties.basePolicyName == "Microsoft.DefaultV2"
-            and $policy.properties.mode == "Blocking"
-            and (["Hate", "Sexual", "Violence", "Selfharm"] | all(. as $name |
-              ["Prompt", "Completion"] | all(. as $source |
-                [$policy.properties.contentFilters[] | select(.name == $name and .source == $source and .enabled == true and .blocking == true and .severityThreshold == "High")] | length == 1)))
-            and ([$policy.properties.contentFilters[] | select(.name == "Jailbreak" and .source == "Prompt" and .enabled == true and .blocking == false)] | length == 1)
-          ' rai-policy.json >/dev/null
       - name: Record bulletin watermark deployment exposure
         run: python3 scripts/bulletin-cutover-release.py mark-watermark
       - name: Deploy event-driven bulletin worker

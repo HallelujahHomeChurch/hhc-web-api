@@ -23,8 +23,8 @@ EMPTY = {name: {} for name in runtime.RESOURCES}
 IMAGE = 'example.azurecr.io/example/hhc-web-api@sha256:' + 'a' * 64
 
 class RuntimeEnvironment(unittest.TestCase):
-    def test_only_literal_deployment_metadata_without_ai_slot_aliases(self):
-        for name,entry in [('AZURE_OPENAI_DEPLOYMENT',v) for v in (None,{'secretRef':'ai-cms-token'},{'value':''},{'value':'a\nb'},{'value':'../path'})] + [('UNRELATED',{'secretRef':slot}) for slot in ('azure-openai-api-key','ai-cms-token','ai-pdf-token','ai-assistant-token')]:
+    def test_forbid_deployment_metadata_and_ai_slot_aliases(self):
+        for name,entry in [('AZURE_OPENAI_DEPLOYMENT',v) for v in (None,{'value':'new-model'},{'secretRef':'ai-cms-token'},{'value':''},{'value':'a\nb'},{'value':'../path'})] + [('UNRELATED',{'secretRef':slot}) for slot in ('azure-openai-api-key','ai-cms-token','ai-pdf-token','ai-assistant-token')]:
             resources = copy.deepcopy(EMPTY)
             resources['hhc-web-api'][name] = entry
             with self.assertRaises(ValueError):
