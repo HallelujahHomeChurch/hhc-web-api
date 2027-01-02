@@ -28,6 +28,9 @@ func (r *cancelledMediaRepository) WithRecordingSubject(context.Context, string,
 func (r *cancelledMediaRepository) ListLiveCaptures(context.Context, time.Time) ([]recordings.Capture, error) {
 	return nil, r.err
 }
+func (r *cancelledMediaRepository) GetLiveCapture(context.Context, string, string) (recordings.Capture, error) {
+	return recordings.Capture{}, r.err
+}
 func (r *cancelledMediaRepository) GetCapture(context.Context, string, string) (recordings.Capture, error) {
 	return recordings.Capture{}, r.err
 }
@@ -57,8 +60,8 @@ func TestCoreMemberCancellationRequiresRequestAndReturnedError(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := &cancelledMediaRepository{err: tc.err}
-			svc := recordings.NewService(repo, "", nil, time.Now).WithVideoAnalytics(true).WithVideoInteractions(true)
-			h := NewWithContent(nil, nil, nil, nil, "api-gateway", "", true).WithRecordings(svc)
+			svc := recordings.NewService(repo, "https://media.example", make([]byte, 32), time.Now).WithVideoAnalytics(true).WithVideoInteractions(true)
+			h := NewWithContent(nil, nil, nil, nil, "api-gateway", "", true).WithRecordings(svc).WithBulletinEntitlements(entitlementCheckerStub{err: tc.err})
 			for _, route := range []struct {
 				name    string
 				handler http.HandlerFunc
@@ -68,6 +71,8 @@ func TestCoreMemberCancellationRequiresRequestAndReturnedError(t *testing.T) {
 				admin   bool
 			}{
 				{"watch", h.memberRecordingWatch, 503, "", "/api/member/recordings/id/watch", false},
+				{"entitlement", h.requireRecordingEntitlement(func(http.ResponseWriter, *http.Request) { t.Fatal("unexpected grant") }), 503, "{}", "/api/member/recordings/id/live/playback", false},
+				{"live grant", h.memberLiveRecordingPlayback, 503, `{"captureId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","playbackScopeId":"018f0000-0000-4000-8000-000000000002"}`, "/api/member/recordings/id/live/playback", false},
 				{"live list", h.memberListLiveRecordings, 503, "", "/api/member/recordings/live", false},
 				{"heartbeat", h.memberPlaybackHeartbeat, 500, `{"playbackSessionId":"018f0000-0000-4000-8000-000000000002","sequence":1,"state":"playing"}`, "/api/member/recordings/id/playback-heartbeats", false},
 				{"metrics", h.recordingMetrics(false), 500, "", "/api/member/recordings/id/metrics", false},
@@ -88,7 +93,12 @@ func TestCoreMemberCancellationRequiresRequestAndReturnedError(t *testing.T) {
 						defer deadlineCancel()
 					}
 					ctx = context.WithValue(ctx, principalKey{}, principal{UserID: "018f0000-0000-4000-8000-000000000003"})
-					req := httptest.NewRequest("GET", route.path, strings.NewReader(route.body)).WithContext(ctx)
+					method := http.MethodGet
+					if route.body != "" {
+						method = http.MethodPost
+					}
+					req := httptest.NewRequest(method, route.path, strings.NewReader(route.body)).WithContext(ctx)
+					trusted(req, "")
 					req.SetPathValue("id", "018f0000-0000-4000-8000-000000000001")
 					req.SetPathValue("captureId", strings.Repeat("a", 32))
 					w := httptest.NewRecorder()

@@ -240,8 +240,8 @@ func TestSubjectAdmissionDriverPanicReleasesBothCounts(t *testing.T) {
 	}
 }
 
-func TestSubjectReadSublimitSmallPools(t *testing.T) {
-	for _, tc := range []struct{ maximum, readLimit int }{{1, 0}, {2, 1}, {3, 1}, {4, 1}, {5, 1}, {10, 6}, {0, 20}} {
+func TestSubjectReadSublimitByPoolSize(t *testing.T) {
+	for _, tc := range []struct{ maximum, readLimit int }{{1, 0}, {2, 1}, {3, 1}, {4, 1}, {5, 1}, {10, 6}, {20, 16}, {25, 16}, {0, 20}} {
 		db := sql.OpenDB(budgetPanicConnector{})
 		db.SetMaxOpenConns(tc.maximum)
 		repo := NewRecordingRepository(db)

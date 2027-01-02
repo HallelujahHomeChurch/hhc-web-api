@@ -1,4 +1,4 @@
-// Package dbphase observes pgx checkout phases without changing driver behavior.
+// Package dbphase observes and bounds pgx connection setup and session validation.
 package dbphase
 
 import (
@@ -86,6 +86,9 @@ func OpenReported(config pgx.ConnConfig, report Reporter) *sql.DB {
 	return sql.OpenDB(connector{stdlib.GetConnector(config), report})
 }
 
+// Limit each physical attempt, not pool waits, queries or the lifetime of a Tx.
+const connectionPhaseTimeout = 2 * time.Second
+
 type connector struct {
 	driver.Connector
 	report Reporter
@@ -94,9 +97,11 @@ type connector struct {
 func (c connector) Connect(ctx context.Context) (driver.Conn, error) {
 	started := time.Now()
 	defer record(ctx, "connect", started)
-	raw, err := c.Connector.Connect(ctx)
+	attempt, cancel := context.WithTimeout(ctx, connectionPhaseTimeout)
+	defer cancel()
+	raw, err := c.Connector.Connect(attempt)
 	if c.report != nil {
-		c.report(ctx, "db_connect", time.Since(started), err != nil)
+		c.report(attempt, "db_connect", time.Since(started), err != nil)
 	}
 	if err != nil {
 		return nil, err
@@ -113,9 +118,13 @@ type conn struct {
 func (c *conn) ResetSession(ctx context.Context) error {
 	started := time.Now()
 	defer record(ctx, "reset", started)
-	err := c.Conn.ResetSession(ctx)
+	attempt, cancel := context.WithTimeout(ctx, connectionPhaseTimeout)
+	defer cancel()
+	// pgx returns driver.ErrBadConn on a failed ping. Preserve it so
+	// database/sql can discard the stale session before dispatching work.
+	err := c.Conn.ResetSession(attempt)
 	if c.report != nil {
-		c.report(ctx, "db_reset", time.Since(started), err != nil)
+		c.report(attempt, "db_reset", time.Since(started), err != nil)
 	}
 	return err
 }

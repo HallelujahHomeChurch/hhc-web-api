@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -272,6 +273,26 @@ func (c *Client) AuthorizedDownload(ctx context.Context, method, assetID, byteRa
 	}
 	return response, nil
 }
+
+// Keep cancellation and timeout classification for member reads without
+// returning transport URLs, response bytes or credentials to callers.
+func recordingReadFailure(path string, err error) error {
+	captureRead := strings.HasPrefix(path, "/priv/recording-captures/") &&
+		(strings.Contains(path, "?") || strings.HasSuffix(path, "/progress") || strings.HasSuffix(path, "/grant"))
+	if !captureRead && path != "/priv/recordings/lifecycle" && path != "/priv/recording-packages/ready-batch" &&
+		!(strings.HasPrefix(path, "/priv/recording-packages/") && (strings.Contains(path, "/ready?") || strings.HasSuffix(path, "/grant"))) {
+		return nil
+	}
+	var timeout net.Error
+	switch {
+	case errors.Is(err, context.Canceled):
+		return errors.Join(ErrUnavailable, context.Canceled)
+	case errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &timeout) && timeout.Timeout()):
+		return errors.Join(ErrUnavailable, context.DeadlineExceeded)
+	}
+	return nil
+}
+
 func (c *Client) request(ctx context.Context, method, path string, body any, idempotency string, destination any) (result error) {
 	ctx, finish := recordingRequestDiagnostics(ctx, method, path)
 	var transportError error
@@ -323,6 +344,9 @@ func (c *Client) request(ctx context.Context, method, path string, body any, ide
 	diagnostics.RecordHTTPPhase(ctx, "asset_headers", time.Since(headersStarted), headerStatus, err != nil || headerStatus >= 400)
 	transportError = err
 	if err != nil {
+		if failure := recordingReadFailure(path, err); failure != nil {
+			return failure
+		}
 		return fmt.Errorf("%w: transport failure", ErrUnavailable)
 	}
 	status = response.StatusCode
@@ -394,6 +418,9 @@ func (c *Client) request(ctx context.Context, method, path string, body any, ide
 	}
 	if path == "/priv/recording-packages/ready-batch" {
 		payload, err := io.ReadAll(io.LimitReader(response.Body, (1<<20)+1))
+		if failure := recordingReadFailure(path, err); failure != nil {
+			return failure
+		}
 		if err != nil || len(payload) > 1<<20 {
 			return ErrUnavailable
 		}
@@ -409,6 +436,9 @@ func (c *Client) request(ctx context.Context, method, path string, body any, ide
 		limit = 9 << 20 // Inventory is bounded to 8MiB, plus the package envelope.
 	}
 	if err := json.NewDecoder(io.LimitReader(response.Body, limit)).Decode(destination); err != nil {
+		if failure := recordingReadFailure(path, err); failure != nil {
+			return failure
+		}
 		return fmt.Errorf("decode asset api response: %w", err)
 	}
 	return nil

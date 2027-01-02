@@ -46,7 +46,9 @@ func (r *RecordingRepository) admitRecordingTransaction() bool {
 }
 func (r *RecordingRepository) admitRecordingTransactionClass(subjectRead bool) bool {
 	maximum := r.db.Stats().MaxOpenConnections
-	limit := maximum - 2
+	// Additional API pool headroom must not increase concurrent recording
+	// transactions or the derived subject-read limit (18 and 16 respectively).
+	limit := min(maximum-2, 18)
 	if maximum == 2 {
 		limit = 1
 	}
