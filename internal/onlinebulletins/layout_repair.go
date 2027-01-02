@@ -204,7 +204,7 @@ func LayoutRepairCandidate(job LayoutJob, issues []ReviewIssue, evidence LayoutR
 	return job.Document, nil
 }
 
-func (c *AzureExtractor) PlanLayoutRepair(ctx context.Context, job LayoutJob, issues []ReviewIssue) (LayoutRepairEvidence, error) {
+func (c *Extractor) PlanLayoutRepair(ctx context.Context, job LayoutJob, issues []ReviewIssue) (LayoutRepairEvidence, error) {
 	var evidence LayoutRepairEvidence
 	blocks := repairableBlocks(job, issues)
 	if len(blocks) == 0 {
@@ -218,12 +218,12 @@ func (c *AzureExtractor) PlanLayoutRepair(ctx context.Context, job LayoutJob, is
 	if len(source) > 1<<20 {
 		return evidence, ErrLayoutRunner
 	}
-	payload, err := json.Marshal(map[string]any{"model": c.deployment, "store": false, "background": false, "max_output_tokens": 2048, "reasoning": map[string]any{"effort": "low"}, "instructions": layoutRepairInstructions, "input": []any{map[string]any{"role": "user", "content": []any{map[string]any{"type": "input_text", "text": "SOURCE DATA:\n" + string(source)}}}}, "text": map[string]any{"format": map[string]any{"type": "json_schema", "name": "bulletin_layout_repair", "strict": true, "schema": layoutRepairSchema()}}})
+	request, err := structuredInput("bulletin_layout_repair", layoutRepairInstructions, source, layoutRepairSchema(), 2048, nil)
 	if err != nil {
 		return evidence, ErrLayoutRunner
 	}
 	evidence.InputSHA256, evidence.ProtocolSHA256, evidence.Issues = layoutRepairInputSHA256(job, issues), layoutRepairProtocolSHA256(), append([]ReviewIssue{}, issues...)
-	evidence.Usage, err = c.respond(ctx, payload, &evidence.Plan)
+	evidence.Usage, err = c.respond(ctx, request, &evidence.Plan)
 	if err != nil {
 		evidence.ErrorCode = "layout_repair_failed"
 		return evidence, err

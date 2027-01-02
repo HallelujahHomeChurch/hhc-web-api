@@ -129,7 +129,7 @@ func verifyPersistentDisagreement(t *testing.T, input RecognitionPage, a, b Reco
 			response["model"] = RecognitionDeployment
 			json.NewEncoder(w).Encode(response)
 		}))
-		client, err := NewAzureExtractor(server.URL, RecognitionDeployment, "key", "", server.Client())
+		client, err := NewExtractor(fixtureInference{server.URL, server.Client()})
 		if err != nil {
 			server.Close()
 			t.Fatal(err)

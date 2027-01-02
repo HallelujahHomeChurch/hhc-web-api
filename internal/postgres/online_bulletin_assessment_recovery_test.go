@@ -4,8 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"github.com/HallelujahHomeChurch/hhc-web-api/internal/onlinebulletins"
-	"net/http"
-	"net/http/httptest"
+
 	"strings"
 	"testing"
 	"time"
@@ -190,9 +189,7 @@ func TestDerivedRetryRecoversIncompatibleAssessmentReceipt(t *testing.T) {
 				t.Fatal("incompatible assessment context survived explicit retry")
 			}
 			calls := 0
-			s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls++; http.Error(w, "test provider", 503) }))
-			defer s.Close()
-			client, e := onlinebulletins.NewAzureExtractor(s.URL, "test", "test", "", s.Client())
+			client, e := onlinebulletins.NewExtractor(bulletinFixture(func() string { calls++; return "" }))
 			if e != nil {
 				t.Fatal(e)
 			}

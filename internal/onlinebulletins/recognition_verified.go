@@ -9,11 +9,11 @@ import (
 
 // Every provider attempt is recorded before further spending. A verification
 // repair always needs one final blind read before it can verify a page.
-func (c *AzureExtractor) RecognizeVerifiedPage(ctx context.Context, input RecognitionPage, record func(string, RecognitionResult, RecognitionUsage, RecognitionUsage, string) error) (RecognitionResult, RecognitionUsage, error) {
+func (c *Extractor) RecognizeVerifiedPage(ctx context.Context, input RecognitionPage, record func(string, RecognitionResult, RecognitionUsage, RecognitionUsage, string) error) (RecognitionResult, RecognitionUsage, error) {
 	return c.resumeVerifiedPage(ctx, input, nil, record, nil)
 }
 
-func (c *AzureExtractor) resumeVerifiedPage(ctx context.Context, input RecognitionPage, saved *RecognitionCheckpoint, record func(string, RecognitionResult, RecognitionUsage, RecognitionUsage, string) error, reserve func(string, RecognitionUsage) error) (RecognitionResult, RecognitionUsage, error) {
+func (c *Extractor) resumeVerifiedPage(ctx context.Context, input RecognitionPage, saved *RecognitionCheckpoint, record func(string, RecognitionResult, RecognitionUsage, RecognitionUsage, string) error, reserve func(string, RecognitionUsage) error) (RecognitionResult, RecognitionUsage, error) {
 	var total RecognitionUsage
 	begin := func(phase string) error {
 		if err := ctx.Err(); err != nil {

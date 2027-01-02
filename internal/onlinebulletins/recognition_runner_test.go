@@ -57,11 +57,7 @@ func TestRecognitionRunnerResumesWithoutRepeatingPaidPages(t *testing.T) {
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++
 		var payload struct {
-			Input []struct {
-				Content []struct {
-					Text string `json:"text"`
-				} `json:"content"`
-			} `json:"input"`
+			Text string
 		}
 		if json.NewDecoder(r.Body).Decode(&payload) != nil {
 			t.Fatal("request")
@@ -69,7 +65,7 @@ func TestRecognitionRunnerResumesWithoutRepeatingPaidPages(t *testing.T) {
 		var input struct {
 			Page int `json:"page"`
 		}
-		if json.Unmarshal([]byte(strings.TrimPrefix(payload.Input[0].Content[0].Text, "SOURCE DATA:\n")), &input) != nil || input.Page < 1 || input.Page > 4 {
+		if json.Unmarshal([]byte(strings.TrimPrefix(payload.Text, "SOURCE DATA:\n")), &input) != nil || input.Page < 1 || input.Page > 4 {
 			t.Fatal("page binding")
 		}
 		proposal := results[input.Page-1]
@@ -83,7 +79,7 @@ func TestRecognitionRunnerResumesWithoutRepeatingPaidPages(t *testing.T) {
 		json.NewEncoder(w).Encode(response)
 	}))
 	defer server.Close()
-	client, err := NewAzureExtractor(server.URL, RecognitionDeployment, "key", "", server.Client())
+	client, err := NewExtractor(fixtureInference{server.URL, server.Client()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +126,7 @@ func TestCanceledInferenceStillPersistsAttemptCost(t *testing.T) {
 	defer cancel()
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { cancel(); w.WriteHeader(503) }))
 	defer server.Close()
-	client, err := NewAzureExtractor(server.URL, RecognitionDeployment, "test-key", "", server.Client())
+	client, err := NewExtractor(fixtureInference{server.URL, server.Client()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,7 +158,7 @@ func TestRecognitionRunnerMustReserveBeforeSending(t *testing.T) {
 	calls := 0
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls++; w.WriteHeader(500) }))
 	defer server.Close()
-	client, err := NewAzureExtractor(server.URL, RecognitionDeployment, "test-key", "", server.Client())
+	client, err := NewExtractor(fixtureInference{server.URL, server.Client()})
 	if err != nil {
 		t.Fatal(err)
 	}

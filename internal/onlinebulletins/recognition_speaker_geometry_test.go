@@ -187,12 +187,10 @@ func verifyAttributionReadSequence(t *testing.T, source GeometryDocument, pages 
 	calls := make([]int, len(pages))
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var request struct {
-			Input []struct {
-				Content []struct{ Text string } `json:"content"`
-			} `json:"input"`
+			Text string
 		}
 		var input struct{ Page int }
-		if json.NewDecoder(r.Body).Decode(&request) != nil || json.Unmarshal([]byte(strings.TrimPrefix(request.Input[0].Content[0].Text, "SOURCE DATA:\n")), &input) != nil || input.Page < 1 || input.Page > len(pages) {
+		if json.NewDecoder(r.Body).Decode(&request) != nil || json.Unmarshal([]byte(strings.TrimPrefix(request.Text, "SOURCE DATA:\n")), &input) != nil || input.Page < 1 || input.Page > len(pages) {
 			t.Error("invalid page request")
 			return
 		}
@@ -212,7 +210,7 @@ func verifyAttributionReadSequence(t *testing.T, source GeometryDocument, pages 
 		json.NewEncoder(w).Encode(response)
 	}))
 	defer server.Close()
-	client, err := NewAzureExtractor(server.URL, RecognitionDeployment, "key", "", server.Client())
+	client, err := NewExtractor(fixtureInference{server.URL, server.Client()})
 	if err != nil {
 		t.Fatal(err)
 	}

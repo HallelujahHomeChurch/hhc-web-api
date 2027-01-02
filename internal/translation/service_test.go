@@ -50,7 +50,7 @@ func TestServicePreviewsOnlyModuleFieldsFromSavedTraditionalChinese(t *testing.T
 			repository := &translationRepositoryStub{}
 			service := NewService(
 				contentSourceStub{item: test.content}, bulletinSourceStub{issue: test.bulletin}, generator, repository,
-				ServiceConfig{Deployment: "cms-translator", HandlerTimeout: time.Second, SourceCharLimit: 20_000, ActorLimit: 10, DeploymentLimit: 60, ActorDailyLimit: 30, DeploymentDailyLimit: 300, Cooldown: 10 * time.Minute, Now: func() time.Time { return now }},
+				ServiceConfig{HandlerTimeout: time.Second, SourceCharLimit: 20_000, ActorLimit: 10, DeploymentLimit: 60, ActorDailyLimit: 30, DeploymentDailyLimit: 300, Cooldown: 10 * time.Minute, Now: func() time.Time { return now }},
 			)
 
 			preview, err := service.Preview(context.Background(), test.request)
@@ -418,7 +418,7 @@ func TestServiceAuditIsExactContentFreeAndFailsClosed(t *testing.T) {
 	if _, err := service.Preview(context.Background(), previewRequest("videos")); err != nil {
 		t.Fatal(err)
 	}
-	want := AuditEvent{Action: "translation_preview", ResourceType: "videos", ResourceID: item.ID, Actor: "actor-1", SourceVersion: 7, SourceLocale: "zh-Hant", TargetLocale: "ja", Provider: "azure-openai", Deployment: "cms-translator", PromptVersion: PromptVersion, CharacterCount: 14, Outcome: OutcomeSuccess, CreatedAt: now}
+	want := AuditEvent{Action: "translation_preview", ResourceType: "videos", ResourceID: item.ID, Actor: "actor-1", SourceVersion: 7, SourceLocale: "zh-Hant", TargetLocale: "ja", Provider: "unknown", PromptVersion: PromptVersion, CharacterCount: 14, Outcome: OutcomeSuccess, CreatedAt: now}
 	if !reflect.DeepEqual(repository.audits, []AuditEvent{want}) {
 		t.Fatalf("audit = %#v, want %#v", repository.audits, want)
 	}
@@ -505,7 +505,7 @@ func previewRequest(module string) PreviewRequest {
 }
 
 func testServiceConfig() ServiceConfig {
-	return ServiceConfig{Deployment: "cms-translator", HandlerTimeout: time.Second, SourceCharLimit: 20_000, ActorLimit: 10, DeploymentLimit: 60, ActorDailyLimit: 30, DeploymentDailyLimit: 300, Cooldown: 10 * time.Minute, Now: func() time.Time { return time.Date(2026, 8, 11, 8, 0, 0, 0, time.UTC) }}
+	return ServiceConfig{HandlerTimeout: time.Second, SourceCharLimit: 20_000, ActorLimit: 10, DeploymentLimit: 60, ActorDailyLimit: 30, DeploymentDailyLimit: 300, Cooldown: 10 * time.Minute, Now: func() time.Time { return time.Date(2026, 8, 11, 8, 0, 0, 0, time.UTC) }}
 }
 
 func translated(fields map[string]string) map[string]string {
@@ -596,7 +596,6 @@ func TestPrivateTimeoutDoesNotAttributeAzure(t *testing.T) {
 	item := content.Item{ID: "10000000-0000-4000-8000-000000000001", Module: content.ModuleVideos, Version: 7, Translations: []content.Translation{{Locale: "zh-Hant", Title: "來源"}}}
 	repository := &translationRepositoryStub{}
 	config := testServiceConfig()
-	config.PrivateAI = true
 	config.HandlerTimeout = time.Millisecond
 	service := NewService(contentSourceStub{item: item}, bulletinSourceStub{}, &generatorStub{waitForContext: true}, repository, config)
 	if _, err := service.Preview(context.Background(), previewRequest("videos")); !errors.Is(err, ErrTimeout) {

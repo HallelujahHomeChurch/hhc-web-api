@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net/http"
-	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
@@ -88,51 +86,20 @@ func TestSummaryQuotaProviderFailureAndAudit(t *testing.T) {
 	}
 }
 
-func TestSummaryAzureHTTPContract(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/openai/v1/responses" || r.Header.Get("x-policy-id") != "cms-policy" {
-			t.Errorf("request=%v", r)
-		}
-		var payload map[string]any
-		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
-			t.Fatal(err)
-		}
-		if payload["model"] != "existing-deployment" || payload["store"] != false || payload["background"] != false {
-			t.Errorf("payload=%v", payload)
-		}
-		instructions := payload["instructions"].(string)
-		if strings.Contains(instructions, "UNIQUE-SOURCE") || !strings.Contains(instructions, "same source language") || !strings.Contains(instructions, "never add facts") {
-			t.Errorf("instructions=%s", instructions)
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"status": "completed", "output_text": `{"summary":"消息摘要"}`})
-	}))
-	defer server.Close()
-	result, err := NewAzureOpenAI(server.URL, "existing-deployment", "test-key", server.Client(), time.Second, "cms-policy").Generate(context.Background(), Request{Purpose: "summary", Module: "news", SourceLocale: "zh-Hant", TargetLocale: "zh-Hant", Fields: map[string]string{"title": "UNIQUE-SOURCE", "body": "消息正文"}})
-	if err != nil || result.Fields["summary"] != "消息摘要" {
-		t.Fatalf("result=%+v err=%v", result, err)
-	}
-}
-
 func TestSummaryProviderSchemaAndDecode(t *testing.T) {
 	request := Request{Purpose: "summary", Module: "news", SourceLocale: "ja", TargetLocale: "ja", Fields: map[string]string{"title": "題", "body": "本文"}}
-	body, err := NewAzureOpenAI("", "", "", nil, 0, "").requestBody(request)
+	payload, err := requestInput(request)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var payload struct {
-		Instructions string
-		Text         struct {
-			Format struct {
-				Schema struct{ Properties map[string]any }
-			}
-		}
-	}
-	if err = json.Unmarshal(body, &payload); err != nil {
+	var schema struct{ Properties map[string]any }
+	if err = json.Unmarshal(payload.ResponseSchema.Schema, &schema); err != nil {
 		t.Fatal(err)
 	}
-	if len(payload.Text.Format.Schema.Properties) != 1 || payload.Text.Format.Schema.Properties["summary"] == nil || !strings.Contains(payload.Instructions, "160") {
-		t.Fatalf("payload=%s", body)
+	if len(schema.Properties) != 1 || schema.Properties["summary"] == nil || !strings.Contains(payload.Instructions, "160") {
+		t.Fatal("incorrect summary schema")
 	}
+
 	for _, raw := range []string{`{"summary":"短い概要"}`, `{"summary":""}`, `{"summary":null}`, `{"summary":"ok","title":"extra"}`, `{bad}`, `{"summary":"one","summary":"two"}`} {
 		result, err := decodeResult(raw, request)
 		if raw == `{"summary":"短い概要"}` {

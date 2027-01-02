@@ -2,9 +2,7 @@ package postgres
 
 import (
 	"context"
-	"encoding/json"
-	"net/http"
-	"net/http/httptest"
+
 	"slices"
 	"testing"
 	"time"
@@ -37,12 +35,8 @@ func TestLayoutRepairPersistsOnceAndIsFencedByCurrentAutomaticAuthority(t *testi
 				t.Fatal("lost exact update authority", err)
 			}
 			issues := []onlinebulletins.ReviewIssue{{Code: "layout_validation_failed", ComponentID: "body", BlockID: "body-text", SourcePage: 2, Blocking: true}}
-			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				plan := onlinebulletins.LayoutRepairPlan{Styles: []onlinebulletins.LayoutStyleDecision{{BlockID: "body-text", FontSize: 14, LineHeight: 20}}}
-				json.NewEncoder(w).Encode(map[string]any{"status": "completed", "model": onlinebulletins.RecognitionModelName, "usage": map[string]any{"input_tokens": 100, "output_tokens": 100}, "output": []any{map[string]any{"type": "message", "status": "completed", "content": []any{map[string]any{"type": "output_text", "text": string(updateTestJSON(t, plan))}}}}})
-			}))
-			t.Cleanup(server.Close)
-			client, err := onlinebulletins.NewAzureExtractor(server.URL, "test", "test", "", server.Client())
+			plan := onlinebulletins.LayoutRepairPlan{Styles: []onlinebulletins.LayoutStyleDecision{{BlockID: "body-text", FontSize: 14, LineHeight: 20}}}
+			client, err := onlinebulletins.NewExtractor(bulletinFixture(func() string { return string(updateTestJSON(t, plan)) }))
 			if err != nil {
 				t.Fatal(err)
 			}

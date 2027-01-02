@@ -27,44 +27,36 @@ func recognitionFixture(t *testing.T) RecognitionPage {
 
 func recognitionResponse(result any) map[string]any {
 	text, _ := json.Marshal(result)
-	return map[string]any{"status": "completed", "model": "gpt-6-luna-2026-09-22", "usage": map[string]any{
-		"input_tokens": 1200, "output_tokens": 250, "output_tokens_details": map[string]any{"reasoning_tokens": 30},
-	}, "output": []any{
-		map[string]any{"type": "reasoning", "summary": []any{}},
-		map[string]any{"type": "message", "status": "completed", "content": []any{map[string]any{"type": "output_text", "text": string(text)}}},
-	}}
+	return map[string]any{"status": "completed", "model": "gpt-6-luna-2026-09-22", "output": string(text)}
 }
 
 func recognitionResultFixture() RecognitionResult {
 	return RecognitionResult{Page: 1, Blocks: []RecognitionBlock{{Mode: "native", Role: "cover_verse", Group: "verse", Text: "", SourceIDs: []string{"p1-t1", "p1-t2"}, Box: Box{}}}, UnassignedIDs: []string{}}
 }
 
-func TestAzureRecognitionReceivesWholePermittedPageAndAccountsForEverySource(t *testing.T) {
+func TestPrivateRecognitionReceivesWholePermittedPageAndAccountsForEverySource(t *testing.T) {
 	input := recognitionFixture(t)
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/openai/v1/responses" || r.Header.Get("api-key") != "test-key" || r.Header.Get("x-policy-id") != "existing-policy" {
-			t.Error("unexpected Azure request contract")
+		if r.URL.Path != "/fixture" {
+			t.Error("unexpected fixture route")
 		}
 		var payload map[string]any
 		if json.NewDecoder(r.Body).Decode(&payload) != nil {
 			t.Fatal("request JSON")
 		}
 		encoded, _ := json.Marshal(payload)
-		for _, required := range []string{"input_image", "data:image/png;base64,", "p1-t1", "p1-t2", "33-35、/37", "json_schema"} {
+		for _, required := range []string{"images", "data:image/png;base64,", "p1-t1", "p1-t2", "33-35、/37", "responseSchema"} {
 			if !strings.Contains(string(encoded), required) {
 				t.Errorf("whole-page request lost %q", required)
 			}
 		}
-		if payload["model"] != "candidate" || payload["store"] != false || payload["background"] != false || payload["max_output_tokens"] != float64(16384) {
-			t.Error("model/persistence/output budget changed")
-		}
-		if payload["reasoning"].(map[string]any)["effort"] != "low" {
-			t.Error("unbounded reasoning")
+		if payload["model"] != nil || payload["maxOutputTokens"] != float64(16384) {
+			t.Error("model or output budget changed")
 		}
 		json.NewEncoder(w).Encode(recognitionResponse(recognitionResultFixture()))
 	}))
 	defer server.Close()
-	client, err := NewAzureExtractor(server.URL, "candidate", "test-key", "existing-policy", server.Client())
+	client, err := NewExtractor(fixtureInference{server.URL, server.Client()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +69,7 @@ func TestAzureRecognitionReceivesWholePermittedPageAndAccountsForEverySource(t *
 	}
 }
 
-func TestAzureRecognitionRejectsIncompleteOrUntrustworthyOutput(t *testing.T) {
+func TestPrivateRecognitionRejectsIncompleteOrUntrustworthyOutput(t *testing.T) {
 	for _, name := range []string{"incomplete", "refusal", "reasoning_only", "unknown_source", "missing_source", "duplicate_source", "wrong_page", "rewritten_native", "unknown_role", "invalid_box", "raw_error", "oversize"} {
 		t.Run(name, func(t *testing.T) {
 			result := recognitionResultFixture()
@@ -122,7 +114,7 @@ func TestAzureRecognitionRejectsIncompleteOrUntrustworthyOutput(t *testing.T) {
 				json.NewEncoder(w).Encode(body)
 			}))
 			defer server.Close()
-			client, err := NewAzureExtractor(server.URL, "candidate", "test-key", "", server.Client())
+			client, err := NewExtractor(fixtureInference{server.URL, server.Client()})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -134,7 +126,7 @@ func TestAzureRecognitionRejectsIncompleteOrUntrustworthyOutput(t *testing.T) {
 	}
 }
 
-func TestAzureRecognitionRejectsUntrustedInputBeforeCallingProvider(t *testing.T) {
+func TestPrivateRecognitionRejectsUntrustedInputBeforeCallingProvider(t *testing.T) {
 	for _, name := range []string{"invalid_hash", "duplicate_ids", "invalid_png", "invalid_page", "invalid_geometry"} {
 		t.Run(name, func(t *testing.T) {
 			input := recognitionFixture(t)
@@ -152,7 +144,7 @@ func TestAzureRecognitionRejectsUntrustedInputBeforeCallingProvider(t *testing.T
 			}
 			server := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("invalid source reached provider") }))
 			defer server.Close()
-			client, err := NewAzureExtractor(server.URL, "candidate", "test-key", "", server.Client())
+			client, err := NewExtractor(fixtureInference{server.URL, server.Client()})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -163,14 +155,14 @@ func TestAzureRecognitionRejectsUntrustedInputBeforeCallingProvider(t *testing.T
 	}
 }
 
-func TestAzureRecognitionRetainsBillableUsageWhenSourceValidationFails(t *testing.T) {
+func TestPrivateRecognitionRetainsBillableUsageWhenSourceValidationFails(t *testing.T) {
 	result := recognitionResultFixture()
 	result.Blocks[0].Text = "模型改寫了來源。"
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(recognitionResponse(result))
 	}))
 	defer server.Close()
-	client, err := NewAzureExtractor(server.URL, "candidate", "test-key", "", server.Client())
+	client, err := NewExtractor(fixtureInference{server.URL, server.Client()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,7 +175,7 @@ func TestAzureRecognitionRetainsBillableUsageWhenSourceValidationFails(t *testin
 	}
 }
 
-func TestAzureRecognitionSchemaIdentityIsStable(t *testing.T) {
+func TestPrivateRecognitionSchemaIdentityIsStable(t *testing.T) {
 	identity := RecognitionProtocolSHA256()
 	if !hashPattern.MatchString(identity) {
 		t.Fatal("missing immutable protocol identity")
@@ -200,7 +192,7 @@ func TestAzureRecognitionSchemaIdentityIsStable(t *testing.T) {
 	}
 }
 
-func TestAzureRecognitionRejectsReorderedNativeReferences(t *testing.T) {
+func TestPrivateRecognitionRejectsReorderedNativeReferences(t *testing.T) {
 	proposal := recognitionResultFixture()
 	proposal.Blocks[0].SourceIDs = []string{"p1-t2", "p1-t1"}
 	if validRecognitionResult(recognitionFixture(t), proposal) {
@@ -208,7 +200,7 @@ func TestAzureRecognitionRejectsReorderedNativeReferences(t *testing.T) {
 	}
 }
 
-func TestAzureRecognitionCountsIncompleteBillableUsage(t *testing.T) {
+func TestPrivateRecognitionCountsIncompleteBillableUsage(t *testing.T) {
 	body := recognitionResponse(recognitionResultFixture())
 	body["status"] = "incomplete"
 	body["incomplete_details"] = map[string]string{"reason": "max_output_tokens"}
@@ -216,7 +208,7 @@ func TestAzureRecognitionCountsIncompleteBillableUsage(t *testing.T) {
 		json.NewEncoder(w).Encode(body)
 	}))
 	defer server.Close()
-	client, err := NewAzureExtractor(server.URL, "candidate", "key", "", server.Client())
+	client, err := NewExtractor(fixtureInference{server.URL, server.Client()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -226,14 +218,14 @@ func TestAzureRecognitionCountsIncompleteBillableUsage(t *testing.T) {
 	}
 }
 
-func TestAzureRecognitionAcceptsVersionedModelName(t *testing.T) {
+func TestPrivateRecognitionAcceptsVersionedModelName(t *testing.T) {
 	body := recognitionResponse(recognitionResultFixture())
 	body["model"] = "gpt-6.1-terra-2026-10-26"
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(body)
 	}))
 	defer server.Close()
-	client, err := NewAzureExtractor(server.URL, "candidate", "key", "", server.Client())
+	client, err := NewExtractor(fixtureInference{server.URL, server.Client()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -243,7 +235,7 @@ func TestAzureRecognitionAcceptsVersionedModelName(t *testing.T) {
 	}
 }
 
-func TestAzureRecognitionRejectsImageTranscriptionOverNativeText(t *testing.T) {
+func TestPrivateRecognitionRejectsImageTranscriptionOverNativeText(t *testing.T) {
 	proposal := recognitionResultFixture()
 	proposal.Blocks = append(proposal.Blocks, RecognitionBlock{Mode: "visual", Role: "cover_verse", Group: "duplicate", Text: "經文原文。", SourceIDs: []string{}, Box: recognitionFixture(t).Native[0].Box})
 	if validRecognitionResult(recognitionFixture(t), proposal) {
@@ -285,7 +277,7 @@ func TestRecognitionVisualReferencesMustOverlapAndNotDuplicate(t *testing.T) {
 	}
 }
 
-func TestAzurePageVerificationUsesOriginalSourceAndPriorProposal(t *testing.T) {
+func TestPrivatePageVerificationUsesOriginalSourceAndPriorProposal(t *testing.T) {
 	calls := 0
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++
@@ -303,7 +295,7 @@ func TestAzurePageVerificationUsesOriginalSourceAndPriorProposal(t *testing.T) {
 		json.NewEncoder(w).Encode(recognitionResponse(recognitionResultFixture()))
 	}))
 	defer server.Close()
-	client, err := NewAzureExtractor(server.URL, "candidate", "key", "", server.Client())
+	client, err := NewExtractor(fixtureInference{server.URL, server.Client()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -345,7 +337,7 @@ func TestVerifiedRecognitionIsBoundedAndStopsAtLostLease(t *testing.T) {
 				json.NewEncoder(w).Encode(response)
 			}))
 			defer server.Close()
-			client, err := NewAzureExtractor(server.URL, "candidate", "key", "", server.Client())
+			client, err := NewExtractor(fixtureInference{server.URL, server.Client()})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -442,7 +434,7 @@ func (b canceledBody) Close() error             { return nil }
 func TestCanceledResponseBodyKeepsTimeoutClassification(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	client, err := NewAzureExtractor("https://fixture.openai.azure.com", "candidate", "key", "", &http.Client{Transport: canceledBodyTransport{cancel}})
+	client, err := NewExtractor(fixtureInference{"https://fixture.invalid", &http.Client{Transport: canceledBodyTransport{cancel}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -461,13 +453,13 @@ func TestRepairAfterTwoInvalidReadsRequiresBlindAgreement(t *testing.T) {
 			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls++
 				var body struct {
-					Input []struct{ Content []struct{ Text string } }
+					Text string
 				}
 				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 					t.Error(err)
 					return
 				}
-				source := body.Input[0].Content[0].Text
+				source := body.Text
 				if strings.Contains(source, "previousProposal") != (calls == 3) {
 					t.Error("only the repair may see a previous proposal")
 				}
@@ -492,7 +484,7 @@ func TestRepairAfterTwoInvalidReadsRequiresBlindAgreement(t *testing.T) {
 				json.NewEncoder(w).Encode(recognitionResponse(result))
 			}))
 			defer server.Close()
-			client, err := NewAzureExtractor(server.URL, "candidate", "key", "", server.Client())
+			client, err := NewExtractor(fixtureInference{server.URL, server.Client()})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -524,19 +516,11 @@ func TestRepairAfterTwoInvalidReadsRequiresBlindAgreement(t *testing.T) {
 	}
 }
 
-func TestRecognitionPrimaryMustPinEvidenceModel(t *testing.T) {
-	c, err := NewAzureExtractor("https://fixture.cognitiveservices.azure.com", RecognitionDeployment, "key", "policy", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	settings := map[string]string{"CMS_OPENAI_RECOGNITION_MODEL": "wrong", "CMS_OPENAI_API_KEY": "key", "CMS_OPENAI_PROXY_URL": "https://proxy.invalid"}
-	get := func(k string) string { return settings[k] }
-	if c.ConfigurePrimary(get) == nil {
-		t.Fatal("accepted unrelated model")
-	}
-	settings["CMS_OPENAI_RECOGNITION_MODEL"] = RecognitionModelName + "-" + AzureRecognitionModelVersion
-	if err := c.ConfigurePrimary(get); err != nil {
-		t.Fatal(err)
+func TestPrivateRecognitionRejectsMissingServiceIdentity(t *testing.T) {
+	for _, build := range []func(func(string) string) (*Extractor, error){NewPrivateExtractor, NewPrivateEvaluator} {
+		if _, err := build(func(string) string { return "" }); err == nil {
+			t.Fatal("accepted unconfigured private inference")
+		}
 	}
 }
 
@@ -547,7 +531,7 @@ func TestResumeFirstReadStillNeedsOneIndependentPass(t *testing.T) {
 		json.NewEncoder(w).Encode(recognitionResponse(recognitionResultFixture()))
 	}))
 	defer server.Close()
-	client, err := NewAzureExtractor(server.URL, "candidate", "fixture", "", server.Client())
+	client, err := NewExtractor(fixtureInference{server.URL, server.Client()})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -22,8 +23,6 @@ FLAGS = {
     "bulletinAutoExtractionEnabled": "BULLETIN_AUTO_EXTRACTION_ENABLED",
     "cmsTranslationEnabled": "CMS_TRANSLATION_ENABLED",
     "bulletinLLMExtractionEnabled": "BULLETIN_LLM_EXTRACTION_ENABLED",
-    "azureOpenAIEndpoint": "AZURE_OPENAI_ENDPOINT",
-    "azureOpenAIDeployment": "AZURE_OPENAI_DEPLOYMENT",
     "videoMediaBaseURL": "VIDEO_MEDIA_BASE_URL",
     "broadcastWritersEnabled": "BROADCAST_WRITERS_ENABLED",
     "studioWritersEnabled": "STUDIO_WRITERS_ENABLED",
@@ -111,7 +110,6 @@ def runtime_normalizations(change, scope, version, intent, suffix, client_id):
     new_container, = after["template"]["containers"]
     vault_paths = {
         "database-url-v2": (required("RUNTIME_KEY_VAULT_NAME"), "database-url"),
-        "azure-openai-api-key": (required("RUNTIME_KEY_VAULT_NAME"), "hhc-web-azure-openai-api-key"),
         "audit-token": (required("LEGACY_KEY_VAULT_NAME"), "audit-log-production-token-hhc-web-api"),
         "video-watermark-key": (required("RUNTIME_KEY_VAULT_NAME"), "member-video-watermark-key-hex"),
         "stream-key-encryption-keys": (required("RUNTIME_KEY_VAULT_NAME"), "studio-stream-key-encryption-keys"),
@@ -226,18 +224,10 @@ def preview(repo, shared, enabled, version, intent, suffix, client_id):
     return {"policyPassed": policy, "normalizationsPassed": normalizations, "aliasReferenceProof": proof, "changes": changes}
 
 
-def preserve_ai_route(flags, env, config, deployment):
-    # Preserve the catalog for rollback. The private template emits no
-    # Azure endpoint or key in the API container environment.
-    if config["enabled"]:
-        if (env.get("HHC_AI_URL") != config["origin"] or flags.get("azureOpenAIEndpoint")
-                or not deployment or flags.get("azureOpenAIDeployment") != deployment
-                or deployment != os.environ.get("AZURE_OPENAI_DEPLOYMENT")
-                or not os.environ.get("AZURE_OPENAI_ENDPOINT")):
-            raise ValueError("private AI route differs from the reviewed configuration")
-        flags["azureOpenAIEndpoint"] = os.environ["AZURE_OPENAI_ENDPOINT"]
-    elif "HHC_AI_URL" in env:
-        raise ValueError("unexpected private AI route")
+def preserve_ai_route(env, config):
+    check = runpy.run_path(str(Path(__file__).with_name("private-ai.py")))["check_route"]
+    if not check(config, env):
+        raise ValueError("missing reviewed private route")
 
 
 def main(operation):
@@ -264,17 +254,18 @@ def main(operation):
         require_gateway_dapr(repo)
     previous = state["CMS_LOCATIONS_PREVIOUS_ENABLED"], state["CMS_LOCATIONS_PREVIOUS_VERSION"]
     desired = state["CMS_LOCATIONS_ENABLED"], state["CMS_LOCATIONS_VERSION"]
-    names = json.dumps(list(FLAGS.values()) + ["HHC_AI_URL"]).replace('"', "'")
+    names = json.dumps(list(FLAGS.values())).replace('"', "'")
     live = json.loads(az(
         repo, "containerapp", "revision", "show", "-g", GROUP, "-n", APP, "--revision", revision,
         "--query", "{image:properties.template.containers[0].image,cpu:properties.template.containers[0].resources.cpu,"
         "memory:properties.template.containers[0].resources.memory,env:properties.template.containers[0].env"
-        f"[?contains({names},name)].{{name:name,value:value}}}}",
+        f"[?contains({names},name) || starts_with(name,'HHC_AI_') || starts_with(name,'AZURE_OPENAI_')"
+        " || starts_with(name,'CMS_OPENAI_') || starts_with(name,'STAFF_ASSISTANT_')].{name:name,value:value,secretRef:secretRef}}",
     ))
     if (live["image"] != image_ref(release["apiDigest"], 'api')
             or not valid_image(live["image"], "api")):
         raise ValueError("live image does not match authenticated normal release")
-    env = {entry["name"]: entry["value"] for entry in live["env"]}
+    env = {entry["name"]: entry.get("value") for entry in live["env"]}
     flags = {parameter: env[name] for parameter, name in FLAGS.items() if name in env}
     if not REQUIRED <= flags.keys() or any(not isinstance(value, str) for value in flags.values()):
         raise ValueError("incomplete non-secret runtime settings")
@@ -289,11 +280,8 @@ def main(operation):
     command(["python3", "scripts/verify-release-runtime.py"], repo=repo, env=dict(runtime, GITHUB_ENV=""))
     if flags["studioWritersEnabled"] == "true" and not flags.get("streamKeyEncryptionID"):
         raise ValueError("missing enabled studio runtime setting")
-    preserve_ai_route(flags, env, json.loads((repo / "infra/private-ai.json").read_text()),
-                      json.loads((repo / "infra/runtime-env.json").read_text())["resources"][APP]["AZURE_OPENAI_DEPLOYMENT"]["value"])
-    if bool(flags.get("azureOpenAIEndpoint")) != bool(flags.get("azureOpenAIDeployment")):
-        raise ValueError("incomplete Azure OpenAI runtime settings")
-    for parameter in ("azureOpenAIEndpoint", "videoMediaBaseURL"):
+    preserve_ai_route(live["env"], json.loads((repo / "infra/private-ai.json").read_text()))
+    for parameter in ("videoMediaBaseURL",):
         if flags.get(parameter):
             url = urlsplit(flags[parameter])
             if url.scheme != "https" or not url.hostname or url.username or url.password or url.query or url.fragment:

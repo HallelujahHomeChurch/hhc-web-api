@@ -70,7 +70,7 @@ class DeploymentConfigTests(unittest.TestCase):
 
     def test_environment_identifiers_have_no_bicep_defaults(self):
         for name in ['containerAppEnvironmentName', 'containerRegistryName', 'runtimeKeyVaultName',
-                     'migrationKeyVaultName', 'legacyKeyVaultName', 'queueStorageAccountName', 'azureOpenAIAccountName']:
+                     'migrationKeyVaultName', 'legacyKeyVaultName', 'queueStorageAccountName']:
             with self.subTest(name=name):
                 text = Path('infra/main.bicep').read_text()
                 self.assertRegex(text, r'(?m)^param ' + name + r' string\s*$')

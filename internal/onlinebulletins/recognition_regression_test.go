@@ -115,7 +115,7 @@ func TestRecognitionRepairEchoNeedsBlindConfirmation(t *testing.T) {
 				json.NewEncoder(w).Encode(recognitionResponse(proposal))
 			}))
 			defer server.Close()
-			client, err := NewAzureExtractor(server.URL, "candidate", "key", "", server.Client())
+			client, err := NewExtractor(fixtureInference{server.URL, server.Client()})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -150,7 +150,7 @@ func TestRecognitionRepairCancellationKeepsFailureClass(t *testing.T) {
 		json.NewEncoder(w).Encode(recognitionResponse(proposal))
 	}))
 	defer server.Close()
-	client, err := NewAzureExtractor(server.URL, "candidate", "key", "", server.Client())
+	client, err := NewExtractor(fixtureInference{server.URL, server.Client()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -376,7 +376,7 @@ func TestRecognitionLaterCancellationRecordsTimeout(t *testing.T) {
 				json.NewEncoder(w).Encode(recognitionResponse(proposal))
 			}))
 			defer server.Close()
-			client, err := NewAzureExtractor(server.URL, "candidate", "key", "", server.Client())
+			client, err := NewExtractor(fixtureInference{server.URL, server.Client()})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -789,7 +789,7 @@ func TestRecognitionRunnerSplitNativeTitleNeedsReview(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			runner := RecognitionRunner{Client: &AzureExtractor{deployment: RecognitionDeployment}, Store: store, Assets: validDocument(5).LayoutManifest.Assets, RendererVersion: "v13"}
+			runner := RecognitionRunner{Client: &Extractor{deployment: RecognitionDeployment}, Store: store, Assets: validDocument(5).LayoutManifest.Assets, RendererVersion: "v13"}
 			candidate, issues, err := runner.Run(t.Context(), job, source, pages, nil)
 			if err != nil {
 				t.Fatal(err)
@@ -912,11 +912,7 @@ func TestRecognitionFooterOwnershipThroughBlindRunner(t *testing.T) {
 			calls := make([]int, 5)
 			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				var payload struct {
-					Input []struct {
-						Content []struct {
-							Text string `json:"text"`
-						} `json:"content"`
-					} `json:"input"`
+					Text string
 				}
 				if json.NewDecoder(r.Body).Decode(&payload) != nil {
 					t.Error("request")
@@ -925,7 +921,7 @@ func TestRecognitionFooterOwnershipThroughBlindRunner(t *testing.T) {
 				var input struct {
 					Page int `json:"page"`
 				}
-				if json.Unmarshal([]byte(strings.TrimPrefix(payload.Input[0].Content[0].Text, "SOURCE DATA:\n")), &input) != nil || input.Page < 1 || input.Page > 5 {
+				if json.Unmarshal([]byte(strings.TrimPrefix(payload.Text, "SOURCE DATA:\n")), &input) != nil || input.Page < 1 || input.Page > 5 {
 					t.Error("page binding")
 					return
 				}
@@ -951,7 +947,7 @@ func TestRecognitionFooterOwnershipThroughBlindRunner(t *testing.T) {
 				json.NewEncoder(w).Encode(response)
 			}))
 			defer server.Close()
-			client, err := NewAzureExtractor(server.URL, RecognitionDeployment, "key", "", server.Client())
+			client, err := NewExtractor(fixtureInference{server.URL, server.Client()})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1256,16 +1252,12 @@ func TestCrossPageAttributionBlindReads(t *testing.T) {
 						calls := make([]int, 5)
 						server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 							var payload struct {
-								Input []struct {
-									Content []struct {
-										Text string `json:"text"`
-									} `json:"content"`
-								} `json:"input"`
+								Text string
 							}
 							var input struct {
 								Page int `json:"page"`
 							}
-							if json.NewDecoder(r.Body).Decode(&payload) != nil || json.Unmarshal([]byte(strings.TrimPrefix(payload.Input[0].Content[0].Text, "SOURCE DATA:\n")), &input) != nil || input.Page < 1 || input.Page > 5 {
+							if json.NewDecoder(r.Body).Decode(&payload) != nil || json.Unmarshal([]byte(strings.TrimPrefix(payload.Text, "SOURCE DATA:\n")), &input) != nil || input.Page < 1 || input.Page > 5 {
 								t.Error("page binding")
 								return
 							}
@@ -1292,7 +1284,7 @@ func TestCrossPageAttributionBlindReads(t *testing.T) {
 							json.NewEncoder(w).Encode(response)
 						}))
 						defer server.Close()
-						client, err := NewAzureExtractor(server.URL, RecognitionDeployment, "key", "", server.Client())
+						client, err := NewExtractor(fixtureInference{server.URL, server.Client()})
 						if err != nil {
 							t.Fatal(err)
 						}

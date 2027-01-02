@@ -640,8 +640,6 @@ func TestOpenAPIRemovesLegacyBulletinAccessContract(t *testing.T) {
 func TestOpenAPIUsesBusinessPermissionsWithoutAssetOrCMSFallbacks(t *testing.T) {
 	document := readOpenAPI(t)
 	for operationID, scope := range map[string]string{
-		"suggestConsoleTask":          "ai:webui:admin",
-		"suggestRegistrationTask":     "ai:webui:admin",
 		"createBulletinUploadSession": "cms:bulletins:write",
 		"retryBulletinAssetScan":      "cms:bulletins:write",
 		"createNewsCoverUpload":       "cms:news:write",
@@ -1732,7 +1730,7 @@ func validateCatalogContract(document string) error {
 		if operation.path == "/member/bulletins/online" || strings.HasPrefix(operation.path, "/member/recordings/{id}/chat/") {
 			expectedSecurity = strings.TrimSuffix(adminSecurity, "]") + ", { cmsServiceCaller: [], cmsServiceToken: [], trustedUserId: [], trustedAuthProvider: [] }]"
 		}
-		if operation.path == "/admin/staff-assistant/suggest" || operation.path == "/admin/staff-assistant/registration/suggest" || operation.path == "/admin/recordings/analytics" || operation.path == "/admin/broadcast-defaults/chat" || operation.path == "/admin/broadcasts/{recordingId}/chat" || strings.HasPrefix(operation.path, "/admin/broadcasts/{recordingId}/chat/") {
+		if operation.path == "/admin/recordings/analytics" || operation.path == "/admin/broadcast-defaults/chat" || operation.path == "/admin/broadcasts/{recordingId}/chat" || strings.HasPrefix(operation.path, "/admin/broadcasts/{recordingId}/chat/") {
 			expectedSecurity = strings.TrimSuffix(adminSecurity, "]") + ", { cmsServiceCaller: [], cmsServiceToken: [], trustedUserId: [], trustedAuthProvider: [], trustedScopes: [] }]"
 		}
 		if (visibility == "admin" || visibility == "authenticated") && (count != 1 || security != expectedSecurity) {
@@ -1740,6 +1738,8 @@ func validateCatalogContract(document string) error {
 		}
 		expectedPrivateSecurity := privateSecurity
 		switch operation.path {
+		case "/priv/bulletins/assistant-reference":
+			expectedPrivateSecurity = "[{ cmsServiceCaller: [], cmsServiceToken: [] }]"
 		case "/priv/legal/current", "/priv/legal/snapshots/resolve", "/priv/account-cleanup", "/priv/recordings/{recordingID}/notification-policy":
 			expectedPrivateSecurity = "[{ daprApiToken: [], daprCallerAppId: [] }, { cmsServiceCaller: [], cmsServiceToken: [] }]"
 		}
@@ -1946,8 +1946,6 @@ func expectedCatalogRoutes() []string {
         PATCH /admin/broadcasts/{}
         POST /admin/broadcasts/{}/announce
         POST /admin/broadcasts/{}/cancel
-        POST /admin/staff-assistant/suggest
-        POST /admin/staff-assistant/registration/suggest
         GET /admin/broadcast-defaults/chat
         PUT /admin/broadcast-defaults/chat
         GET /admin/broadcasts/{}/chat
@@ -2047,6 +2045,7 @@ func expectedCatalogRoutes() []string {
 		GET /pages/{}
 		GET /site-layout
 		GET /home
+		POST /priv/bulletins/assistant-reference
 		GET /priv/line/member-access
         GET /priv/bulletins/{}/notification-policy
 		GET /priv/recordings/{}/notification-policy
@@ -2284,6 +2283,15 @@ func TestRecordingSearchParametersKeepPrivateIncrementalContracts(t *testing.T) 
 		}
 		if !found || op.Responses.Value("400") == nil || op.Extensions["x-hhc-cache"] != "private, no-store" {
 			t.Fatalf("missing search/private error contract %s", route)
+		}
+	}
+}
+
+func TestOpenAPIOmitsRetiredSuggestionRoutes(t *testing.T) {
+	document := readOpenAPI(t)
+	for _, retired := range []string{"/admin/staff-assistant/", "suggestConsoleTask", "suggestRegistrationTask", "ai:webui:admin"} {
+		if strings.Contains(document, retired) {
+			t.Fatalf("retired suggestion contract %q still published", retired)
 		}
 	}
 }

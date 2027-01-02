@@ -17,7 +17,7 @@ type RecognitionStore interface {
 }
 
 type RecognitionRunner struct {
-	Client          *AzureExtractor
+	Client          *Extractor
 	Store           RecognitionStore
 	Assets          []Asset
 	FontCoverage    FontCoverage

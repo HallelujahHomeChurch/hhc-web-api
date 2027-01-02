@@ -288,32 +288,15 @@ grep -Fq "cpu: json(runtimeCpu)" infra/main.bicep
 grep -Fq 'memory: runtimeMemory' infra/main.bicep
 grep -Fq 'param cmsTranslationEnabled bool = false' infra/main.bicep
 grep -Fq 'CMS_TRANSLATION_ENABLED: "true"' "$workflow"
-grep -Fq "var azureOpenAIRaiPolicyName = 'hhc-cms-translation-v1'" infra/main.bicep
-grep -Fq "name: 'AZURE_OPENAI_RAI_POLICY', value: azureOpenAIRaiPolicyName" infra/main.bicep
-grep -Fq "resource translationRAIPolicy 'Microsoft.CognitiveServices/accounts/raiPolicies@2024-10-01'" infra/main.bicep
-grep -Fq 'AZURE_OPENAI_RAI_POLICY: "hhc-cms-translation-v1"' "$workflow"
-grep -Fq 'az rest --method get' "$workflow"
-grep -Fq 'raiPolicies/$AZURE_OPENAI_RAI_POLICY?api-version=2024-10-01' "$workflow"
-grep -Fq '. as $policy' "$workflow"
-grep -Fq '$policy.properties.contentFilters[]' "$workflow"
-grep -Fq 'var translationConfigured = !empty(azureOpenAIEndpoint) && !empty(azureOpenAIDeployment)' infra/main.bicep
-test "$(grep -Fc 'translationConfigured ? [' infra/main.bicep)" -eq 3
-grep -Fq 'privateAI.enabled ? [] : translationEnvironment, cmsAIEnv' infra/main.bicep
-grep -Fq 'privateAI.pdfEnabled ? [] : translationEnvironment, pdfAIEnv' infra/main.bicep
-grep -Fq 'keepPrivateBindings ? skip(aiBindings, 2) : [], translationConfigured ? [' infra/main.bicep
-grep -Fq 'keepPrivateBindings ? take(aiBindings, 2) : [], translationConfigured ? [' infra/main.bicep
-grep -Fq 'var keepPrivateBindings = privateAI.enabled || !empty(privateAI.cms)' infra/main.bicep
+if grep -Ei 'azureOpenAI|CognitiveServices|hhc-ai-api|staff_assistant' infra/main.bicep "$workflow"; then exit 1; fi
+grep -Fq 'python3 scripts/private-ai.py --release' "$workflow"
+grep -Fq 'take(aiBindings, 2)' infra/main.bicep
+grep -Fq 'skip(aiBindings, 2)' infra/main.bicep
+for purpose in TRANSLATION SUMMARY RECOGNITION CLASSIFICATION; do
+  grep -Fq "HHC_AI_${purpose}_TOKEN" infra/main.bicep
+done
 test "$(grep -Fc 'cmsTranslationEnabled ? [' infra/main.bicep)" -eq 0
 grep -Fq "{ name: 'CMS_TRANSLATION_ENABLED', value: cmsTranslationEnabled ? 'true' : 'false' }" infra/main.bicep
-grep -Fq "keyVaultUrl: '\${runtimeVault.properties.vaultUri}secrets/hhc-web-azure-openai-api-key'" infra/main.bicep
-grep -Fq 'translation_configured=false' "$workflow"
-grep -Fq 'if [[ -n "$AZURE_OPENAI_ENDPOINT" || -n "$AZURE_OPENAI_DEPLOYMENT" ]]; then' "$workflow"
-grep -Fq 'test -n "$AZURE_OPENAI_ENDPOINT" && test -n "$AZURE_OPENAI_DEPLOYMENT"' "$workflow"
-grep -Fq 'if [[ "$CMS_TRANSLATION_ENABLED" == "true" && "$translation_configured" != "true" ]]; then' "$workflow"
-grep -Fq 'if [[ -n "$AZURE_OPENAI_ENDPOINT" && -n "$AZURE_OPENAI_DEPLOYMENT" ]]; then' "$workflow"
-grep -Fq 'az keyvault secret show --vault-name "$RUNTIME_KEY_VAULT_NAME"' "$workflow"
-grep -Fq -- '--name hhc-web-azure-openai-api-key --query name --output tsv --only-show-errors' "$workflow"
-grep -Fq '[[ "$translation_secret_name" == "hhc-web-azure-openai-api-key" ]]' "$workflow"
 grep -Fq "param videoMediaBaseURL string = ''" infra/main.bicep
 grep -Fq "name: 'VIDEO_MEDIA_BASE_URL', value: videoMediaBaseURL" infra/main.bicep
 grep -Fq "name: 'VIDEO_WATERMARK_KEY_HEX', secretRef: 'video-watermark-key'" infra/main.bicep
@@ -322,7 +305,7 @@ grep -Fq 'VIDEO_MEDIA_BASE_URL: ${{ secrets.VIDEO_MEDIA_BASE_URL }}' "$workflow"
 grep -Fq '[[ "$VIDEO_MEDIA_BASE_URL" == "https://media.alive.org.tw" ]]' "$workflow"
 grep -Fq -- '--name member-video-watermark-key-hex --query name --output tsv --only-show-errors' "$workflow"
 test "$(grep -Fc 'videoMediaBaseURL="$VIDEO_MEDIA_BASE_URL"' "$workflow")" -eq 4
-test "$(grep -Fc 'cmsTranslationEnabled="$CMS_TRANSLATION_ENABLED" azureOpenAIEndpoint="$AZURE_OPENAI_ENDPOINT" azureOpenAIDeployment="$AZURE_OPENAI_DEPLOYMENT"' "$workflow")" -eq 4
+test "$(grep -Fc 'cmsTranslationEnabled="$CMS_TRANSLATION_ENABLED"' "$workflow")" -eq 4
 grep -q 'test-migration-policy-test.sh' .github/workflows/ci.yml
 grep -q 'test-what-if-policy.sh' .github/workflows/ci.yml
 grep -Fq 'test-migration-policy.sh internal/migrations/sql/*.sql' .github/workflows/ci.yml
@@ -1086,14 +1069,20 @@ release_validation_body="$(awk '
   capture && (/^      - / || /^  [a-z_]+:/) { exit }
   capture { sub(/^          /, ""); print }
 ' "$workflow")"
+fixture="$(mktemp -d)"
+trap 'rm -rf "$fixture"' EXIT
+mkdir "$fixture/scripts" "$fixture/infra"
+cp scripts/private-ai.py scripts/deployment_config.py "$fixture/scripts/"
+jq '.translation="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" | .summary="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" | .recognition="cccccccccccccccccccccccccccccccc" | .classification="dddddddddddddddddddddddddddddddd"' infra/private-ai.json > "$fixture/infra/private-ai.json"
+export fixture
 check_extractor_release_input() {
   renderer="$1" enabled="$2" audience="$3" expected="$4" auto_enabled="${5-false}"
   if VALIDATION_BODY="$release_validation_body" \
     GITHUB_REF=refs/heads/main RELEASE_CONFIRMATION=deploy-hhc-web-api-production RELEASE_PUBLIC_EXPECTATION=normal \
     AZURE_CLIENT_ID=test AZURE_TENANT_ID=test AZURE_SUBSCRIPTION_ID=11111111-1111-4111-8111-111111111111 \
-    CMS_TRANSLATION_ENABLED=false AZURE_OPENAI_ENDPOINT='' AZURE_OPENAI_DEPLOYMENT='' BROADCAST_WRITERS_ENABLED="${6:-false}" STUDIO_WRITERS_ENABLED="${8:-false}" VIDEO_INTERACTIONS_ENABLED=false VIDEO_ANALYTICS_ENABLED=false VIDEO_MEDIA_BASE_URL="${7:-}" \
+    CMS_TRANSLATION_ENABLED=false BROADCAST_WRITERS_ENABLED="${6:-false}" STUDIO_WRITERS_ENABLED="${8:-false}" VIDEO_INTERACTIONS_ENABLED=false VIDEO_ANALYTICS_ENABLED=false VIDEO_MEDIA_BASE_URL="${7:-}" \
     BULLETIN_RENDERER_IMAGE="$renderer" BULLETIN_EXTRACTION_ENABLED="$enabled" BULLETIN_EXTRACTOR_ASSET_AUDIENCE="$audience" BULLETIN_AUTO_EXTRACTION_ENABLED="$auto_enabled" BULLETIN_LLM_EXTRACTION_ENABLED=false \
-    bash -euo pipefail -c 'eval "$VALIDATION_BODY"' >/dev/null 2>&1; then status=0; else status=$?; fi
+    bash -euo pipefail -c 'cd "$fixture"; eval "$VALIDATION_BODY"' >/dev/null 2>&1; then status=0; else status=$?; fi
   case "$expected" in pass) test "$status" -eq 0;; fail) test "$status" -ne 0;; esac
 }
 renderer_ref=ghcr.io/hallelujahhomechurch/hhc-bulletin-renderer@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
@@ -1162,7 +1151,7 @@ python3 - <<'PYOWNER'
 from pathlib import Path
 import re
 source=Path("infra/main.bicep").read_text()
-for name in ['apiIdentity', 'migrateIdentity', 'runtimeVault', 'migrationVault', 'watermarkQueue', 'watermarkPoisonQueue', 'translationRAIPolicy']:
+for name in ['apiIdentity', 'migrateIdentity', 'runtimeVault', 'migrationVault', 'watermarkQueue', 'watermarkPoisonQueue']:
     assert re.search(r"resource "+name+r" '[^']+' existing =", source), name
 PYOWNER
 
@@ -1238,22 +1227,17 @@ version = "a" * 32
 flags = {module.FLAGS[key]: "false" for key in module.REQUIRED}
 flags.update(RELEASE=commit, BULLETIN_WATERMARK_PRIVACY_VERSION="v1")
 private = json.loads(Path("infra/private-ai.json").read_text())
-deployment = json.loads(Path("infra/runtime-env.json").read_text())["resources"][module.APP]["AZURE_OPENAI_DEPLOYMENT"]["value"]
-if private["enabled"]:
-    flags.update(HHC_AI_URL=private["origin"], AZURE_OPENAI_DEPLOYMENT=deployment)
-with patch.dict(os.environ, AZURE_OPENAI_DEPLOYMENT=deployment, AZURE_OPENAI_ENDPOINT="https://fixture.invalid/"):
-    f = {"azureOpenAIDeployment":deployment}
-    module.preserve_ai_route(f, {}, {"enabled":False}, deployment)
-    assert "azureOpenAIEndpoint" not in f
-    for bad, origin in [({}, "ok"), (f, "wrong"), (dict(f,azureOpenAIEndpoint="bad"), "ok")]:
-        try:
-            module.preserve_ai_route(bad, {"HHC_AI_URL":origin}, {"enabled":True,"origin":"ok"}, deployment)
-        except ValueError:
-            continue
-        raise AssertionError("mixed or incomplete AI route accepted")
-    module.preserve_ai_route(f, {"HHC_AI_URL":"ok"}, {"enabled":True,"origin":"ok"}, deployment)
-    assert f["azureOpenAIEndpoint"] == "https://fixture.invalid/"
-live = dict(image=image, cpu=0.5, memory="1Gi", env=[dict(name=n, value=v) for n, v in flags.items()])
+private.update(translation="a"*32, summary="b"*32, recognition="c"*32, classification="d"*32)
+bindings = [dict(name="HHC_AI_URL",value=private["origin"])] + [
+    dict(name=f"HHC_AI_{p.upper()}_TOKEN", secretRef=f"ai-{p}-token") for p in ("translation", "summary")]
+for bad in ([], bindings[:-1], bindings + [dict(name="AZURE_OPENAI_ENDPOINT", value="https://fixture.invalid")]):
+    try:
+        module.preserve_ai_route(bad,private)
+    except ValueError:
+        continue
+    raise AssertionError("mixed or incomplete AI route accepted")
+module.preserve_ai_route(bindings,private)
+live = dict(image=image, cpu=0.5, memory="1Gi", env=[dict(name=n, value=v) for n, v in flags.items()] + bindings)
 all_proofs = {key: True for key in ("nameMatches", "pinnedUriMatches", "identityMatches", "noInlineSecret", "bindingMatches")}
 
 def simulate(transition, current_revision, *, bad_image=False, extra_resource=False, common_drift=False):
@@ -1286,8 +1270,10 @@ def simulate(transition, current_revision, *, bad_image=False, extra_resource=Fa
                    GITHUB_WORKFLOW_REF=f"{module.REPO}/.github/workflows/locations-alias.yml@refs/heads/main",
                    GITHUB_ENV=str(Path(tmp) / "env"), RUNNER_TEMP=tmp, CMS_LOCATIONS_EXPECTED_REVISION=current_revision,
                    CMS_LOCATIONS_TRANSITION=transition, CMS_SOURCE_RELEASE_RUN="5",
-                   AZURE_OPENAI_DEPLOYMENT=deployment, AZURE_OPENAI_ENDPOINT="https://fixture.invalid/")
+                  )
+        original = module.preserve_ai_route
         with (patch.dict(os.environ, env), patch.object(module, "api", return_value={"id": 5}),
+              patch.object(module, "preserve_ai_route", side_effect=lambda env,cfg: original(env,private)),
               patch.object(module, "evidence", return_value=dict(head=commit, apiDigest=image.rsplit("@",1)[1])),
               patch.object(module, "capture", return_value=state), patch.object(module, "az", side_effect=fake_az),
               patch.object(module, "preview", side_effect=fake_preview), patch.object(module, "require_gateway_dapr") as gateway,

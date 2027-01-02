@@ -32,93 +32,85 @@ class Restore(unittest.TestCase):
                 self.assertTrue(payload['configuration']['dapr']['enabled'])
             else:self.assertNotIn('configuration',payload)
 
-    def test_ai_switch_preserves_each_predecessor(self):
+    def test_private_predecessor(self):
         import runpy
-        check=runpy.run_path(str(Path(__file__).with_name("private-ai.py")))["check_catalog"]
-        off=dict(perMinute=0,perDay=0,monthly=0)
-        direct=dict(enabled=False,pdfEnabled=False,assistantEnabled=False,assistantLimits=off,cms="",assistant="",pdf="",origin="")
-        private=dict(enabled=True,pdfEnabled=False,assistantEnabled=False,assistantLimits=off,cms="a"*32,assistant="b"*32,pdf="c"*32,origin="https://hhc-ai-api.internal.test.region.azurecontainerapps.io")
-        old=[dict(name="azure-openai-api-key",url="https://runtime.vault.azure.net/secrets/hhc-web-azure-openai-api-key")]
-        both=old+[dict(name=f"ai-{key}-token",url=f"https://legacy.vault.azure.net/secrets/hhc-ai-api-{key}-token/{private[key]}") for key in ("cms","assistant")]
-        pdf=[dict(name="ai-pdf-token",url="https://legacy.vault.azure.net/secrets/hhc-ai-api-pdf-token/"+private["pdf"])]
-        changed=runpy.run_path(str(Path(__file__).with_name("private-ai.py")))["pdf_route_changed"]
-        route=[dict(name="HHC_AI_URL",value=private["origin"]),dict(name="HHC_AI_PDF_TOKEN",secretRef="ai-pdf-token")]
-        active=dict(private,pdfEnabled=True)
-        self.assertFalse(changed(active,route))
-        self.assertFalse(changed(direct,[]))
-        self.assertTrue(changed(private,route))
-        self.assertTrue(changed(active,[]))
-        self.assertTrue(changed(active,[dict(route[0],value=private["origin"].replace(".test.",".previous.")),route[1]]))
-        with self.assertRaises(ValueError):
-            changed(active,[route[0],dict(route[1],secretRef="wrong-slot")])
-        azure=dict(AZURE_OPENAI_ENDPOINT="https://fixture.invalid",AZURE_OPENAI_DEPLOYMENT="fixture",AZURE_OPENAI_RAI_POLICY="policy",BULLETIN_LLM_EXTRACTION_ENABLED="true")
-        legacy=[dict(name=k,value=v) for k,v in azure.items()]+[dict(name="AZURE_OPENAI_API_KEY",secretRef="azure-openai-api-key")]
-        with self.assertRaises(ValueError):
-            changed(active,[],azure)
-        self.assertTrue(changed(active,[],dict(azure,BULLETIN_LLM_EXTRACTION_ENABLED="false")))
-        self.assertFalse(changed(active,route,azure))
-        with self.assertRaises(ValueError):
-            changed(active,legacy[:1],azure)
-        self.assertFalse(changed(direct,legacy,azure))
-        self.assertTrue(changed(direct,legacy,dict(azure,AZURE_OPENAI_ENDPOINT="https://changed.invalid")))
-        self.assertTrue(changed(direct,legacy,dict(azure,AZURE_OPENAI_DEPLOYMENT="changed")))
-        verify=runpy.run_path(str(Path(__file__).with_name("private-ai.py")))["verify_api"]
-        verify(direct,legacy,azure)
-        api=[legacy[3],route[0],dict(name="HHC_AI_CMS_TOKEN",secretRef="ai-cms-token")]
-        verify(private,api,azure)
-        limits=dict(perMinute=2,perDay=3,monthly=10)
-        console=dict(private,assistantEnabled=True,assistantLimits=limits)
-        settings=[
-            dict(name="HHC_AI_ASSISTANT_URL",value=private["origin"]),
-            dict(name="HHC_AI_ASSISTANT_TOKEN",secretRef="ai-assistant-token"),
-            dict(name="STAFF_ASSISTANT_ENABLED",value="true"),
-            dict(name="STAFF_ASSISTANT_CONSOLE_ENABLED",value="true"),
-            dict(name="STAFF_ASSISTANT_PER_MINUTE",value="2"),
-            dict(name="STAFF_ASSISTANT_PER_DAY",value="3"),
-            dict(name="STAFF_ASSISTANT_MONTHLY_LIMIT",value="10"),
-        ]
-        verify(console,api+settings,azure)
-        verify(dict(console,enabled=False),legacy+settings,azure)
-        self.assertFalse(changed(dict(console,pdfEnabled=True),route,azure))
-        for invalid in [None, {}, dict(limits,extra=1)] + [
-                dict(limits,**{key:value}) for key in limits for value in (0,-1,True,1.5,"2",2**31)]:
+        api = runpy.run_path(str(Path(__file__).with_name("private-ai.py")))
+        cfg = json.loads(api["FILE"].read_text())
+        cfg.update(translation="a"*32, summary="b"*32, classification="c"*32, recognition="d"*32)
+        for bad in (dict(cfg, origin="https://wrong.invalid"), dict(cfg,summary=cfg["translation"]), dict(cfg,recognition="")):
             with self.assertRaises(ValueError):
-                verify(dict(console,assistantLimits=invalid),api+settings,azure)
-        for index in range(len(settings)):
-            with self.assertRaises(ValueError):
-                verify(console,api+settings[:index]+settings[index+1:],azure)
-        for extra in [settings[3],dict(name="STAFF_ASSISTANT_REGISTRATION_ENABLED",value="true")]:
-            with self.assertRaises(ValueError):
-                verify(console,api+settings+[extra],azure)
-            with self.assertRaises(ValueError):
-                verify(private,api+[extra],azure)
-            with self.assertRaises(ValueError):
-                changed(active,route+[extra],azure)
-        metadata = dict(name="AZURE_OPENAI_DEPLOYMENT", value="fixture")
-        verify(private, api+[metadata], azure)
-        self.assertFalse(changed(active,route+[metadata],azure))
-        self.assertTrue(changed(private,route+[metadata],azure))
-        with self.assertRaises(ValueError):
-            changed(direct,route+[metadata],azure)
-        for invalid in [dict(metadata,value="unexpected"),dict(metadata,secretRef="wrong")]:
-            with self.assertRaises(ValueError):
-                verify(private, api+[invalid], azure)
-            with self.assertRaises(ValueError):
-                changed(active,route+[invalid],azure)
-        with self.assertRaises(ValueError):
-            verify(private,legacy,azure)
-        with self.assertRaises(ValueError):
-            verify(private,api+[legacy[0]],azure)
-        check(private,pdf,"legacy","runtime",True,pdf=True)
-        with self.assertRaises(ValueError):
-            check(dict(private,pdf="e"*32),pdf,"legacy","runtime",True,pdf=True)
-        with self.assertRaises(ValueError):
-            check(dict(private,assistantEnabled="false"),pdf,"legacy","runtime",True,pdf=True)
-        check(private,old,"legacy","runtime",True)
-        check(dict(private,enabled=False),both,"legacy","runtime",True)
-        for cfg,azure in [(direct,True),(private,False),(dict(private,cms="e"*32),True)]:
-            with self.assertRaises(ValueError):
-                check(cfg,both,"legacy","runtime",azure)
+                api["validate"](bad)
+        for pdf, keys in [(False,api["CMS"]), (True,api["PDF"])]:
+            env = [dict(name="HHC_AI_URL",value=cfg["origin"])]
+            slots = []
+            for k in keys:
+                name = f"ai-{k}-token"
+                env.append(dict(name=f"HHC_AI_{k.upper()}_TOKEN",secretRef=name))
+                slots.append(dict(name=name,url=f"https://legacy.vault.azure.net/secrets/hhc-ai-{k}-token/{cfg[k]}"))
+            self.assertTrue(api["check_route"](cfg,env,pdf))
+            api["check_catalog"](cfg,slots,"legacy",pdf)
+            for bad in (env[:-1], env+env, env+[dict(name="AZURE_OPENAI_ENDPOINT", value="https://wrong.invalid")],
+                        [dict(env[0],value="https://wrong.invalid")]+env[1:], env[:-1]+[dict(env[-1],value="inline")]):
+                with self.assertRaises(ValueError):
+                    api["check_route"](cfg,bad,pdf)
+            for bad in (slots[:-1], slots+slots, slots+[dict(name="ai-cms-token")], slots+[dict(name="azure-openai-api-key")],
+                        [dict(slots[0],url=slots[0]["url"]+"0"), slots[1]]):
+                with self.assertRaises(ValueError):
+                    api["check_catalog"](cfg,bad,"legacy",pdf)
+            if not pdf:
+                activated = env + [dict(name="BULLETIN_LLM_EXTRACTION_ENABLED", value="true")]
+                api["verify_api"](cfg,activated,dict(BULLETIN_LLM_EXTRACTION_ENABLED="true"))
+                with self.assertRaises(ValueError):
+                    api["verify_api"](cfg,activated,dict(BULLETIN_LLM_EXTRACTION_ENABLED="false"))
+
+
+    def test_private_api_recovery_rehearsal(self):
+        import runpy
+        from deployment_config import required, resource_scope
+        api = runpy.run_path(str(Path(__file__).with_name("private-ai.py")))
+        cfg = json.loads(api["FILE"].read_text())
+        cfg.update(translation="a"*32, summary="b"*32, recognition="c"*32, classification="d"*32)
+        resource = "hhc-web-api"
+        image = "example.azurecr.io/example/hhc-web-api@sha256:" + "a"*64
+        provider = "/providers/Microsoft.ManagedIdentity/userAssignedIdentities/"
+        primary = resource_scope() + provider + "hhc-web-api-identity"
+        prefix = "/subscriptions/" + required("AZURE_SUBSCRIPTION_ID") + "/resourceGroups/hhc-ai" + provider + "hhc-ai-caller-"
+        identities = {primary:{}}
+        env = [dict(name="POOL",value="old"),dict(name="HHC_AI_URL",value=cfg["origin"])]
+        slots = []
+        for key in api["CMS"]:
+            identities[prefix + key] = {}
+            name = "ai-" + key + "-token"
+            env.append(dict(name="HHC_AI_" + key.upper() + "_TOKEN",secretRef=name))
+            slots.append(dict(name=name,identity=prefix+key,keyVaultUrl=f"https://example-legacy-kv.vault.azure.net/secrets/hhc-ai-{key}-token/{cfg[key]}"))
+        current = dict(id=resource_scope()+"/providers/Microsoft.App/containerApps/"+resource,
+                       identity=dict(type="UserAssigned",userAssignedIdentities=identities),
+                       properties=dict(configuration=dict(secrets=slots)))
+        template = dict(containers=[dict(name=resource,image=image,env=env)],scale=dict(minReplicas=1))
+        for mutation in ("ok","wrong-key","wrong-identity","unexpected-caller","wrong-origin","retired"):
+            live, predecessor = copy.deepcopy(current), copy.deepcopy(template)
+            bindings = live["properties"]["configuration"]["secrets"]
+            fields = predecessor["containers"][0]["env"]
+            if mutation == "wrong-key":
+                bindings[0]["keyVaultUrl"] += "0"
+            elif mutation == "wrong-identity":
+                bindings[0]["identity"] = primary
+            elif mutation == "unexpected-caller":
+                live["identity"]["userAssignedIdentities"]["other"] = {}
+            elif mutation == "wrong-origin":
+                fields[1]["value"] = "https://wrong.invalid"
+            elif mutation == "retired":
+                fields.append(dict(name="AZURE_OPENAI_ENDPOINT",value="https://wrong.invalid"))
+            with self.subTest(mutation=mutation), patch.dict(os.environ,GITHUB_RUN_ID="8",GITHUB_RUN_ATTEMPT="2"), \
+                    patch.object(Path,"read_text",return_value=json.dumps(cfg)), \
+                    patch.object(restore,"azure",side_effect=[live,dict(properties=dict(template=predecessor)),None]) as transport:
+                if mutation == "ok":
+                    restore.restore(resource,resource+"--healthy",image)
+                    self.assertEqual(transport.call_args.kwargs["body"],dict(properties=dict(template=dict(template,revisionSuffix="rollback-8-2"))))
+                else:
+                    with self.assertRaises(ValueError):
+                        restore.restore(resource,resource+"--healthy",image)
+                    self.assertEqual(transport.call_count,2)
 
     def test_azure_failure_is_redacted(self):
         with patch.object(restore.subprocess,'run',return_value=subprocess.CompletedProcess([],1,'','sensitive-marker')):

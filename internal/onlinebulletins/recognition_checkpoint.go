@@ -1,7 +1,6 @@
 package onlinebulletins
 
 import (
-	"github.com/HallelujahHomeChurch/hhc-web-api/internal/airesponses"
 	"time"
 )
 
@@ -32,7 +31,7 @@ const AzureRecognitionModelVersion = "2026-10-26"
 
 // ModelVersion identifies the routing policy for checkpoint compatibility.
 // Each page records the returned model separately in Usage.Model.
-const RecognitionModelVersion = airesponses.RecognitionRoute + "-openai-rolling-azure-" + AzureRecognitionModelVersion
+const RecognitionModelVersion = "terra-v2-openai-rolling-azure-" + AzureRecognitionModelVersion
 
 func RecognitionExtractorVersion() string {
 	return "azure-bulletin-v1-" + RecognitionProtocolSHA256()[:16]

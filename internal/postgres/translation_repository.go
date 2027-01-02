@@ -94,6 +94,9 @@ func (r *Repository) ReleaseTranslation(ctx context.Context, reservation transla
 
 func (r *Repository) RecordTranslationAudit(ctx context.Context, event translation.AuditEvent) error {
 	payload, err := json.Marshal(struct {
+		RequestID      string `json:"inferenceRequestId,omitempty"`
+		AttemptID      string `json:"inferenceAttemptId,omitempty"`
+		Revision       string `json:"modelRevision,omitempty"`
 		SourceVersion  int64  `json:"sourceVersion"`
 		SourceLocale   string `json:"sourceLocale"`
 		TargetLocale   string `json:"targetLocale"`
@@ -104,7 +107,7 @@ func (r *Repository) RecordTranslationAudit(ctx context.Context, event translati
 		DurationMS     int64  `json:"durationMs"`
 		Outcome        string `json:"outcome"`
 	}{
-		SourceVersion: event.SourceVersion, SourceLocale: event.SourceLocale, TargetLocale: event.TargetLocale,
+		RequestID: event.RequestID, AttemptID: event.AttemptID, Revision: event.Revision, SourceVersion: event.SourceVersion, SourceLocale: event.SourceLocale, TargetLocale: event.TargetLocale,
 		Provider: event.Provider, Deployment: event.Deployment, PromptVersion: event.PromptVersion,
 		CharacterCount: event.CharacterCount, DurationMS: event.Duration.Milliseconds(), Outcome: event.Outcome,
 	})

@@ -104,3 +104,11 @@ condition = "AND"
 regexTarget = "line"
 regexes = ['''^\s*return len\(token\) == 64 && strings\.Trim\(token, "0123456789abcdef"\) == ""\s*$''']
 paths = ['''^internal/bulletins/product\.go$''']
+
+[[allowlists]]
+description = "Literal synthetic vault URL template in private restoration rehearsal"
+targetRules = ["generic-api-key"]
+condition = "AND"
+regexTarget = "line"
+regexes = ['''^\s*slots\.append\(dict\(name=name,identity=prefix\+key,keyVaultUrl=f"https://example\-legacy\-kv\.vault\.azure\.net/secrets/hhc\-ai\-\{key\}\-token/\{cfg\[key\]\}"\)\)$''']
+paths = ['''^scripts/test-restore-runtime-template\.py$''']
