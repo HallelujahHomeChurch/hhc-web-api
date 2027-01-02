@@ -76,6 +76,20 @@ def check_catalog(cfg, slots, vault, pdf=False):
         raise ValueError("missing predecessor binding")
 
 
+def check_identity(cfg, slots, identity, pdf=False):
+    from deployment_config import required, resource_scope
+    check_catalog(cfg, slots, required("LEGACY_KEY_VAULT_NAME"), pdf)
+    provider = "/providers/Microsoft.ManagedIdentity/userAssignedIdentities/"
+    prefix = "/subscriptions/" + required("AZURE_SUBSCRIPTION_ID") + "/resourceGroups/hhc-ai" + provider + "hhc-ai-caller-"
+    expected = {f"ai-{k}-token": prefix + k for k in (PDF if pdf else CMS)}
+    for slot in slots:
+        if slot["name"] in expected and (slot.get("identity") or "").lower() != expected[slot["name"]].lower():
+            raise ValueError("unapproved inference identity")
+    identities = {v.lower() for v in [*expected.values(), resource_scope() + provider + "hhc-web-api-identity"]}
+    if identity["type"] != "UserAssigned" or {v.lower() for v in identity["userAssignedIdentities"]} != identities:
+        raise ValueError("unapproved runtime identity set")
+
+
 if __name__ == "__main__":
     cfg = json.loads(FILE.read_text())
     args = sys.argv[1:]
@@ -83,16 +97,19 @@ if __name__ == "__main__":
         validate(cfg, required=False)
     elif args == ["--release"]:
         validate(cfg)
-    elif args in (["--predecessor"], ["--pdf-predecessor"]):
-        check_catalog(cfg, json.load(sys.stdin), os.environ["LEGACY_KEY_VAULT_NAME"], pdf=args[0] == "--pdf-predecessor")
-    elif args == ["--pdf-route-changed"]:
-        if not check_route(cfg, json.load(sys.stdin), True):
-            raise ValueError("no compatible previous private route")
-        print("false")
-    elif args == ["--pdf-recovery"]:
-        data = json.load(sys.stdin)["properties"]
+    elif args == ["--predecessor"]:
+        snapshot = json.load(sys.stdin)
+        check_identity(cfg, snapshot["slots"], snapshot["identity"])
+    elif args == ["--api-route"]:
+        if not check_route(cfg, json.load(sys.stdin)):
+            raise ValueError("missing private predecessor")
+    elif args in (["--pdf-predecessor"], ["--pdf-recovery"]):
+        snapshot = json.load(sys.stdin)
+        data = snapshot["properties"]
         if check_route(cfg, data["template"]["containers"][0]["env"], True):
-            check_catalog(cfg, data["configuration"]["secrets"], os.environ["LEGACY_KEY_VAULT_NAME"], True)
+            check_identity(cfg, data["configuration"]["secrets"], snapshot["identity"], True)
+        elif args == ["--pdf-predecessor"]:
+            raise ValueError("missing private PDF predecessor")
         elif any(s["name"].startswith("ai-") or "openai" in s["name"] or "/secrets/hhc-ai-" in s.get("keyVaultUrl", "") for s in data["configuration"]["secrets"]):
             raise ValueError("stale inference catalog")
     elif args == ["--verify-api"]:

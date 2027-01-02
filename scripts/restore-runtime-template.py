@@ -50,7 +50,7 @@ def restore(resource, revision, image, internal_ingress=None, dapr=None):
     if ai['check_route'](cfg, containers[0].get('env', [])):
         if resource != 'hhc-web-api':
             raise ValueError('Ineligible inference consumer')
-        ai['check_catalog'](cfg, current['properties']['configuration']['secrets'], required('LEGACY_KEY_VAULT_NAME'))
+        ai['check_identity'](cfg, current['properties']['configuration']['secrets'], current['identity'])
     suffix = 'rollback-' + os.environ['GITHUB_RUN_ID'] + '-' + os.environ['GITHUB_RUN_ATTEMPT']
     if not re.fullmatch(r'rollback-[0-9]+-[0-9]+', suffix):
         raise ValueError('Invalid recovery revision identity')

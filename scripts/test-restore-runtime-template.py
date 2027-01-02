@@ -64,6 +64,54 @@ class Restore(unittest.TestCase):
                     api["verify_api"](cfg,activated,dict(BULLETIN_LLM_EXTRACTION_ENABLED="false"))
 
 
+    def test_private_api_recovery_rehearsal(self):
+        import runpy
+        from deployment_config import required, resource_scope
+        api = runpy.run_path(str(Path(__file__).with_name("private-ai.py")))
+        cfg = json.loads(api["FILE"].read_text())
+        cfg.update(translation="a"*32, summary="b"*32, recognition="c"*32, classification="d"*32)
+        resource = "hhc-web-api"
+        image = "example.azurecr.io/example/hhc-web-api@sha256:" + "a"*64
+        provider = "/providers/Microsoft.ManagedIdentity/userAssignedIdentities/"
+        primary = resource_scope() + provider + "hhc-web-api-identity"
+        prefix = "/subscriptions/" + required("AZURE_SUBSCRIPTION_ID") + "/resourceGroups/hhc-ai" + provider + "hhc-ai-caller-"
+        identities = {primary:{}}
+        env = [dict(name="POOL",value="old"),dict(name="HHC_AI_URL",value=cfg["origin"])]
+        slots = []
+        for key in api["CMS"]:
+            identities[prefix + key] = {}
+            name = "ai-" + key + "-token"
+            env.append(dict(name="HHC_AI_" + key.upper() + "_TOKEN",secretRef=name))
+            slots.append(dict(name=name,identity=prefix+key,keyVaultUrl=f"https://example-legacy-kv.vault.azure.net/secrets/hhc-ai-{key}-token/{cfg[key]}"))
+        current = dict(id=resource_scope()+"/providers/Microsoft.App/containerApps/"+resource,
+                       identity=dict(type="UserAssigned",userAssignedIdentities=identities),
+                       properties=dict(configuration=dict(secrets=slots)))
+        template = dict(containers=[dict(name=resource,image=image,env=env)],scale=dict(minReplicas=1))
+        for mutation in ("ok","wrong-key","wrong-identity","unexpected-caller","wrong-origin","retired"):
+            live, predecessor = copy.deepcopy(current), copy.deepcopy(template)
+            bindings = live["properties"]["configuration"]["secrets"]
+            fields = predecessor["containers"][0]["env"]
+            if mutation == "wrong-key":
+                bindings[0]["keyVaultUrl"] += "0"
+            elif mutation == "wrong-identity":
+                bindings[0]["identity"] = primary
+            elif mutation == "unexpected-caller":
+                live["identity"]["userAssignedIdentities"]["other"] = {}
+            elif mutation == "wrong-origin":
+                fields[1]["value"] = "https://wrong.invalid"
+            elif mutation == "retired":
+                fields.append(dict(name="AZURE_OPENAI_ENDPOINT",value="https://wrong.invalid"))
+            with self.subTest(mutation=mutation), patch.dict(os.environ,GITHUB_RUN_ID="8",GITHUB_RUN_ATTEMPT="2"), \
+                    patch.object(Path,"read_text",return_value=json.dumps(cfg)), \
+                    patch.object(restore,"azure",side_effect=[live,dict(properties=dict(template=predecessor)),None]) as transport:
+                if mutation == "ok":
+                    restore.restore(resource,resource+"--healthy",image)
+                    self.assertEqual(transport.call_args.kwargs["body"],dict(properties=dict(template=dict(template,revisionSuffix="rollback-8-2"))))
+                else:
+                    with self.assertRaises(ValueError):
+                        restore.restore(resource,resource+"--healthy",image)
+                    self.assertEqual(transport.call_count,2)
+
     def test_azure_failure_is_redacted(self):
         with patch.object(restore.subprocess,'run',return_value=subprocess.CompletedProcess([],1,'','sensitive-marker')):
             with self.assertRaisesRegex(ValueError,'values withheld') as caught:restore.azure('anything')

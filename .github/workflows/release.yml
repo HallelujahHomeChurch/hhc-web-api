@@ -518,11 +518,13 @@ jobs:
           }
 
           az containerapp show -g "$RESOURCE_GROUP" -n "$API_APP_NAME" --only-show-errors \
-            --query 'properties.configuration.secrets[].{name:name,url:keyVaultUrl}' -o json | python3 scripts/private-ai.py --predecessor
+            --query '{identity:identity,slots:properties.configuration.secrets[].{name:name,url:keyVaultUrl,identity:identity}}' -o json | python3 scripts/private-ai.py --predecessor
           if [[ "${BULLETIN_PREDECESSOR_RESTORED:-}" != 1 ]]; then
             revision="$(az containerapp show -g "$RESOURCE_GROUP" -n "$API_APP_NAME" \
               --query properties.latestReadyRevisionName -o tsv --only-show-errors)"
             test -n "$revision"
+            az containerapp revision show -g "$RESOURCE_GROUP" -n "$API_APP_NAME" --revision "$revision" \
+              --query 'properties.template.containers[0].env' -o json --only-show-errors | python3 scripts/private-ai.py --api-route
             image="$(az containerapp revision show -g "$RESOURCE_GROUP" -n "$API_APP_NAME" \
               --revision "$revision" \
               --query properties.template.containers[0].image -o tsv --only-show-errors)"
@@ -559,9 +561,7 @@ jobs:
             az containerapp job show -g "$RESOURCE_GROUP" -n hhc-web-bulletin-extractor -o json --only-show-errors \
               | jq -e 'select(all(.properties.configuration.secrets[]; (.value // "") == ""))' > "$RUNNER_TEMP/extractor-rollback.json"
             echo "PREVIOUS_EXTRACTOR_SNAPSHOT=$RUNNER_TEMP/extractor-rollback.json" >> "$GITHUB_ENV"
-            jq '[.properties.configuration.secrets[] | {name:.name,url:.keyVaultUrl}]' "$RUNNER_TEMP/extractor-rollback.json" | python3 scripts/private-ai.py --pdf-predecessor
-            pdf_changed="$(jq '[.properties.template.containers[0].env[] | select(.name|startswith("HHC_AI_") or startswith("AZURE_OPENAI_"))]' "$RUNNER_TEMP/extractor-rollback.json" | python3 scripts/private-ai.py --pdf-route-changed)"
-            echo "PDF_ROUTE_CHANGED=$pdf_changed" >> "$GITHUB_ENV"
+            python3 scripts/private-ai.py --pdf-predecessor < "$RUNNER_TEMP/extractor-rollback.json"
             previous_extractor="$(az containerapp job list -g "$RESOURCE_GROUP" --query "[?name=='hhc-web-bulletin-extractor'].properties.template.containers[0].image | [0]" -o tsv --only-show-errors)"
             if [[ -n "$previous_extractor" ]]; then
               echo "PREVIOUS_EXTRACTOR_IMAGE_REF=$(resolve_image_ref "$previous_extractor")" >> "$GITHUB_ENV"
