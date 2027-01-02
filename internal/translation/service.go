@@ -5,8 +5,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"github.com/HallelujahHomeChurch/hhc-web-api/internal/airesponses"
+	"github.com/HallelujahHomeChurch/hhc-web-api/internal/platform"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -48,8 +51,6 @@ type LimiterAuditor interface {
 }
 
 type ServiceConfig struct {
-	PrivateAI            bool
-	Deployment           string
 	HandlerTimeout       time.Duration
 	SourceCharLimit      int
 	ActorLimit           int
@@ -146,9 +147,16 @@ func (s *Service) generate(ctx context.Context, state previewState, started time
 
 	providerCtx, cancel := context.WithTimeout(ctx, s.config.HandlerTimeout)
 	defer cancel()
-	result, err := s.generator.Generate(providerCtx, providerRequest)
+	// A preview is an explicit staff intent; independent previews of the same
+	// source must not consume one another's single-use receipts.
+	intent := airesponses.OperationID(platform.NewID(), request.ResourceID, strconv.FormatInt(version, 10))
+	result, err := s.generator.Generate(airesponses.WithReviewJob(providerCtx, intent), providerRequest)
+	state.requestID, state.attemptID, state.revision = result.RequestID, result.AttemptID, result.Revision
 	state.provider, state.deployment = result.Provider, result.Deployment
 	if err != nil {
+		if errors.Is(err, ErrRateLimited) {
+			return s.failGeneration(ctx, reservation, state, started, OutcomeRateLimited, err)
+		}
 		if errors.Is(err, ErrTimeout) || errors.Is(err, context.DeadlineExceeded) || errors.Is(providerCtx.Err(), context.DeadlineExceeded) {
 			return s.failGeneration(ctx, reservation, state, started, OutcomeTimeout, ErrTimeout)
 		}
@@ -201,12 +209,13 @@ func (s *Service) failGeneration(ctx context.Context, reservation Reservation, s
 }
 
 type previewState struct {
-	provider, deployment string
-	purpose              string
-	request              PreviewRequest
-	sourceVersion        int64
-	characterCount       int
-	sourceDocument       []byte
+	requestID, attemptID, revision string
+	provider, deployment           string
+	purpose                        string
+	request                        PreviewRequest
+	sourceVersion                  int64
+	characterCount                 int
+	sourceDocument                 []byte
 }
 
 func (s *Service) loadStatementDocument(ctx context.Context, request PreviewRequest, version int64) (map[string]string, []byte, error) {
@@ -257,11 +266,7 @@ func (s *Service) finish(ctx context.Context, state previewState, started time.T
 		targetLocale = state.request.TargetLocale
 	}
 	if state.provider == "" {
-		if s.config.PrivateAI {
-			state.provider, state.deployment = "unknown", ""
-		} else {
-			state.provider, state.deployment = "azure-openai", s.config.Deployment
-		}
+		state.provider, state.deployment = "unknown", ""
 	}
 	trace.SpanFromContext(ctx).SetAttributes(
 		attribute.String("translation.resource_type", resourceType(state.request.Module)),
@@ -274,6 +279,7 @@ func (s *Service) finish(ctx context.Context, state previewState, started time.T
 	)
 	if identifiable(state.request) {
 		event := AuditEvent{
+			RequestID: state.requestID, AttemptID: state.attemptID, Revision: state.revision,
 			Action: "translation_preview", ResourceType: resourceType(state.request.Module), ResourceID: state.request.ResourceID, Actor: state.request.Actor,
 			SourceVersion: state.sourceVersion, SourceLocale: sourceLocale, TargetLocale: targetLocale,
 			Provider: state.provider, Deployment: state.deployment, PromptVersion: PromptVersion,

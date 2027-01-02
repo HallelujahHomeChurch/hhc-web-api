@@ -1,83 +1,56 @@
 package translation
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"io"
-	"net/http"
-	"net/http/httptest"
+	"github.com/HallelujahHomeChurch/hhc-web-api/internal/airesponses"
+	"github.com/google/uuid"
 	"os"
 	"strings"
 	"testing"
 	"time"
 )
 
-type evaluationObserver struct {
-	base            http.RoundTripper
-	Model           string `json:"model"`
-	HTTPStatus      int    `json:"httpStatus"`
-	InputTokens     int64  `json:"inputTokens"`
-	OutputTokens    int64  `json:"outputTokens"`
-	ReasoningTokens int64  `json:"reasoningTokens"`
+func validateEvaluation(request Request, result Result, revision string) (Result, bool) {
+	if revision == "" || result.Revision != revision || result.RequestID == "" || result.AttemptID == "" || result.Usage == nil {
+		return Result{}, false
+	}
+	return checkCMSEvaluationResult(request, result)
 }
 
-func (o *evaluationObserver) reset() { *o = evaluationObserver{base: o.base} }
-
-func (o *evaluationObserver) RoundTrip(request *http.Request) (*http.Response, error) {
-	response, err := o.base.RoundTrip(request)
-	if err != nil {
-		return response, err
+func TestEvaluationRequiresPinnedReceipt(t *testing.T) {
+	request := Request{Purpose: "summary", Module: "news", Fields: map[string]string{"title": "測試消息", "body": "完整消息正文。"}}
+	candidate := Result{Fields: map[string]string{"summary": "完整消息摘要。"}, Revision: "candidate", RequestID: "request", AttemptID: "attempt", Usage: &airesponses.Usage{InputTokens: 123, OutputTokens: 45, ReasoningTokens: 9}}
+	result, ok := validateEvaluation(request, candidate, "candidate")
+	if !ok || result.Fields["summary"] != "完整消息摘要。" || result.Usage.InputTokens != 123 || result.Usage.OutputTokens != 45 || result.Usage.ReasoningTokens != 9 {
+		t.Fatal("evaluation lost verified result or usage")
 	}
-	o.HTTPStatus = response.StatusCode
-	data, readErr := io.ReadAll(io.LimitReader(response.Body, maxResponseBytes+1))
-	response.Body.Close()
-	response.Body = io.NopCloser(bytes.NewReader(data))
-	if readErr != nil {
-		return response, readErr
+	if got, ok := validateEvaluation(request, candidate, "other"); ok || got.Fields != nil {
+		t.Fatal("accepted unpinned output")
 	}
-	var envelope struct {
-		Model string `json:"model"`
-		Usage struct {
-			Input   int64 `json:"input_tokens"`
-			Output  int64 `json:"output_tokens"`
-			Details struct {
-				Reasoning int64 `json:"reasoning_tokens"`
-			} `json:"output_tokens_details"`
-		} `json:"usage"`
-	}
-	if len(data) <= maxResponseBytes && json.Unmarshal(data, &envelope) == nil {
-		o.Model = envelope.Model
-		o.InputTokens = envelope.Usage.Input
-		o.OutputTokens = envelope.Usage.Output
-		o.ReasoningTokens = envelope.Usage.Details.Reasoning
-	}
-	return response, nil
-}
-
-func TestEvaluationObserverPreservesProviderBody(t *testing.T) {
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Write([]byte(`{"status":"completed","model":"candidate-version","usage":{"input_tokens":123,"output_tokens":45,"output_tokens_details":{"reasoning_tokens":9}},"output":[{"content":[{"type":"output_text","text":"{\"summary\":\"完整消息摘要。\"}"}]}]}`))
-	}))
-	defer server.Close()
-	observer := &evaluationObserver{base: server.Client().Transport}
-	client := &http.Client{Transport: observer}
-	result, err := NewAzureOpenAI(server.URL, "candidate", "test-key", client, time.Second, "").Generate(context.Background(), Request{Purpose: "summary", Module: "news", Fields: map[string]string{"title": "測試消息", "body": "完整消息正文。"}})
-	if err != nil || result.Fields["summary"] != "完整消息摘要。" || observer.InputTokens != 123 || observer.OutputTokens != 45 || observer.ReasoningTokens != 9 || observer.Model != "candidate-version" || observer.HTTPStatus != 200 {
-		t.Fatal("observer changed provider semantics or accounting", err)
+	candidate.Usage = nil
+	if _, ok := validateEvaluation(request, candidate, "candidate"); ok {
+		t.Fatal("accepted missing receipt usage")
 	}
 }
 
-// Opt-in synthetic evaluation; no database, production content or publication.
-func TestAzureCMSModelEvaluation(t *testing.T) {
-	if os.Getenv("HHC_AZURE_CMS_EVALUATE") != "1" {
-		t.Skip("explicit live evaluation not enabled")
+// Opt-in synthetic evaluation only. No database, draft or publication clients.
+func TestPrivateCMSModelEvaluation(t *testing.T) {
+	if os.Getenv("HHC_AI_TRANSLATION_EVAL_RUN") != "1" {
+		t.Skip("explicit isolated evaluation not enabled")
 	}
-	path := os.Getenv("HHC_AZURE_CMS_EVALUATION_OUTPUT")
-	deployments := strings.Split(os.Getenv("HHC_AZURE_CMS_EVALUATION_DEPLOYMENTS"), ",")
-	if path == "" || len(deployments) < 1 || len(deployments) > 2 {
-		t.Fatal("explicit bounded evaluation configuration required")
+	path := os.Getenv("HHC_AI_TRANSLATION_EVAL_OUTPUT")
+	revision := os.Getenv("HHC_AI_TRANSLATION_EVAL_REVISION")
+	for _, key := range []string{"AZURE_OPENAI_API_KEY", "CMS_OPENAI_API_KEY", "HHC_AI_RECOGNITION_TOKEN", "HHC_AI_TRANSLATION_TOKEN", "HHC_AI_SUMMARY_TOKEN", "HHC_AI_CLASSIFICATION_TOKEN", "HHC_AI_EVALUATION_TOKEN"} {
+		if os.Getenv(key) != "" {
+			t.Fatal("isolated evaluation identity required")
+		}
 	}
+	provider, err := NewPrivateEvaluator(os.Getenv, 40*time.Second)
+	if err != nil || revision == "" || path == "" {
+		t.Fatal("invalid translation-eval binding")
+	}
+	runID := uuid.NewString()
 	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		t.Fatal("evaluation output unavailable")
@@ -142,36 +115,27 @@ func TestAzureCMSModelEvaluation(t *testing.T) {
 			Required string
 		}{module + "-en", Request{Module: module, SourceLocale: "zh-Hant", TargetLocale: "en", Fields: fields}, ""})
 	}
-	for _, deployment := range deployments {
-		if strings.TrimSpace(deployment) == "" {
-			t.Fatal("empty deployment")
+	for _, tc := range cases {
+		job := airesponses.OperationID("translation-eval", runID, revision, tc.ID)
+		ctx := airesponses.WithReviewPass(airesponses.WithReviewJob(context.Background(), job), 0)
+		started := time.Now()
+		result, requestErr := provider.Generate(ctx, tc.Request)
+		duration := time.Since(started)
+		if requestErr != nil || result.Revision != revision {
+			t.Fatalf("%s: evaluation failed or revision mismatch", tc.ID)
 		}
-		observer := &evaluationObserver{base: http.DefaultTransport}
-		provider := NewAzureOpenAI(os.Getenv("AZURE_OPENAI_ENDPOINT"), deployment, os.Getenv("AZURE_OPENAI_API_KEY"), &http.Client{Transport: observer}, 40*time.Second, os.Getenv("AZURE_OPENAI_RAI_POLICY"))
-		for _, tc := range cases {
-			tc.Request.ReasoningEffort = os.Getenv("AZURE_OPENAI_REASONING_EFFORT")
-			observer.reset()
-			started := time.Now()
-			result, requestErr := provider.Generate(context.Background(), tc.Request)
-			duration := time.Since(started)
-			valid := requestErr == nil
-			if valid {
-				result, valid = checkCMSEvaluationResult(tc.Request, result)
-			}
-			if tc.Required != "" && !strings.Contains(joinEvaluationFields(result.Fields), tc.Required) {
-				valid = false
-			}
-			row := map[string]any{"deployment": deployment, "reasoningEffort": tc.Request.ReasoningEffort, "case": tc.ID, "protocolAndBoundedChecksPassed": valid, "durationMs": duration.Milliseconds(), "usage": observer, "result": result}
-			if json.NewEncoder(file).Encode(row) != nil {
-				t.Fatal("evaluation output failed")
-			}
-			file.Sync()
-			if !valid {
-				t.Errorf("%s/%s: protocol/bounded check failed, status=%d", deployment, tc.ID, observer.HTTPStatus)
-			}
-			// Respect the current model's lower request/token budget.
-			time.Sleep(3 * time.Second)
+		result, valid := validateEvaluation(tc.Request, result, revision)
+		if tc.Required != "" && !strings.Contains(joinEvaluationFields(result.Fields), tc.Required) {
+			valid = false
 		}
+		row := map[string]any{"jobId": job, "runId": runID, "revision": revision, "case": tc.ID, "protocolAndBoundedChecksPassed": valid, "durationMs": duration.Milliseconds(), "result": result}
+		if json.NewEncoder(file).Encode(row) != nil || file.Sync() != nil {
+			t.Fatal("evaluation output failed")
+		}
+		if !valid {
+			t.Fatalf("%s: protocol/bounded check failed", tc.ID)
+		}
+		time.Sleep(3 * time.Second)
 	}
 }
 
