@@ -144,14 +144,6 @@ func run() error {
 		WithMemberLegalEnforcement(cfg.MemberLegalEnforcementEnabled, accountClient).
 		WithAssetDownloads(assetClient).
 		WithBulletinWatermark(repository, accountClient, strings.TrimSpace(os.Getenv("BULLETIN_WATERMARK_PRIVACY_VERSION")))
-	if assistant := configuredAssistant(os.Getenv, repository); assistant != nil {
-		if os.Getenv("STAFF_ASSISTANT_CONSOLE_ENABLED") == "true" {
-			handler.WithConsoleAssistant(assistant)
-		}
-		if os.Getenv("STAFF_ASSISTANT_REGISTRATION_ENABLED") == "true" {
-			handler.WithStaffAssistant(assistant)
-		}
-	}
 	var recordingService *recordings.Service
 	if cfg.MediaBaseURL != "" {
 		key, _ := hex.DecodeString(cfg.MediaWatermarkKeyHex)
