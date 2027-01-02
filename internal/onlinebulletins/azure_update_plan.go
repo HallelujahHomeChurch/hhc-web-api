@@ -2,7 +2,6 @@ package onlinebulletins
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 
 	"github.com/HallelujahHomeChurch/hhc-web-api/internal/airesponses"
@@ -31,7 +30,7 @@ func UpdateProtocolSHA256() string {
 	return updateHash(comparisonJSON([]any{4, updateInstructions, updateSchema(), RecognitionDeployment, RecognitionModelName, RecognitionModelVersion, SimplifiedConverterVersion, 16384, "low"}))
 }
 
-func (c *AzureExtractor) planUpdate(ctx context.Context, input UpdateInput) (UpdatePlan, RecognitionUsage, error) {
+func (c *Extractor) planUpdate(ctx context.Context, input UpdateInput) (UpdatePlan, RecognitionUsage, error) {
 	var result UpdatePlan
 	var usage RecognitionUsage
 	if _, err := UpdateInputSHA256(input); err != nil {
@@ -95,24 +94,15 @@ func (c *AzureExtractor) planUpdate(ctx context.Context, input UpdateInput) (Upd
 	if len(source) > 4<<20 {
 		return result, usage, ErrUpdatePlan
 	}
-	content := []any{map[string]any{"type": "input_text", "text": "SOURCE DATA:\n" + string(source)}}
-	if len(input.SourceCoverPNG) > 0 {
-		content = append(content, map[string]any{"type": "input_image", "image_url": "data:image/png;base64," + base64.StdEncoding.EncodeToString(input.SourceCoverPNG), "detail": "high"})
-	}
 	schema := updateSchema()
 	if input.LocalMetadata == nil {
 		schema["properties"].(map[string]any)["metadataChoice"] = map[string]any{"type": "string", "enum": []string{"source"}}
 	}
-	payload, err := json.Marshal(map[string]any{
-		"model": c.deployment, "store": false, "background": false, "max_output_tokens": 16384,
-		"reasoning": map[string]any{"effort": "low"}, "instructions": updateInstructions,
-		"input": []any{map[string]any{"role": "user", "content": content}},
-		"text":  map[string]any{"format": map[string]any{"type": "json_schema", "name": "bulletin_update_plan", "strict": true, "schema": schema}},
-	})
+	request, err := structuredInput("bulletin_update_plan", updateInstructions, source, schema, 16384, input.SourceCoverPNG)
 	if err != nil {
 		return result, usage, ErrUpdatePlan
 	}
-	usage, err = c.respond(ctx, payload, &result)
+	usage, err = c.respond(ctx, request, &result)
 	if err != nil {
 		return result, usage, err
 	}
@@ -124,11 +114,11 @@ func (c *AzureExtractor) planUpdate(ctx context.Context, input UpdateInput) (Upd
 
 // Two independent passes share original evidence, never the other's answer.
 // Persist each attempt before further spending; no provider-failure cascade.
-func (c *AzureExtractor) PlanVerifiedUpdate(ctx context.Context, input UpdateInput, record func(UpdateAttempt) error) (UpdateEvidence, error) {
+func (c *Extractor) PlanVerifiedUpdate(ctx context.Context, input UpdateInput, record func(UpdateAttempt) error) (UpdateEvidence, error) {
 	return c.ResumeVerifiedUpdate(ctx, input, nil, record)
 }
 
-func (c *AzureExtractor) ResumeVerifiedUpdate(ctx context.Context, input UpdateInput, saved []UpdateAttempt, record func(UpdateAttempt) error) (UpdateEvidence, error) {
+func (c *Extractor) ResumeVerifiedUpdate(ctx context.Context, input UpdateInput, saved []UpdateAttempt, record func(UpdateAttempt) error) (UpdateEvidence, error) {
 	if record == nil {
 		return c.resumeVerifiedUpdate(ctx, input, saved, nil, false)
 	}
@@ -136,14 +126,14 @@ func (c *AzureExtractor) ResumeVerifiedUpdate(ctx context.Context, input UpdateI
 }
 
 // ResumeReservedUpdate fences each paid source reconciliation pass before sending it.
-func (c *AzureExtractor) ResumeReservedUpdate(ctx context.Context, input UpdateInput, saved []UpdateAttempt, record func(int, UpdateAttempt) error) (UpdateEvidence, error) {
+func (c *Extractor) ResumeReservedUpdate(ctx context.Context, input UpdateInput, saved []UpdateAttempt, record func(int, UpdateAttempt) error) (UpdateEvidence, error) {
 	if record == nil {
 		return UpdateEvidence{}, ErrUpdatePlan
 	}
 	return c.resumeVerifiedUpdate(ctx, input, saved, record, true)
 }
 
-func (c *AzureExtractor) resumeVerifiedUpdate(ctx context.Context, input UpdateInput, saved []UpdateAttempt, record func(int, UpdateAttempt) error, reserved bool) (UpdateEvidence, error) {
+func (c *Extractor) resumeVerifiedUpdate(ctx context.Context, input UpdateInput, saved []UpdateAttempt, record func(int, UpdateAttempt) error, reserved bool) (UpdateEvidence, error) {
 	var evidence UpdateEvidence
 	hash, err := UpdateInputSHA256(input)
 	if err != nil {

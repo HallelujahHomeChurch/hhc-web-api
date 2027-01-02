@@ -14,7 +14,7 @@ func TestUpdateReusesIdenticalEarlierRoles(t *testing.T) {
 	semanticMappingRename(&input.Incoming, "sentence-body", "sentence-body", "新稿")
 	input.Base, input.Local, input.Published = &base, &local, &local
 	client, calls := updateServer(t, []any{readyUpdatePlan(), readyUpdatePlan()}, func(payload map[string]any) {
-		text := payload["input"].([]any)[0].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string)
+		text := payload["text"].(string)
 		var src map[string]any
 		if json.Unmarshal([]byte(strings.TrimPrefix(text, "SOURCE DATA:\n")), &src) != nil || src["Local"] != "Base" || src["Published"] != "Base" || src["Base"] == "Incoming" || !strings.Contains(text, "新稿") {
 			t.Error("wrong semantic projection")
@@ -89,7 +89,7 @@ func TestReplayReassemblesRevalidatedPagesAcrossPDFs(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	runner := RecognitionRunner{Client: &AzureExtractor{deployment: RecognitionDeployment}, Store: store, Assets: validDocument(4).LayoutManifest.Assets}
+	runner := RecognitionRunner{Client: &Extractor{deployment: RecognitionDeployment}, Store: store, Assets: validDocument(4).LayoutManifest.Assets}
 	candidate, issues, err := runner.Run(t.Context(), job, source, pages, nil)
 	if err != nil || candidate.Document == nil || len(issues) > 0 || len(store.pages) != 4 {
 		t.Fatal("reassembly", issues, err)

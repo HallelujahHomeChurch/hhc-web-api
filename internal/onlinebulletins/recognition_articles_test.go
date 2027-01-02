@@ -124,7 +124,7 @@ func TestIndependentRecognitionDisagreementCannotAuthorizePublication(t *testing
 				if calls == 2 && bytes.Contains(encoded, []byte("previousProposal")) {
 					t.Error("independent pass was anchored to the first proposal")
 				}
-				sourceData := payload["input"].([]any)[0].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string)
+				sourceData := payload["text"].(string)
 				var sent map[string]json.RawMessage
 				if json.Unmarshal([]byte(strings.TrimPrefix(sourceData, "SOURCE DATA:\n")), &sent) != nil {
 					t.Fatal("invalid source data")
@@ -150,7 +150,7 @@ func TestIndependentRecognitionDisagreementCannotAuthorizePublication(t *testing
 				json.NewEncoder(w).Encode(recognitionResponse(row))
 			}))
 			defer server.Close()
-			client, err := NewAzureExtractor(server.URL, "candidate", "key", "", server.Client())
+			client, err := NewExtractor(fixtureInference{server.URL, server.Client()})
 			if err != nil {
 				t.Fatal(err)
 			}

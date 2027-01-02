@@ -254,16 +254,12 @@ func TestCompleteNativeAttributionBlindReads(t *testing.T) {
 				calls := make([]int, 5)
 				server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					var payload struct {
-						Input []struct {
-							Content []struct {
-								Text string `json:"text"`
-							} `json:"content"`
-						} `json:"input"`
+						Text string
 					}
 					var input struct {
 						Page int `json:"page"`
 					}
-					if json.NewDecoder(r.Body).Decode(&payload) != nil || json.Unmarshal([]byte(strings.TrimPrefix(payload.Input[0].Content[0].Text, "SOURCE DATA:\n")), &input) != nil || input.Page < 1 || input.Page > 5 {
+					if json.NewDecoder(r.Body).Decode(&payload) != nil || json.Unmarshal([]byte(strings.TrimPrefix(payload.Text, "SOURCE DATA:\n")), &input) != nil || input.Page < 1 || input.Page > 5 {
 						t.Error("invalid page request")
 						return
 					}
@@ -282,7 +278,7 @@ func TestCompleteNativeAttributionBlindReads(t *testing.T) {
 					json.NewEncoder(w).Encode(response)
 				}))
 				defer server.Close()
-				client, err := NewAzureExtractor(server.URL, RecognitionDeployment, "key", "", server.Client())
+				client, err := NewExtractor(fixtureInference{server.URL, server.Client()})
 				if err != nil {
 					t.Fatal(err)
 				}

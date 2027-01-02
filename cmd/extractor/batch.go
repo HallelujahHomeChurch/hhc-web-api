@@ -151,16 +151,7 @@ func runBatch(ctx context.Context) error {
 	}
 
 	if cfg.LLMEnabled {
-		var client *onlinebulletins.AzureExtractor
-		var err error
-		if cfg.PrivateAI {
-			client, err = onlinebulletins.NewPrivateExtractor(os.Getenv)
-		} else {
-			client, err = onlinebulletins.NewAzureExtractor(cfg.AzureEndpoint, onlinebulletins.RecognitionDeployment, cfg.AzureAPIKey, cfg.AzureRAIPolicy, nil)
-			if err == nil {
-				err = client.ConfigurePrimary(os.Getenv)
-			}
-		}
+		client, err := onlinebulletins.NewPrivateExtractor(os.Getenv)
 		if err != nil {
 			return errInvalidJob
 		}
@@ -181,7 +172,7 @@ func runBatch(ctx context.Context) error {
 			}
 			var saved []onlinebulletins.UpdateAttempt
 			for _, attempt := range job.AssessmentAttempts {
-				if cfg.PrivateAI && attempt.ErrorCode != "" {
+				if attempt.ErrorCode != "" {
 					return onlinebulletins.ErrUpdatePlan
 				}
 				if attempt.ErrorCode == "" {
@@ -288,11 +279,12 @@ func runBatch(ctx context.Context) error {
 			return runner.Run(ctx, job, geometry, pages, images)
 		}
 	}
-	if cfg.PrivateAI || cfg.AzureEndpoint != "" && cfg.AzureDeployment != "" && cfg.AzureAPIKey != "" && cfg.AzureRAIPolicy != "" {
-		classifier := onlinebulletins.NewAzureClassifier(cfg.AzureEndpoint, cfg.AzureDeployment, cfg.AzureAPIKey, nil, cfg.AzureRAIPolicy)
-		if err := classifier.ConfigurePrimary(os.Getenv); err == nil {
-			worker.Classify = classifier.Classify
+	if cfg.ClassificationEnabled {
+		classifier, err := onlinebulletins.NewPrivateClassifier(os.Getenv)
+		if err != nil {
+			return errInvalidJob
 		}
+		worker.Classify = classifier.Classify
 	}
 	queue, err := onlinebulletins.NewWakeQueue(cfg.QueueURL, cfg.PoisonQueueURL, cfg.LLMEnabled)
 	if err != nil {

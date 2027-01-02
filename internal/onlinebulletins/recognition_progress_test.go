@@ -52,7 +52,7 @@ func TestRecognitionRunnerReportsOnlyRevalidatedCachedPages(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	runner := RecognitionRunner{Client: &AzureExtractor{deployment: RecognitionDeployment}, Store: store, Assets: validDocument(4).LayoutManifest.Assets}
+	runner := RecognitionRunner{Client: &Extractor{deployment: RecognitionDeployment}, Store: store, Assets: validDocument(4).LayoutManifest.Assets}
 	if _, _, err := runner.Run(t.Context(), job, source, pages, nil); err != nil {
 		t.Fatal(err)
 	}
