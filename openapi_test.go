@@ -1738,6 +1738,8 @@ func validateCatalogContract(document string) error {
 		}
 		expectedPrivateSecurity := privateSecurity
 		switch operation.path {
+		case "/priv/bulletins/assistant-reference":
+			expectedPrivateSecurity = "[{ cmsServiceCaller: [], cmsServiceToken: [] }]"
 		case "/priv/legal/current", "/priv/legal/snapshots/resolve", "/priv/account-cleanup", "/priv/recordings/{recordingID}/notification-policy":
 			expectedPrivateSecurity = "[{ daprApiToken: [], daprCallerAppId: [] }, { cmsServiceCaller: [], cmsServiceToken: [] }]"
 		}
@@ -2043,6 +2045,7 @@ func expectedCatalogRoutes() []string {
 		GET /pages/{}
 		GET /site-layout
 		GET /home
+		POST /priv/bulletins/assistant-reference
 		GET /priv/line/member-access
         GET /priv/bulletins/{}/notification-policy
 		GET /priv/recordings/{}/notification-policy

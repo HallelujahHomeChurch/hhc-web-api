@@ -313,6 +313,7 @@ func (h *Handler) RoutesWithMiddleware(wrap func(http.Handler) http.Handler) htt
 	private := http.NewServeMux()
 	lineAccess := requireTrustedCallers(lineCaller, h.daprAPIToken, h.allowDevCaller, http.HandlerFunc(h.lineMemberAccess))
 	private.Handle("GET /priv/line/member-access", h.privateServiceOrLegacy(http.MethodGet, lineCaller, lineAccess, lineAccess))
+	private.Handle("POST /priv/bulletins/assistant-reference", h.privateServiceOrLegacy(http.MethodPost, map[string]bool{"hhc-ai": true}, http.NotFoundHandler(), http.HandlerFunc(h.assistantReference)))
 	h.legalRoutes(public, admin, member, private)
 	private.Handle("POST /priv/account-cleanup", h.requirePrivateService(http.MethodPost, map[string]bool{"account-api": true}, http.HandlerFunc(h.cleanupWatermarkAccount)))
 	private.Handle("GET /priv/bulletins/{issueID}/notification-policy", requireServiceCaller(map[string]bool{"engagement-api": true}, h.daprAPIToken, h.allowDevCaller, http.HandlerFunc(h.bulletinNotificationPolicy)))

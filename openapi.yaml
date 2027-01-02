@@ -2159,6 +2159,62 @@ paths:
         '401': { $ref: '#/components/responses/AdminUnauthorized' }
         '403': { $ref: '#/components/responses/Error' }
         '503': { $ref: '#/components/responses/Error' }
+  /priv/bulletins/assistant-reference:
+    post:
+      operationId: readAssistantBulletinPage
+      summary: Read a short excerpt of one published online bulletin page
+      description: Only an authenticated personal task initiated by the member may use this endpoint. The service supplies the owner and reuses taskId as the reader request ID. Membership, current legal acceptance, entitlement and published revision are checked on every call. Traditional Chinese general edition only. Omit issue for latest. Disabled without a distinct reader credential and legal enforcement.
+      tags: [Private]
+      x-hhc-visibility: private
+      x-hhc-callers: [hhc-ai]
+      x-hhc-cache: 'private, no-store'
+      security: [{ cmsServiceCaller: [], cmsServiceToken: [] }]
+      servers: [{ url: / }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [v, userId, taskId, page]
+              properties:
+                v: { type: integer, enum: [1] }
+                userId: { type: string, format: uuid }
+                taskId: { type: string, format: uuid }
+                issue: { type: integer, minimum: 1, maximum: 2147483647 }
+                page: { type: integer, minimum: 1, maximum: 40 }
+      responses:
+        '200':
+          description: Current page excerpt, with no download links or source assets.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta, error]
+                properties:
+                  meta: { type: object }
+                  error: { type: 'null' }
+                  data:
+                    type: object
+                    additionalProperties: false
+                    required: [v, userId, taskId, documentId, revision, issue, page, text]
+                    properties:
+                      v: { type: integer, enum: [1] }
+                      userId: { type: string, format: uuid }
+                      taskId: { type: string, format: uuid }
+                      documentId: { type: string, format: uuid }
+                      revision: { type: integer, minimum: 1 }
+                      issue: { type: integer, minimum: 1, maximum: 2147483647 }
+                      page: { type: integer, minimum: 1, maximum: 40 }
+                      text: { type: string, minLength: 1, maxLength: 240 }
+        '400': { description: Invalid request }
+        '401': { description: Untrusted service }
+        '403': { description: Membership required }
+        '404': { description: Not available }
+        '409': { description: Reader request conflict }
+        '428': { description: Acceptance required }
+        '503': { description: Authorization or reader unavailable }
   /priv/line/member-access:
     get:
       operationId: getLineMemberAccess
