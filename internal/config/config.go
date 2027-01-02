@@ -14,12 +14,7 @@ import (
 const translationGatewayDeadline = 60 * time.Second
 
 type TranslationConfig struct {
-	PrivateAI            bool
 	Enabled              bool
-	AzureEndpoint        string
-	AzureDeployment      string
-	AzureAPIKey          string
-	AzureRAIPolicy       string
 	ProviderTimeout      time.Duration
 	HandlerTimeout       time.Duration
 	WriteDeadline        time.Duration
@@ -205,12 +200,7 @@ func load(worker bool) (Config, error) {
 		BulletinWatermarkQueueURL:        strings.TrimSpace(os.Getenv("BULLETIN_WATERMARK_QUEUE_URL")),
 		BulletinWatermarkPoisonQueueURL:  strings.TrimSpace(os.Getenv("BULLETIN_WATERMARK_POISON_QUEUE_URL")),
 		Translation: TranslationConfig{
-			PrivateAI:            os.Getenv("HHC_AI_URL") != "" || os.Getenv("HHC_AI_CMS_TOKEN") != "",
 			Enabled:              strings.EqualFold(strings.TrimSpace(os.Getenv("CMS_TRANSLATION_ENABLED")), "true"),
-			AzureEndpoint:        strings.TrimSpace(os.Getenv("AZURE_OPENAI_ENDPOINT")),
-			AzureDeployment:      strings.TrimSpace(os.Getenv("AZURE_OPENAI_DEPLOYMENT")),
-			AzureAPIKey:          strings.TrimSpace(os.Getenv("AZURE_OPENAI_API_KEY")),
-			AzureRAIPolicy:       strings.TrimSpace(os.Getenv("AZURE_OPENAI_RAI_POLICY")),
 			ProviderTimeout:      40 * time.Second,
 			HandlerTimeout:       45 * time.Second,
 			WriteDeadline:        50 * time.Second,
@@ -393,25 +383,6 @@ func (cfg TranslationConfig) validate() error {
 	}
 	if cfg.SourceCharLimit <= 0 || cfg.ActorLimit <= 0 || cfg.DeploymentLimit <= 0 || cfg.ActorDailyLimit <= 0 || cfg.DeploymentDailyLimit <= 0 || cfg.Cooldown <= 0 {
 		return fmt.Errorf("invalid translation limits")
-	}
-	if cfg.PrivateAI && cfg.AzureAPIKey != "" {
-		return fmt.Errorf("private CMS inference cannot use a direct Azure credential")
-	}
-	if !cfg.Enabled || cfg.PrivateAI {
-		return nil
-	}
-	endpoint, err := url.Parse(cfg.AzureEndpoint)
-	if err != nil || !strings.EqualFold(endpoint.Scheme, "https") || endpoint.Host == "" {
-		return fmt.Errorf("AZURE_OPENAI_ENDPOINT must be an HTTPS URL when CMS translation is enabled")
-	}
-	if cfg.AzureDeployment == "" {
-		return fmt.Errorf("AZURE_OPENAI_DEPLOYMENT is required when CMS translation is enabled")
-	}
-	if cfg.AzureAPIKey == "" {
-		return fmt.Errorf("AZURE_OPENAI_API_KEY is required when CMS translation is enabled")
-	}
-	if cfg.AzureRAIPolicy == "" {
-		return fmt.Errorf("AZURE_OPENAI_RAI_POLICY is required when CMS translation is enabled")
 	}
 	return nil
 }
