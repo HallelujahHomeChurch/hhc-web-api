@@ -25,6 +25,7 @@ var ErrUnavailable = errors.New("responses provider unavailable")
 var modelName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$`)
 
 type Client struct {
+	inference         *inferenceEndpoint
 	remote            *privateRoute
 	azure, primary    *responses.ResponseService
 	deployment, model string
